@@ -54,6 +54,53 @@
                 </div>
             </div>
             
+            {# Column mappings section for single table #}
+            {% if target_columns and suggestions[single_table] and not skips[single_table] %}
+            <div class="card mt-4">
+                <div class="card-header bg-secondary text-white">
+                    <h4>Column Mappings</h4>
+                    <small>Map columns from {{ suggestions[single_table] }} to {{ single_table }}</small>
+                </div>
+                <div class="card-body">
+                    <div class="table-responsive">
+                        <table class="table table-sm table-striped">
+                            <thead>
+                                <tr>
+                                    <th>Target Column</th>
+                                    <th>Source Column</th>
+                                    <th>Skip</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for target_col in target_columns %}
+                                <tr>
+                                    <td><strong>{{ target_col }}</strong></td>
+                                    <td>
+                                        <select class="form-select form-select-sm" name="col_source_{{ target_col }}" id="col_source_{{ target_col }}">
+                                            <option value="">-- Select column --</option>
+                                            {% for src_col in source_columns_list %}
+                                            <option value="{{ src_col }}" {% if column_suggestions.get(target_col) == src_col %}selected{% endif %}>{{ src_col }}</option>
+                                            {% endfor %}
+                                        </select>
+                                    </td>
+                                    <td>
+                                        <div class="form-check">
+                                            <input class="form-check-input" type="checkbox" id="col_skip_{{ target_col }}" name="col_skip_{{ target_col }}" {% if column_skips.get(target_col) %}checked{% endif %}>
+                                            <label class="form-check-label" for="col_skip_{{ target_col }}">Skip</label>
+                                        </div>
+                                    </td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="alert alert-info mt-3">
+                        <strong>Tip:</strong> Columns with matching names are auto-selected. You can change or skip any column mapping.
+                    </div>
+                </div>
+            </div>
+            {% endif %}
+            
             {% else %}
             {# Multiple tables mapping #}
             <ul class="nav nav-tabs" id="mappingTabs" role="tablist">

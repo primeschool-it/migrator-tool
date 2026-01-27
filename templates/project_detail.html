@@ -66,7 +66,11 @@
                             N/A
                         {% endif %}
                     </td>
-                    <td>{% if mapping %}<a href="{{ url_for('table.table_detail', project_id=project.id, table_id=mapping.id) }}" class="btn btn-sm btn-info">View Columns</a>{% else %}<a href="{{ url_for('table.map_tables', project_id=project.id, table=target.name) }}" class="btn btn-sm btn-warning">Map Table</a>{% endif %}</td>
+                    <td>
+                        <a href="{{ url_for('table.map_tables', project_id=project.id, table=target.name) }}" class="btn btn-sm btn-primary">
+                            {% if mapping %}Edit Mapping{% else %}Map Table{% endif %}
+                        </a>
+                    </td>
                 </tr>
                 {% endfor %}
             </tbody>
