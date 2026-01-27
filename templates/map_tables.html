@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Map Tables - {{ project.name }}</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+</head>
+<body>
+    <div class="container mt-5">
+        <h1>Map Tables for Project: {{ project.name }}</h1>
+        <p class="text-muted">Map source tables to target tables. If a target table has a matching source table name, it's pre-filled. Otherwise, enter the source table name (or leave empty to skip).</p>
+        <p>Debug: Target tables: {{ target_tables|length }} | Existing mappings: {{ existing_mappings|length }} | Unmapped: {{ unmapped|length }} | Mapped: {{ mapped|length }} | Skipped: {{ skipped|length }}</p>
+        {% if target_tables|length == 0 %}
+        <div class="alert alert-warning">
+            No target tables found. Please <a href="{{ url_for('setup.setup') }}">run the setup</a> to scan your databases.
+        </div>
+        {% endif %}
+        
+        <form method="post">
+            <div class="mb-3">
+                <button type="submit" class="btn btn-primary">Save All Mappings</button>
+                <a href="{{ url_for('project.project_detail', project_id=project.id) }}" class="btn btn-secondary">Back to Project</a>
+            </div>
+            
+            <ul class="nav nav-tabs" id="mappingTabs" role="tablist">
+            <li class="nav-item" role="presentation">
+                <button class="nav-link" id="mapped-tab" data-bs-toggle="tab" data-bs-target="#mapped" type="button" role="tab">Mapped <span class="badge bg-success">{{ mapped|length }}</span></button>
+            </li>
+            <li class="nav-item" role="presentation">
+                <button class="nav-link active" id="unmapped-tab" data-bs-toggle="tab" data-bs-target="#unmapped" type="button" role="tab">Unmapped <span class="badge bg-secondary">{{ unmapped|length }}</span></button>
+            </li>
+            <li class="nav-item" role="presentation">
+                <button class="nav-link" id="skipped-tab" data-bs-toggle="tab" data-bs-target="#skipped" type="button" role="tab">Skipped <span class="badge bg-warning">{{ skipped|length }}</span></button>
+            </li>
+        </ul>
+        
+            <div class="tab-content" id="mappingTabsContent">
+                <div class="tab-pane fade" id="mapped" role="tabpanel">
+                    <div class="row mt-3">
+                        {% for target in mapped %}
+                        <div class="col-md-6 mb-3">
+                            <div class="card border-success">
+                                <div class="card-body">
+                                    <h5 class="card-title text-success">Target: {{ target }}</h5>
+                                    <div class="mb-3">
+                                        <label for="source_{{ target }}" class="form-label">Source Table</label>
+                                        <input type="text" class="form-control" id="source_{{ target }}" name="source_{{ target }}" value="{{ suggestions[target] }}" placeholder="Enter source table name">
+                                    </div>
+                                    <div class="form-check mb-2">
+                                        <input class="form-check-input" type="checkbox" id="skip_{{ target }}" name="skip_{{ target }}" {% if skips[target] %}checked{% endif %}>
+                                        <label class="form-check-label" for="skip_{{ target }}">Skip this table</label>
+                                    </div>
+                                    <a href="{{ url_for('table.table_detail', project_id=project.id, table_id=table_ids[target]) }}" class="btn btn-sm btn-outline-primary">Map Columns</a>
+                                </div>
+                            </div>
+                        </div>
+                        {% endfor %}
+                    </div>
+                </div>
+                <div class="tab-pane fade show active" id="unmapped" role="tabpanel">
+                    <div class="row mt-3">
+                        {% for target in unmapped %}
+                        <div class="col-md-6 mb-3">
+                            <div class="card border-secondary">
+                                <div class="card-body">
+                                    <h5 class="card-title text-secondary">Target: {{ target }}</h5>
+                                    <div class="mb-3">
+                                        <label for="source_{{ target }}" class="form-label">Source Table</label>
+                                        <input type="text" class="form-control" id="source_{{ target }}" name="source_{{ target }}" value="{{ suggestions[target] }}" placeholder="Enter source table name">
+                                    </div>
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="checkbox" id="skip_{{ target }}" name="skip_{{ target }}" {% if skips[target] %}checked{% endif %}>
+                                        <label class="form-check-label" for="skip_{{ target }}">Skip this table</label>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        {% endfor %}
+                    </div>
+                </div>
+                <div class="tab-pane fade" id="skipped" role="tabpanel">
+                    <div class="row mt-3">
+                        {% for target in skipped %}
+                        <div class="col-md-6 mb-3">
+                            <div class="card border-warning">
+                                <div class="card-body">
+                                    <h5 class="card-title text-warning">Target: {{ target }}</h5>
+                                    <div class="mb-3">
+                                        <label for="source_{{ target }}" class="form-label">Source Table</label>
+                                        <input type="text" class="form-control" id="source_{{ target }}" name="source_{{ target }}" value="{{ suggestions[target] }}" placeholder="Enter source table name">
+                                    </div>
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="checkbox" id="skip_{{ target }}" name="skip_{{ target }}" {% if skips[target] %}checked{% endif %}>
+                                        <label class="form-check-label" for="skip_{{ target }}">Skip this table</label>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        {% endfor %}
+                    </div>
+                </div>
+            </div>
+        </form>
+    </div>
+</body>
+</html>

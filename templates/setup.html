@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Database Setup</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body>
+    <div class="container mt-5">
+        <h1>Database Setup</h1>
+        <p class="text-muted">Enter connection details for source and target databases to scan their schemas.</p>
+        <form method="post" class="row g-3">
+            <div class="col-md-6">
+                <h3>Source Database</h3>
+                <div class="mb-3">
+                    <label for="source_host" class="form-label">Host</label>
+                    <input type="text" class="form-control" id="source_host" name="source_host" value="{{ form_data.get('source_host', '') }}" required>
+                </div>
+                <div class="mb-3">
+                    <label for="source_port" class="form-label">Port</label>
+                    <input type="number" class="form-control" id="source_port" name="source_port" value="{{ form_data.get('source_port', '5432') }}" required>
+                </div>
+                <div class="mb-3">
+                    <label for="source_db" class="form-label">Database</label>
+                    <input type="text" class="form-control" id="source_db" name="source_db" value="{{ form_data.get('source_db', '') }}" required>
+                </div>
+                <div class="mb-3">
+                    <label for="source_user" class="form-label">User</label>
+                    <input type="text" class="form-control" id="source_user" name="source_user" value="{{ form_data.get('source_user', '') }}" required>
+                </div>
+                <div class="mb-3">
+                    <label for="source_password" class="form-label">Password</label>
+                    <input type="password" class="form-control" id="source_password" name="source_password" value="{{ form_data.get('source_password', '') }}">
+                </div>
+            </div>
+            <div class="col-md-6">
+                <h3>Target Database</h3>
+                <div class="mb-3">
+                    <label for="target_host" class="form-label">Host</label>
+                    <input type="text" class="form-control" id="target_host" name="target_host" value="{{ form_data.get('target_host', '') }}" required>
+                </div>
+                <div class="mb-3">
+                    <label for="target_port" class="form-label">Port</label>
+                    <input type="number" class="form-control" id="target_port" name="target_port" value="{{ form_data.get('target_port', '5432') }}" required>
+                </div>
+                <div class="mb-3">
+                    <label for="target_db" class="form-label">Database</label>
+                    <input type="text" class="form-control" id="target_db" name="target_db" value="{{ form_data.get('target_db', '') }}" required>
+                </div>
+                <div class="mb-3">
+                    <label for="target_user" class="form-label">User</label>
+                    <input type="text" class="form-control" id="target_user" name="target_user" value="{{ form_data.get('target_user', '') }}" required>
+                </div>
+                <div class="mb-3">
+                    <label for="target_password" class="form-label">Password</label>
+                    <input type="password" class="form-control" id="target_password" name="target_password" value="{{ form_data.get('target_password', '') }}">
+                </div>
+            </div>
+            <div class="col-12">
+                <button type="submit" class="btn btn-primary">Scan Databases</button>
+                <a href="{{ url_for('index.index') }}" class="btn btn-secondary ms-2">Back to Home</a>
+            </div>
+        </form>
+        {% if errors %}
+        <div class="alert alert-danger mt-3" role="alert">
+            <strong>Validation Errors:</strong>
+            <ul class="mb-0">
+                {% for err in errors %}
+                <li>{{ err }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+        {% if error %}
+        <div class="alert alert-danger mt-3" role="alert">
+            {{ error }}
+        </div>
+        {% endif %}
+    </div>
+</body>
+</html>

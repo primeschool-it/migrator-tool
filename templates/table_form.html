@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>New Table Map</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body>
+    <div class="container mt-5">
+        <h1>New Table Map</h1>
+        <form method="post">
+            <div class="mb-3">
+                <label for="source_table" class="form-label">Source Table</label>
+                <select class="form-control" id="source_table" name="source_table" required>
+                    <option value="">Select source table</option>
+                    {% for table in session.get('source_tables', []) %}
+                    <option value="{{ table }}">{{ table }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="mb-3">
+                <label for="target_table" class="form-label">Target Table</label>
+                <select class="form-control" id="target_table" name="target_table" required>
+                    <option value="">Select target table</option>
+                    {% for table in session.get('target_tables', []) %}
+                    <option value="{{ table }}">{{ table }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-check mb-3">
+                <input class="form-check-input" type="checkbox" id="skip" name="skip">
+                <label class="form-check-label" for="skip">Skip this table</label>
+            </div>
+            <button type="submit" class="btn btn-primary">Create</button>
+        </form>
+    </div>
+</body>
+</html>

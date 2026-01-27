@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Migration Tool</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body>
+    <div class="container mt-5">
+        <h1>Migration Projects</h1>
+        {% if session.get('source_tables') %}
+        <div class="alert alert-success mb-3">
+            Databases scanned successfully! Found {{ session.source_tables|length }} source tables and {{ session.target_tables|length }} target tables.
+        </div>
+        {% endif %}
+        <a href="{{ url_for('setup.setup') }}" class="btn btn-secondary mb-3">Setup Databases</a>
+        <a href="{{ url_for('project.new_project') }}" class="btn btn-primary mb-3">New Project</a>
+        {% if session.get('source_tables') %}
+        <div class="row mb-4">
+            <div class="col-md-6">
+                <h3>Source Tables ({{ session.source_tables|length }})</h3>
+                <div class="list-group">
+                    {% for table in session.source_tables[:10] %}
+                    <div class="list-group-item">{{ table }}</div>
+                    {% endfor %}
+                    {% if session.source_tables|length > 10 %}
+                    <div class="list-group-item text-muted">... and {{ session.source_tables|length - 10 }} more</div>
+                    {% endif %}
+                </div>
+            </div>
+            <div class="col-md-6">
+                <h3>Target Tables ({{ session.target_tables|length }})</h3>
+                <div class="list-group">
+                    {% for table in session.target_tables[:10] %}
+                    <div class="list-group-item">{{ table }}</div>
+                    {% endfor %}
+                    {% if session.target_tables|length > 10 %}
+                    <div class="list-group-item text-muted">... and {{ session.target_tables|length - 10 }} more</div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+        {% endif %}
+        <table class="table">
+            <thead>
+                <tr>
+                    <th>Name</th>
+                    <th>Source Version</th>
+                    <th>Target Version</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for project in projects %}
+                <tr>
+                    <td>{{ project.name }}</td>
+                    <td>{{ project.source_version }}</td>
+                    <td>{{ project.target_version }}</td>
+                    <td><a href="{{ url_for('project.project_detail', project_id=project.id) }}" class="btn btn-sm btn-info">View</a></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</body>
+</html>
