@@ -21,8 +21,20 @@ def map_tables(project_id):
             flash('Project not found.', 'error')
             return redirect(url_for('index.index'))
         
-        target_tables = [t.name for t in session_db.query(TargetTable).all()]
+        # Check if we're mapping a single table
+        single_table = request.args.get('table')
+        
+        all_target_tables = [t.name for t in session_db.query(TargetTable).all()]
         source_tables = [t.name for t in session_db.query(SourceTable).all()]
+        
+        # Filter to single table if specified
+        if single_table:
+            target_tables = [single_table] if single_table in all_target_tables else []
+            if not target_tables:
+                flash(f'Table {single_table} not found.', 'error')
+                return redirect(url_for('project.project_detail', project_id=project_id))
+        else:
+            target_tables = all_target_tables
         
         if request.method == 'POST':
             for target in target_tables:
@@ -49,7 +61,7 @@ def map_tables(project_id):
                         session_db.add(table_map)
             
             session_db.commit()
-            flash('Table mappings saved successfully!', 'success')
+            flash('Table mapping saved successfully!' if single_table else 'Table mappings saved successfully!', 'success')
             return redirect(url_for('project.project_detail', project_id=project_id))
         
         # Prepare data for display
@@ -105,7 +117,9 @@ def map_tables(project_id):
             skipped=skipped,
             suggestions=suggestions,
             skips=skips,
-            table_ids=table_ids
+            table_ids=table_ids,
+            single_table=single_table,
+            source_tables=source_tables
         )
         
     except Exception as e:

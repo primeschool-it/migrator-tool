@@ -72,8 +72,42 @@ def project_detail(project_id):
             ).all()
         }
         
-        # Get column counts for mapped tables - skip for now
+        # Compute column progress per table
         column_counts = {}
+        config = session_db.query(DatabaseConfig).first()
+        target_url = None
+        if config:
+            target_url = (
+                f"postgresql://{config.target_user}:{config.target_password}"
+                f"@{config.target_host}:{config.target_port}/{config.target_db}"
+            )
+        
+        target_service = None
+        try:
+            if target_url:
+                target_service = DatabaseService(target_url)
+                for tt in target_tables:
+                    mapping = mappings.get(tt.name)
+                    # Only show progress for non-skipped mapped tables
+                    if mapping and not mapping.skip:
+                        try:
+                            cols = target_service.get_columns(tt.name)
+                            total = len(cols) if cols else 0
+                        except Exception:
+                            total = 0
+                        
+                        mapped_cols = session_db.query(MigrationColumnMap).filter_by(
+                            table_map_id=mapping.id, skip=False
+                        ).all()
+                        mapped = sum(1 for cm in mapped_cols if cm.source_column and cm.source_column.strip())
+                        
+                        column_counts[tt.name] = {
+                            'total': total,
+                            'mapped': mapped
+                        }
+        finally:
+            if target_service:
+                target_service.dispose()
         
         return render_template(
             'project_detail.html',
