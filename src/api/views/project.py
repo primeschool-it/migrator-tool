@@ -96,13 +96,21 @@ def project_detail(project_id):
                         except Exception:
                             total = 0
                         
-                        mapped_cols = session_db.query(MigrationColumnMap).filter_by(
-                            table_map_id=mapping.id, skip=False
+                        # Get all column mappings for this table
+                        all_col_maps = session_db.query(MigrationColumnMap).filter_by(
+                            table_map_id=mapping.id
                         ).all()
-                        mapped = sum(1 for cm in mapped_cols if cm.source_column and cm.source_column.strip())
+                        
+                        # Count skipped columns to subtract from total
+                        skipped_count = sum(1 for cm in all_col_maps if cm.skip)
+                        adjusted_total = total - skipped_count
+                        
+                        # Count mapped columns (non-skipped with source column)
+                        mapped = sum(1 for cm in all_col_maps 
+                                   if not cm.skip and cm.source_column and cm.source_column.strip())
                         
                         column_counts[tt.name] = {
-                            'total': total,
+                            'total': adjusted_total,
                             'mapped': mapped
                         }
         finally:
@@ -149,3 +157,107 @@ def delete_project(project_id):
         session_db.close()
     
     return redirect(url_for('index.index'))
+
+
+@project_bp.route('/<int:project_id>/auto-map-columns')
+def auto_map_columns(project_id):
+    """Automatically map all columns for all mapped tables in the project."""
+    Session = get_session_local()
+    session_db = Session()
+    
+    try:
+        project = session_db.query(MigrationProject).filter_by(id=project_id).first()
+        if not project:
+            flash('Project not found.', 'error')
+            return redirect(url_for('index.index'))
+        
+        # Get database config
+        config = session_db.query(DatabaseConfig).first()
+        if not config:
+            flash('Database configuration not found. Please run setup first.', 'error')
+            return redirect(url_for('project.project_detail', project_id=project_id))
+        
+        source_url = (
+            f"postgresql://{config.source_user}:{config.source_password}"
+            f"@{config.source_host}:{config.source_port}/{config.source_db}"
+        )
+        target_url = (
+            f"postgresql://{config.target_user}:{config.target_password}"
+            f"@{config.target_host}:{config.target_port}/{config.target_db}"
+        )
+        
+        # Get all mapped tables (non-skipped)
+        table_maps = session_db.query(MigrationTableMap).filter_by(
+            project_id=project_id,
+            skip=False
+        ).all()
+        
+        total_tables = 0
+        total_columns_mapped = 0
+        errors = []
+        
+        for table_map in table_maps:
+            if not table_map.source_table or not table_map.target_table:
+                continue
+            
+            try:
+                # Get columns from both tables
+                target_service = DatabaseService(target_url)
+                source_service = DatabaseService(source_url)
+                
+                target_columns = {col['name']: col for col in target_service.get_columns(table_map.target_table)}
+                source_columns = {col['name']: col for col in source_service.get_columns(table_map.source_table)}
+                
+                target_service.dispose()
+                source_service.dispose()
+                
+                # Auto-map matching columns
+                mapped_count = 0
+                for target_col_name in target_columns.keys():
+                    if target_col_name in source_columns:
+                        # Check if mapping already exists
+                        existing = session_db.query(MigrationColumnMap).filter_by(
+                            table_map_id=table_map.id,
+                            target_column=target_col_name
+                        ).first()
+                        
+                        if existing:
+                            # Update existing mapping
+                            existing.source_column = target_col_name
+                            existing.skip = False
+                        else:
+                            # Create new mapping
+                            column_map = MigrationColumnMap(
+                                table_map_id=table_map.id,
+                                source_column=target_col_name,
+                                target_column=target_col_name,
+                                skip=False
+                            )
+                            session_db.add(column_map)
+                        mapped_count += 1
+                
+                if mapped_count > 0:
+                    total_tables += 1
+                    total_columns_mapped += mapped_count
+                    
+            except Exception as e:
+                errors.append(f"{table_map.target_table}: {str(e)}")
+        
+        session_db.commit()
+        
+        # Show success message
+        if total_columns_mapped > 0:
+            flash(f'Successfully auto-mapped {total_columns_mapped} columns across {total_tables} tables.', 'success')
+        else:
+            flash('No matching columns found to auto-map.', 'info')
+        
+        if errors:
+            flash(f'Errors encountered: {"; ".join(errors[:5])}', 'warning')
+        
+    except Exception as e:
+        session_db.rollback()
+        flash(f'Error during auto-mapping: {str(e)}', 'error')
+    finally:
+        session_db.close()
+    
+    return redirect(url_for('project.project_detail', project_id=project_id))

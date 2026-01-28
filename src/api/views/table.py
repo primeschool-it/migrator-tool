@@ -80,13 +80,21 @@ def map_tables(project_id):
                     # Handle column mappings if single table
                     if single_table and existing and source and not skip:
                         # Get target columns
+                        target_columns_info = []
                         target_columns = []
                         source_columns = []
                         
                         try:
                             if target_url:
                                 target_service = DatabaseService(target_url)
-                                target_columns = [col['name'] for col in target_service.get_columns(target)]
+                                target_columns_info = [
+                                    {
+                                        'name': col['name'],
+                                        'required': not col.get('nullable', True)
+                                    }
+                                    for col in target_service.get_columns(target)
+                                ]
+                                target_columns = [c['name'] for c in target_columns_info]
                                 target_service.dispose()
                             
                             if source_url:
@@ -99,28 +107,33 @@ def map_tables(project_id):
                         # Save column mappings
                         for target_col in target_columns:
                             source_col = request.form.get(f'col_source_{target_col}', '').strip()
+                            default_val = request.form.get(f'col_default_{target_col}', '').strip()
                             skip_col = f'col_skip_{target_col}' in request.form
                             
-                            if source_col or skip_col:
-                                existing_col = session_db.query(MigrationColumnMap).filter_by(
+                            # Always save to allow clearing previous selections
+                            existing_col = session_db.query(MigrationColumnMap).filter_by(
+                                table_map_id=existing.id,
+                                target_column=target_col
+                            ).first()
+                            
+                            if existing_col:
+                                existing_col.source_column = source_col
+                                existing_col.default_value = default_val
+                                existing_col.skip = skip_col
+                            else:
+                                column_map = MigrationColumnMap(
                                     table_map_id=existing.id,
-                                    target_column=target_col
-                                ).first()
-                                
-                                if existing_col:
-                                    existing_col.source_column = source_col
-                                    existing_col.skip = skip_col
-                                else:
-                                    column_map = MigrationColumnMap(
-                                        table_map_id=existing.id,
-                                        source_column=source_col,
-                                        target_column=target_col,
-                                        skip=skip_col
-                                    )
-                                    session_db.add(column_map)
+                                    source_column=source_col,
+                                    target_column=target_col,
+                                    default_value=default_val,
+                                    skip=skip_col
+                                )
+                                session_db.add(column_map)
             
             session_db.commit()
             flash('Table and column mappings saved successfully!' if single_table else 'Table mappings saved successfully!', 'success')
+            if single_table:
+                return redirect(url_for('table.map_tables', project_id=project_id, table=single_table))
             return redirect(url_for('project.project_detail', project_id=project_id))
         
         # Prepare data for display
@@ -170,21 +183,38 @@ def map_tables(project_id):
         
         # Get column information if single table mode
         target_columns = []
+        target_columns_info = []
         source_columns_list = []
         column_suggestions = {}
         column_skips = {}
+        column_defaults = {}
         
+        select_query = ''
         if single_table and suggestions.get(single_table):
             source_table_name = suggestions[single_table]
             try:
                 if target_url:
                     target_service = DatabaseService(target_url)
-                    target_columns = [col['name'] for col in target_service.get_columns(single_table)]
+                    target_cols_raw = target_service.get_columns(single_table)
+                    target_columns_info = [
+                        {
+                            'name': col['name'],
+                            'required': not col.get('nullable', True),
+                            'type': col.get('type', '')
+                        }
+                        for col in target_cols_raw
+                    ]
+                    target_columns = [c['name'] for c in target_columns_info]
                     target_service.dispose()
                 
+                source_columns_map = {}
                 if source_url and source_table_name:
                     source_service = DatabaseService(source_url)
-                    source_columns_list = [col['name'] for col in source_service.get_columns(source_table_name)]
+                    source_cols_raw = source_service.get_columns(source_table_name)
+                    source_columns_list = [col['name'] for col in source_cols_raw]
+                    source_columns_map = {
+                        col['name']: col.get('type', '') for col in source_cols_raw
+                    }
                     source_service.dispose()
                 
                 # Get existing column mappings
@@ -195,7 +225,7 @@ def map_tables(project_id):
                 
                 if table_mapping:
                     existing_col_mappings = {
-                        cm.target_column: (cm.source_column, cm.skip)
+                        cm.target_column: (cm.source_column, cm.skip, cm.default_value)
                         for cm in session_db.query(MigrationColumnMap).filter_by(
                             table_map_id=table_mapping.id
                         ).all()
@@ -206,12 +236,27 @@ def map_tables(project_id):
                         if target_col in existing_col_mappings:
                             column_suggestions[target_col] = existing_col_mappings[target_col][0]
                             column_skips[target_col] = existing_col_mappings[target_col][1]
+                            column_defaults[target_col] = existing_col_mappings[target_col][2] or ''
                         elif target_col in source_cols_set:
                             column_suggestions[target_col] = target_col
                             column_skips[target_col] = False
+                            column_defaults[target_col] = ''
                         else:
                             column_suggestions[target_col] = ''
                             column_skips[target_col] = False
+                            column_defaults[target_col] = ''
+
+                # Build preview select query for mapped columns (exclude skipped)
+                mapped_pairs = [
+                    (tgt, src)
+                    for tgt, src in column_suggestions.items()
+                    if src and not column_skips.get(tgt)
+                ]
+                if mapped_pairs and source_table_name:
+                    select_list = ',\n    '.join([
+                        f'"{src}" AS "{tgt}"' for tgt, src in mapped_pairs
+                    ])
+                    select_query = f'SELECT\n    {select_list}\nFROM "{source_table_name}";'
             except Exception as e:
                 flash(f'Warning: Could not load columns: {str(e)}', 'warning')
         
@@ -229,7 +274,11 @@ def map_tables(project_id):
             target_columns=target_columns,
             source_columns_list=source_columns_list,
             column_suggestions=column_suggestions,
-            column_skips=column_skips
+            column_skips=column_skips,
+            column_defaults=column_defaults,
+            target_columns_info=target_columns_info,
+            source_columns_map=source_columns_map,
+            select_query=select_query
         )
         
     except Exception as e:

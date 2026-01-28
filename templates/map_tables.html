@@ -7,7 +7,42 @@
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 </head>
 <body>
+    <!-- Toast notification container -->
+    <div class="position-fixed top-0 end-0 p-3" style="z-index: 11">
+        <div id="autoMapToast" class="toast" role="alert" aria-live="assertive" aria-atomic="true">
+            <div class="toast-header bg-success text-white">
+                <strong class="me-auto">Auto-Map Columns</strong>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="toast" aria-label="Close"></button>
+            </div>
+            <div class="toast-body" id="toastMessage">
+                Columns mapped successfully!
+            </div>
+        </div>
+        
+        <div id="unmatchedToast" class="toast" role="alert" aria-live="assertive" aria-atomic="true" style="margin-top: 10px;">
+            <div class="toast-header bg-warning text-dark">
+                <strong class="me-auto">⚠️ Unmatched Columns</strong>
+                <button type="button" class="btn-close" data-bs-dismiss="toast" aria-label="Close"></button>
+            </div>
+            <div class="toast-body" id="unmatchedMessage">
+                Some columns were not matched.
+            </div>
+        </div>
+    </div>
+    
     <div class="container mt-5">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+        <div class="mb-3">
+            {% for category, message in messages %}
+            <div class="alert alert-{{ 'warning' if category == 'warning' else 'danger' if category == 'error' else 'success' }} alert-dismissible fade show" role="alert">
+                {{ message }}
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+        {% endwith %}
         {% if single_table %}
         <h1>Map Table: {{ single_table }}</h1>
         <p class="text-muted">Map source table to target table "{{ single_table }}"</p>
@@ -31,18 +66,18 @@
                 <div class="card-body">
                     <div class="mb-3">
                         <label for="source_{{ single_table }}" class="form-label"><strong>Source Table</strong></label>
-                        <select class="form-select" id="source_{{ single_table }}" name="source_{{ single_table }}">
+                        <select class="form-select" id="source_{{ single_table }}" name="source_{{ single_table }}" onchange="handleSourceTableChange(this)">
                             <option value="">-- Select source table --</option>
                             {% for st in source_tables %}
                             <option value="{{ st }}" {% if suggestions[single_table] == st %}selected{% endif %}>{{ st }}</option>
                             {% endfor %}
                         </select>
-                        <small class="form-text text-muted">Select the source table that corresponds to this target table</small>
+                        <small class="form-text text-muted">Select the source table - page will auto-reload to show matching columns</small>
                     </div>
                     <div class="form-check mb-3">
                         <input class="form-check-input" type="checkbox" id="skip_{{ single_table }}" name="skip_{{ single_table }}" {% if skips[single_table] %}checked{% endif %}>
                         <label class="form-check-label" for="skip_{{ single_table }}">
-                            Skip this table (don't migrate data)
+                            Action: Skip this table (do not migrate)
                         </label>
                     </div>
                     
@@ -56,10 +91,20 @@
             
             {# Column mappings section for single table #}
             {% if target_columns and suggestions[single_table] and not skips[single_table] %}
-            <div class="card mt-4">
+            <div class="card mt-4" id="columnMappingCard">
                 <div class="card-header bg-secondary text-white">
-                    <h4>Column Mappings</h4>
-                    <small>Map columns from {{ suggestions[single_table] }} to {{ single_table }}</small>
+                    <div class="d-flex justify-content-between align-items-center">
+                        <div>
+                            <h4 class="mb-1">Column Mappings</h4>
+                            <small>Map columns from {{ suggestions[single_table] }} to {{ single_table }}</small>
+                        </div>
+                        <button type="button" class="btn btn-light btn-sm" onclick="autoMapColumns()">
+                            ⚡ Auto-Map Columns
+                        </button>
+                        <button type="button" class="btn btn-outline-light btn-sm ms-2" data-bs-toggle="modal" data-bs-target="#selectQueryModal">
+                            📝 Show Source SELECT
+                        </button>
+                    </div>
                 </div>
                 <div class="card-body">
                     <div class="table-responsive">
@@ -67,26 +112,57 @@
                             <thead>
                                 <tr>
                                     <th>Target Column</th>
+                                    <th>Target Type</th>
                                     <th>Source Column</th>
+                                    <th>Source Type</th>
+                                    <th>Default Value</th>
                                     <th>Skip</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                {% for target_col in target_columns %}
-                                <tr>
-                                    <td><strong>{{ target_col }}</strong></td>
+                                {% for target_col in target_columns_info %}
+                                {% set target_name = target_col.name if target_col.name is defined else target_col['name'] %}
+                                {% set target_type = target_col.type if target_col.type is defined else target_col['type'] %}
+                                {% set is_required = target_col.required if target_col.required is defined else target_col['required'] %}
+                                {% set is_mapped = column_suggestions.get(target_name) and column_suggestions.get(target_name) != '' %}
+                                {% set is_skipped = column_skips.get(target_name) %}
+                                {% set source_col_name = column_suggestions.get(target_name, '') %}
+                                {% set source_type = source_columns_map.get(source_col_name, '') if source_col_name else '' %}
+                                {% set type_mismatch = source_type and target_type and source_type != target_type %}
+                                {% set row_class = '' %}
+                                {% if is_skipped %}
+                                    {% set row_class = 'table-warning' %}
+                                {% elif is_mapped %}
+                                    {% set row_class = 'table-success' %}
+                                {% elif is_required %}
+                                    {% set row_class = 'table-danger' %}
+                                {% endif %}
+                                <tr class="{{ row_class }}" data-required="{{ 'true' if is_required else 'false' }}" data-target-type="{{ target_type }}">
+                                    <td><strong>{{ target_name }}</strong>{% if is_required %} <span class="badge bg-danger ms-1">Required</span>{% endif %}</td>
+                                    <td><small class="text-muted">{{ target_type }}</small></td>
                                     <td>
-                                        <select class="form-select form-select-sm" name="col_source_{{ target_col }}" id="col_source_{{ target_col }}">
-                                            <option value="">-- Select column --</option>
+                                        <select class="form-select form-select-sm col-source-select" name="col_source_{{ target_name }}" id="col_source_{{ target_name }}" data-target-col="{{ target_name }}" data-required="{{ 'true' if is_required else 'false' }}">
+                                            <option value="" data-source-type="">-- Select column --</option>
                                             {% for src_col in source_columns_list %}
-                                            <option value="{{ src_col }}" {% if column_suggestions.get(target_col) == src_col %}selected{% endif %}>{{ src_col }}</option>
+                                            <option value="{{ src_col }}" data-source-type="{{ source_columns_map.get(src_col, '') }}" {% if column_suggestions.get(target_name) == src_col %}selected{% endif %}>{{ src_col }}</option>
                                             {% endfor %}
                                         </select>
                                     </td>
+                                    <td class="source-type-cell">
+                                        <small class="{% if type_mismatch %}text-danger fw-bold{% else %}text-muted{% endif %} source-type-text">
+                                            {{ source_type if source_type else '-' }}
+                                        </small>
+                                        {% if type_mismatch %}
+                                        <span class="badge bg-warning text-dark ms-1 type-mismatch-badge" title="Type mismatch: {{ source_type }} → {{ target_type }}">⚠️</span>
+                                        {% endif %}
+                                    </td>
+                                    <td>
+                                        <input type="text" class="form-control form-control-sm" name="col_default_{{ target_name }}" id="col_default_{{ target_name }}" value="{{ column_defaults.get(target_name, '') }}" placeholder="Optional default value">
+                                    </td>
                                     <td>
                                         <div class="form-check">
-                                            <input class="form-check-input" type="checkbox" id="col_skip_{{ target_col }}" name="col_skip_{{ target_col }}" {% if column_skips.get(target_col) %}checked{% endif %}>
-                                            <label class="form-check-label" for="col_skip_{{ target_col }}">Skip</label>
+                                            <input class="form-check-input skip-checkbox" type="checkbox" id="col_skip_{{ target_name }}" name="col_skip_{{ target_name }}" {% if column_skips.get(target_name) %}checked{% endif %} data-row="row_{{ target_name }}">
+                                            <label class="form-check-label" for="col_skip_{{ target_name }}">Skip</label>
                                         </div>
                                     </td>
                                 </tr>
@@ -95,10 +171,254 @@
                         </table>
                     </div>
                     <div class="alert alert-info mt-3">
-                        <strong>Tip:</strong> Columns with matching names are auto-selected. You can change or skip any column mapping.
+                        <strong>Legend:</strong> 
+                        <span class="badge bg-success">Green</span> = Mapped &nbsp;
+                        <span class="badge bg-danger">Red</span> = Required but unmatched &nbsp;
+                        <span class="badge bg-warning text-dark">Yellow</span> = Skipped &nbsp;
+                        <span class="badge bg-secondary">Default</span> = Optional and unmatched
+                    </div>
+                    <div class="alert alert-info mt-2">
+                        <strong>Tip:</strong> Columns with matching names are auto-selected. Click "Auto-Map Columns" to map all matching names, or use "Auto-Map All Columns" from the project page for all tables.
                     </div>
                 </div>
             </div>
+            <div class="alert alert-warning mt-3 d-none" id="skipNotice">Table is marked as skipped. Column mapping not needed.</div>
+            
+                        <!-- Select Query Modal -->
+                        <div class="modal fade" id="selectQueryModal" tabindex="-1" aria-labelledby="selectQueryModalLabel" aria-hidden="true">
+                            <div class="modal-dialog modal-lg">
+                                <div class="modal-content">
+                                    <div class="modal-header">
+                                        <h5 class="modal-title" id="selectQueryModalLabel">Source SELECT Preview</h5>
+                                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                                    </div>
+                                    <div class="modal-body">
+                                        <pre class="bg-light p-3 border rounded" id="selectQueryText" style="white-space: pre-wrap; word-break: break-word;"></pre>
+                                    </div>
+                                    <div class="modal-footer">
+                                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                                        <button type="button" class="btn btn-primary" onclick="copySelectQuery()">Copy to Clipboard</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+            
+            <script>
+            const initialSourceTable = "{{ suggestions[single_table] if single_table else '' }}";
+            const tableSkipCheckbox = document.getElementById('skip_{{ single_table }}');
+            const columnMappingCard = document.getElementById('columnMappingCard');
+            const skipNotice = document.getElementById('skipNotice');
+
+            function toggleColumnMappingsVisibility() {
+                if (!tableSkipCheckbox || !columnMappingCard || !skipNotice) return;
+                const shouldHide = tableSkipCheckbox.checked;
+                columnMappingCard.classList.toggle('d-none', shouldHide);
+                skipNotice.classList.toggle('d-none', !shouldHide);
+            }
+            
+            function handleSourceTableChange(select) {
+                const newValue = select.value;
+                if (newValue !== initialSourceTable && newValue !== '') {
+                    // Immediately save and reload when source table changes
+                    const form = select.closest('form');
+                    if (form) {
+                        // Clear all column mappings since we're changing source table
+                        document.querySelectorAll('select[name^="col_source_"]').forEach(s => s.value = '');
+                        document.querySelectorAll('input[name^="col_skip_"]').forEach(cb => cb.checked = false);
+                        
+                        // Show a brief message
+                        const toastEl = document.getElementById('autoMapToast');
+                        const messageEl = document.getElementById('toastMessage');
+                        messageEl.textContent = 'Saving table mapping and reloading columns...';
+                        const toast = new bootstrap.Toast(toastEl, {autohide: false});
+                        toast.show();
+                        
+                        // Submit form
+                        setTimeout(() => form.submit(), 500);
+                    }
+                }
+            }
+            
+            function autoMapColumns() {
+                const selects = document.querySelectorAll('.col-source-select');
+                let mappedCount = 0;
+                let unmatchedCount = 0;
+                
+                selects.forEach(select => {
+                    const targetCol = select.getAttribute('data-target-col');
+                    const options = select.querySelectorAll('option');
+                    let matched = false;
+                    
+                    options.forEach(option => {
+                        if (option.value === targetCol) {
+                            select.value = option.value;
+                            mappedCount++;
+                            matched = true;
+                        }
+                    });
+                    
+                    if (!matched && select.value === '') {
+                        unmatchedCount++;
+                    }
+                });
+                
+                // Update row colors after auto-mapping
+                updateAllRowColors();
+                
+                // Show success toast only if some columns were mapped
+                if (mappedCount > 0) {
+                    const toastEl = document.getElementById('autoMapToast');
+                    const messageEl = document.getElementById('toastMessage');
+                    messageEl.textContent = `Auto-mapped ${mappedCount} columns with matching names.`;
+                    const toast = new bootstrap.Toast(toastEl);
+                    toast.show();
+                }
+                
+                // Show unmatched toast if there are unmatched columns
+                if (unmatchedCount > 0) {
+                    setTimeout(() => {
+                        const unmatchedToastEl = document.getElementById('unmatchedToast');
+                        const unmatchedMessageEl = document.getElementById('unmatchedMessage');
+                        unmatchedMessageEl.textContent = `${unmatchedCount} columns have no matching source column and need manual mapping.`;
+                        const unmatchedToast = new bootstrap.Toast(unmatchedToastEl);
+                        unmatchedToast.show();
+                    }, mappedCount > 0 ? 500 : 0);
+                }
+            }
+
+            function buildSelectQuery() {
+                const sourceTableSelect = document.getElementById('source_{{ single_table }}');
+                const sourceTableName = sourceTableSelect ? sourceTableSelect.value : '';
+                if (!sourceTableName) {
+                    return '-- Select a source table to build the query --';
+                }
+
+                const rows = document.querySelectorAll('tbody tr');
+                const pairs = [];
+                rows.forEach(row => {
+                    const select = row.querySelector('.col-source-select');
+                    const skip = row.querySelector('.skip-checkbox');
+                    const targetCol = select ? select.getAttribute('data-target-col') : '';
+                    const srcVal = select ? select.value : '';
+                    const isSkipped = skip && skip.checked;
+                    if (targetCol && srcVal && !isSkipped) {
+                        pairs.push({ target: targetCol, source: srcVal });
+                    }
+                });
+
+                if (pairs.length === 0) {
+                    return '-- No mapped columns (or all are skipped) --';
+                }
+
+                const selectList = pairs.map(p => `"${p.source}" AS "${p.target}"`).join(',\n    ');
+                return `SELECT\n    ${selectList}\nFROM "${sourceTableName}";`;
+            }
+
+            const selectQueryModalEl = document.getElementById('selectQueryModal');
+            if (selectQueryModalEl) {
+                selectQueryModalEl.addEventListener('show.bs.modal', () => {
+                    const pre = document.getElementById('selectQueryText');
+                    pre.textContent = buildSelectQuery();
+                });
+            }
+
+            function copySelectQuery() {
+                const text = document.getElementById('selectQueryText').innerText;
+                navigator.clipboard.writeText(text).then(() => {
+                    const toastEl = document.getElementById('autoMapToast');
+                    const messageEl = document.getElementById('toastMessage');
+                    messageEl.textContent = 'SELECT copied to clipboard.';
+                    const toast = new bootstrap.Toast(toastEl);
+                    toast.show();
+                });
+            }
+            
+            function updateRowColor(row) {
+                const select = row.querySelector('.col-source-select');
+                const checkbox = row.querySelector('.skip-checkbox');
+                const isSkipped = checkbox && checkbox.checked;
+                const isMapped = select && select.value !== '';
+                const isRequired = select && select.dataset.required === 'true';
+                
+                // Remove all color classes
+                row.classList.remove('table-success', 'table-danger', 'table-warning');
+                
+                // Add appropriate color class
+                if (isSkipped) {
+                    row.classList.add('table-warning');
+                } else if (isMapped) {
+                    row.classList.add('table-success');
+                } else if (isRequired) {
+                    row.classList.add('table-danger');
+                }
+            }
+            
+            function updateSourceType(select) {
+                const row = select.closest('tr');
+                const sourceTypeCell = row.querySelector('.source-type-cell');
+                const sourceTypeText = sourceTypeCell.querySelector('.source-type-text');
+                const selectedOption = select.options[select.selectedIndex];
+                const sourceType = selectedOption.getAttribute('data-source-type') || '';
+                const targetType = row.getAttribute('data-target-type') || '';
+                
+                // Update source type text
+                sourceTypeText.textContent = sourceType || '-';
+                
+                // Check for type mismatch
+                const typeMismatch = sourceType && targetType && sourceType !== targetType;
+                
+                // Update styling
+                sourceTypeText.classList.remove('text-danger', 'fw-bold', 'text-muted');
+                if (typeMismatch) {
+                    sourceTypeText.classList.add('text-danger', 'fw-bold');
+                } else {
+                    sourceTypeText.classList.add('text-muted');
+                }
+                
+                // Update mismatch badge
+                let badge = sourceTypeCell.querySelector('.type-mismatch-badge');
+                if (typeMismatch) {
+                    if (!badge) {
+                        badge = document.createElement('span');
+                        badge.className = 'badge bg-warning text-dark ms-1 type-mismatch-badge';
+                        badge.textContent = '⚠️';
+                        sourceTypeCell.appendChild(badge);
+                    }
+                    badge.title = `Type mismatch: ${sourceType} → ${targetType}`;
+                } else if (badge) {
+                    badge.remove();
+                }
+            }
+            
+            function updateAllRowColors() {
+                document.querySelectorAll('tbody tr').forEach(row => {
+                    updateRowColor(row);
+                });
+            }
+            
+            // Add event listeners when page loads
+            document.addEventListener('DOMContentLoaded', function() {
+                toggleColumnMappingsVisibility();
+                if (tableSkipCheckbox) {
+                    tableSkipCheckbox.addEventListener('change', toggleColumnMappingsVisibility);
+                }
+                
+                // Listen to select changes
+                document.querySelectorAll('.col-source-select').forEach(select => {
+                    select.addEventListener('change', function() {
+                        updateRowColor(this.closest('tr'));
+                        updateSourceType(this);
+                    });
+                });
+                
+                // Listen to checkbox changes
+                document.querySelectorAll('.skip-checkbox').forEach(checkbox => {
+                    checkbox.addEventListener('change', function() {
+                        updateRowColor(this.closest('tr'));
+                    });
+                });
+            });
+            </script>
             {% endif %}
             
             {% else %}

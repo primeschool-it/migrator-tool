@@ -9,7 +9,11 @@
     <div class="container mt-5">
         <h1>{{ project.name }}</h1>
         <p>{{ project.description }}</p>
-        <a href="{{ url_for('table.map_tables', project_id=project.id) }}" class="btn btn-success mb-3">Map All Tables</a>
+        
+        <div class="mb-3">
+            <a href="{{ url_for('table.map_tables', project_id=project.id) }}" class="btn btn-success">Map All Tables</a>
+            <a href="{{ url_for('project.auto_map_columns', project_id=project.id) }}" class="btn btn-primary">Auto-Map All Columns</a>
+        </div>
         
         <div class="mb-3">
             <strong>Filter:</strong>
@@ -24,7 +28,7 @@
                 <tr>
                     <th>Target Table</th>
                     <th>Source Table</th>
-                    <th>Skip</th>
+                    <th>Action</th>
                     <th>Column Progress</th>
                     <th>Actions</th>
                 </tr>
@@ -54,7 +58,7 @@
                 <tr data-status="{{ status }}">
                     <td>{{ target.name }}</td>
                     <td>{% if mapping %}{{ mapping.source_table }}{% else %}Not mapped{% endif %}</td>
-                    <td>{% if mapping %}{{ 'Yes' if mapping.skip else 'No' }}{% else %}N/A{% endif %}</td>
+                    <td>{% if mapping %}{{ 'Skip' if mapping.skip else 'To Migrate' }}{% else %}N/A{% endif %}</td>
                     <td>
                         {% if counts and counts.total > 0 %}
                             {% set percentage = (counts.mapped / counts.total * 100)|round(1) %}
