@@ -8,6 +8,39 @@
 <body>
     <div class="container mt-5">
         <h1>{{ project.name }}</h1>
+        {% if db_config %}
+        <div class="card mb-4">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span>Database Credentials</span>
+                <a href="{{ url_for('setup.setup', next=url_for('project.project_detail', project_id=project.id)) }}" class="btn btn-sm btn-outline-primary">Edit in Setup</a>
+            </div>
+            <div class="card-body">
+                <div class="row">
+                    <div class="col-md-6">
+                        <h5 class="card-title">Source Database</h5>
+                        <ul class="list-unstyled mb-2">
+                            <li><strong>Host:</strong> {{ db_config.source_host }}:{{ db_config.source_port }}</li>
+                            <li><strong>Database:</strong> {{ db_config.source_db }}</li>
+                            <li><strong>User:</strong> {{ db_config.source_user }}</li>
+                        </ul>
+                        <div class="text-muted"><small>{{ source_url_masked }}</small></div>
+                    </div>
+                    <div class="col-md-6">
+                        <h5 class="card-title">Target Database</h5>
+                        <ul class="list-unstyled mb-2">
+                            <li><strong>Host:</strong> {{ db_config.target_host }}:{{ db_config.target_port }}</li>
+                            <li><strong>Database:</strong> {{ db_config.target_db }}</li>
+                            <li><strong>User:</strong> {{ db_config.target_user }}</li>
+                        </ul>
+                        <div class="text-muted"><small>{{ target_url_masked }}</small></div>
+                    </div>
+                </div>
+                <div class="alert alert-warning mt-3 mb-0" role="alert">
+                    Passwords are hidden for safety. Update via Setup if needed.
+                </div>
+            </div>
+        </div>
+        {% endif %}
         <p>{{ project.description }}</p>
         
         <div class="mb-3">

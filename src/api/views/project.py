@@ -76,10 +76,19 @@ def project_detail(project_id):
         column_counts = {}
         config = session_db.query(DatabaseConfig).first()
         target_url = None
+        source_url_masked = None
+        target_url_masked = None
         if config:
             target_url = (
                 f"postgresql://{config.target_user}:{config.target_password}"
                 f"@{config.target_host}:{config.target_port}/{config.target_db}"
+            )
+            # Build masked connection strings for display (hide passwords)
+            source_url_masked = (
+                f"postgresql://{config.source_user}:***@{config.source_host}:{config.source_port}/{config.source_db}"
+            )
+            target_url_masked = (
+                f"postgresql://{config.target_user}:***@{config.target_host}:{config.target_port}/{config.target_db}"
             )
         
         target_service = None
@@ -122,7 +131,10 @@ def project_detail(project_id):
             project=project,
             target_tables=target_tables,
             mappings=mappings,
-            column_counts=column_counts
+            column_counts=column_counts,
+            db_config=config,
+            source_url_masked=source_url_masked,
+            target_url_masked=target_url_masked
         )
         
     except Exception as e:

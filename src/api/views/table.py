@@ -185,6 +185,7 @@ def map_tables(project_id):
         target_columns = []
         target_columns_info = []
         source_columns_list = []
+        source_columns_map = {}
         column_suggestions = {}
         column_skips = {}
         column_defaults = {}
@@ -207,7 +208,6 @@ def map_tables(project_id):
                     target_columns = [c['name'] for c in target_columns_info]
                     target_service.dispose()
                 
-                source_columns_map = {}
                 if source_url and source_table_name:
                     source_service = DatabaseService(source_url)
                     source_cols_raw = source_service.get_columns(source_table_name)

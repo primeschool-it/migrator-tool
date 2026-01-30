@@ -11,6 +11,8 @@ setup_bp = Blueprint('setup', __name__)
 def setup():
     """Database setup and configuration page."""
     form_data = {}
+    # Capture optional next redirect
+    next_url = request.args.get('next') if request.method == 'GET' else request.form.get('next')
     Session = get_session_local()
     session_db = Session()
     
@@ -63,7 +65,7 @@ def setup():
             errors.append(f"Target port: {error}")
 
         if errors:
-            return render_template('setup.html', errors=errors, form_data=request.form)
+            return render_template('setup.html', errors=errors, form_data=request.form, next_url=next_url)
 
         # Build connection URLs
         source_url = (
@@ -131,12 +133,19 @@ def setup():
             target_service.dispose()
             
             flash('Database configuration saved successfully!', 'success')
+            # Redirect to provided next_url if present and appears safe (relative path)
+            if next_url and isinstance(next_url, str) and next_url.startswith('/'):
+                return redirect(next_url)
             return redirect(url_for('index.index'))
             
         except Exception as e:
             error_msg = str(e)
-            if session_db:
-                session_db.close()
-            return render_template('setup.html', error=error_msg, form_data=request.form)
-    
-    return render_template('setup.html', form_data=form_data)
+            try:
+                if session_db:
+                    session_db.close()
+            finally:
+                pass
+            return render_template('setup.html', error=error_msg, form_data=request.form, next_url=next_url)
+
+    # GET request or fall-through: render form with any existing config
+    return render_template('setup.html', form_data=form_data, next_url=next_url)
