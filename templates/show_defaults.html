@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>defaults.py</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body>
+    <div class="container mt-5">
+        <h1>defaults.py</h1>
+        <a href="{{ url_for('project.project_detail', project_id=project_id) }}" class="btn btn-secondary mb-3">Back to Project</a>
+        <form method="post" action="{{ url_for('project.save_project_defaults', project_id=project_id) }}" style="display:inline;">
+            <button type="submit" class="btn btn-success mb-3">Save as Versioned Defaults.py</button>
+        </form>
+        <pre style="background:#f8f9fa; border:1px solid #ccc; padding:1em; max-height:70vh; overflow:auto;">{{ defaults_content }}</pre>
+    </div>
+</body>
+</html>

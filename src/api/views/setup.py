@@ -1,10 +1,35 @@
+
+from flask import send_file
+import os
 """Setup and configuration routes."""
 
 from flask import Blueprint, render_template, request, redirect, url_for, session, flash
 from src.models import DatabaseConfig, SourceTable, TargetTable, get_session_local
 from src.services.database_service import DatabaseService
 from src.utils.validators import validate_hostname, validate_port, validate_database_name
+
+
 setup_bp = Blueprint('setup', __name__)
+
+# Show defaults.py as HTML (must be after setup_bp is defined)
+@setup_bp.route('/show-defaults')
+def show_defaults():
+    file_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../odoo-migration/defaults.py'))
+    if not os.path.exists(file_path):
+        flash('defaults.py not found!', 'error')
+        return redirect(url_for('setup.setup'))
+    with open(file_path, 'r', encoding='utf-8') as f:
+        defaults_content = f.read()
+    return render_template('show_defaults.html', defaults_content=defaults_content)
+
+# Export defaults.py as a download
+@setup_bp.route('/export-defaults')
+def export_defaults():
+    file_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../odoo-migration/defaults.py'))
+    if not os.path.exists(file_path):
+        flash('defaults.py not found!', 'error')
+        return redirect(url_for('setup.setup'))
+    return send_file(file_path, as_attachment=True, download_name='defaults.py')
 
 
 @setup_bp.route('/setup', methods=['GET', 'POST'])

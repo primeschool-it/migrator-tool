@@ -314,3 +314,5 @@ def table_detail(project_id, table_id):
         return redirect(url_for('project.project_detail', project_id=project_id))
     finally:
         session_db.close()
+
+

@@ -1,3 +1,16 @@
+# AJAX endpoint to toggle skip for a table
+from flask import jsonify, request as flask_request
+
+
+# AJAX endpoint to get list of defaults files for modal
+from flask import jsonify
+
+import os
+from flask import send_file
+import io
+import datetime
+# Export project defaults in defaults.py format
+
 """Project management routes."""
 
 from flask import Blueprint, render_template, request, redirect, url_for, flash
@@ -92,9 +105,21 @@ def project_detail(project_id):
             )
         
         target_service = None
+        source_service = None
+        source_tables = set()
         try:
-            if target_url:
+            if target_url and config:
                 target_service = DatabaseService(target_url)
+                source_url = (
+                    f"postgresql://{config.source_user}:{config.source_password}"
+                    f"@{config.source_host}:{config.source_port}/{config.source_db}"
+                )
+                source_service = DatabaseService(source_url)
+                # Get all source tables once for existence check
+                try:
+                    source_tables = set(source_service.get_tables())
+                except Exception:
+                    source_tables = set()
                 for tt in target_tables:
                     mapping = mappings.get(tt.name)
                     # Only show progress for non-skipped mapped tables
@@ -104,20 +129,16 @@ def project_detail(project_id):
                             total = len(cols) if cols else 0
                         except Exception:
                             total = 0
-                        
                         # Get all column mappings for this table
                         all_col_maps = session_db.query(MigrationColumnMap).filter_by(
                             table_map_id=mapping.id
                         ).all()
-                        
                         # Count skipped columns to subtract from total
                         skipped_count = sum(1 for cm in all_col_maps if cm.skip)
                         adjusted_total = total - skipped_count
-                        
                         # Count mapped columns (non-skipped with source column)
                         mapped = sum(1 for cm in all_col_maps 
                                    if not cm.skip and cm.source_column and cm.source_column.strip())
-                        
                         column_counts[tt.name] = {
                             'total': adjusted_total,
                             'mapped': mapped
@@ -125,7 +146,48 @@ def project_detail(project_id):
         finally:
             if target_service:
                 target_service.dispose()
+            if source_service:
+                source_service.dispose()
         
+        # Dashboard analytics
+        skipped = 0
+        complete = 0
+        partial = 0
+        unmapped = 0
+        missing_source = 0
+        total_progress = 0
+        for tt in target_tables:
+            mapping = mappings.get(tt.name)
+            if mapping and mapping.skip:
+                skipped += 1
+                continue  # Exclude skipped from all progress
+            counts = column_counts.get(tt.name, {})
+            # Check missing source: only for mapped, non-skipped tables
+            if mapping and mapping.source_table and mapping.source_table.strip():
+                total_progress += 1
+                if mapping.source_table not in source_tables:
+                    missing_source += 1
+                elif counts and counts.get('total', 0) > 0:
+                    if counts.get('mapped', 0) == counts.get('total', 0):
+                        complete += 1
+                    else:
+                        partial += 1
+                else:
+                    complete += 1
+            elif mapping:
+                total_progress += 1
+                unmapped += 1
+            else:
+                total_progress += 1
+                unmapped += 1
+        dashboard = {
+            'skipped': skipped,
+            'complete': complete,
+            'partial': partial,
+            'unmapped': unmapped,
+            'missing_source': missing_source,
+            'total': total_progress
+        }
         return render_template(
             'project_detail.html',
             project=project,
@@ -134,7 +196,8 @@ def project_detail(project_id):
             column_counts=column_counts,
             db_config=config,
             source_url_masked=source_url_masked,
-            target_url_masked=target_url_masked
+            target_url_masked=target_url_masked,
+            dashboard=dashboard
         )
         
     except Exception as e:
@@ -273,3 +336,301 @@ def auto_map_columns(project_id):
         session_db.close()
     
     return redirect(url_for('project.project_detail', project_id=project_id))
+def _parse_default_value(val):
+    try:
+        if isinstance(val, str):
+            if val.lower() == 'true':
+                return True
+            if val.lower() == 'false':
+                return False
+            if val.isdigit():
+                return int(val)
+            try:
+                return float(val)
+            except Exception:
+                return val
+        return val
+    except Exception:
+        return val
+
+
+
+# --- Export defaults as Python dict (view in browser) ---
+@project_bp.route('/<int:project_id>/export-defaults')
+def export_project_defaults(project_id):
+    Session = get_session_local()
+    session_db = Session()
+    try:
+        project = session_db.query(MigrationProject).filter_by(id=project_id).first()
+        if not project:
+            flash('Project not found.', 'error')
+            return redirect(url_for('index.index'))
+        table_maps = session_db.query(MigrationTableMap).filter_by(project_id=project_id).all()
+        # Build dict in defaults.py format
+        defaults = {}
+        skip_models = []
+        for tm in table_maps:
+            entry = {}
+            # Table rename: only if target_table != source_table
+            if tm.target_table and tm.source_table and tm.target_table != tm.source_table:
+                entry['rename_table'] = tm.target_table
+            col_renames = {}
+            values = {}
+            if tm.skip:
+                skip_models.append(tm.target_table)
+            for cm in tm.column_maps:
+                if cm.skip:
+                    continue
+                if cm.default_value is not None and cm.default_value != '':
+                    values[cm.target_column] = _parse_default_value(cm.default_value)
+                elif cm.target_column != cm.source_column and cm.source_column:
+                    col_renames[cm.target_column] = cm.source_column
+            if values:
+                entry['values'] = values
+            if col_renames:
+                entry['rename_columns'] = col_renames
+            if entry:
+                defaults[tm.target_table] = entry
+                if tm.target_table != tm.source_table:
+                    entry['rename_table'] = tm.source_table
+        # Render as Python dict
+        output = io.StringIO()
+        output.write(f"# Exported on {datetime.datetime.now().isoformat()}\n")
+        output.write("skip_models = ")
+        import pprint
+        pprint.pprint(skip_models, stream=output, width=120)
+        output.write("\ndefault_values = ")
+        pprint.pprint(defaults, stream=output, width=120)
+        content = output.getvalue()
+        output.close()
+        return render_template('show_defaults.html', defaults_content=content, project_id=project_id)
+    finally:
+        session_db.close()
+
+# --- Download defaults as file ---
+@project_bp.route('/<int:project_id>/download-defaults')
+def download_project_defaults(project_id):
+    Session = get_session_local()
+    session_db = Session()
+    try:
+        project = session_db.query(MigrationProject).filter_by(id=project_id).first()
+        if not project:
+            flash('Project not found.', 'error')
+            return redirect(url_for('index.index'))
+        table_maps = session_db.query(MigrationTableMap).filter_by(project_id=project_id).all()
+        defaults = {}
+        for tm in table_maps:
+            entry = {}
+            if tm.target_table and tm.source_table and tm.target_table != tm.source_table:
+                entry['rename_table'] = tm.source_table
+            col_renames = {}
+            values = {}
+            for cm in tm.column_maps:
+                if cm.skip:
+                    continue
+                if cm.default_value is not None and cm.default_value != '':
+                    values[cm.target_column] = _parse_default_value(cm.default_value)
+                elif cm.target_column != cm.source_column and cm.source_column:
+                    col_renames[cm.target_column] = cm.source_column
+            if values:
+                entry['values'] = values
+            if col_renames:
+                entry['rename_columns'] = col_renames
+            if entry:
+                defaults[tm.target_table] = entry
+        output = io.StringIO()
+        output.write(f"# Exported on {datetime.datetime.now().isoformat()}\n")
+        output.write("default_values = ")
+        import pprint
+        pprint.pprint(defaults, stream=output, width=120)
+        content = output.getvalue()
+        output.close()
+        # Save to file in defaults_library
+        src = project.source_version or 'src'
+        tgt = project.target_version or 'tgt'
+        filename = f"defaults_{src}_{tgt}.py"
+        lib_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'defaults_library')
+        os.makedirs(lib_dir, exist_ok=True)
+        file_path = os.path.join(lib_dir, filename)
+        with open(file_path, 'w', encoding='utf-8') as f:
+            f.write(content)
+        return send_file(file_path, as_attachment=True)
+    finally:
+        session_db.close()
+
+@project_bp.route('/<int:project_id>/defaults-library')
+def defaults_library(project_id):
+    lib_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'defaults_library')
+    os.makedirs(lib_dir, exist_ok=True)
+    files = [f for f in os.listdir(lib_dir) if f.endswith('.py')]
+    return render_template('defaults_library.html', defaults_files=files, project_id=project_id)
+
+@project_bp.route('/defaults-library/download/<filename>')
+def download_defaults_file(filename):
+    lib_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'defaults_library')
+    file_path = os.path.join(lib_dir, filename)
+    return send_file(file_path, as_attachment=True)
+
+@project_bp.route('/<int:project_id>/apply-defaults', methods=['POST'])
+def apply_defaults_file(project_id):
+    filename = request.form.get('filename')
+    lib_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'defaults_library')
+    file_path = os.path.join(lib_dir, filename)
+    Session = get_session_local()
+    session_db = Session()
+    try:
+        # Load skip_models and default_values from file (safe eval)
+        skip_models = []
+        default_values = {}
+        with open(file_path, 'r', encoding='utf-8') as f:
+            code = f.read()
+        # Use a safe namespace for exec
+        ns = {}
+        exec(code, {}, ns)
+        skip_models = ns.get('skip_models', [])
+        default_values = ns.get('default_values', {})
+
+        # Apply skip_models
+        table_maps = session_db.query(MigrationTableMap).filter_by(project_id=project_id).all()
+        for tm in table_maps:
+            if tm.target_table in skip_models or tm.source_table in skip_models:
+                tm.skip = True
+            else:
+                tm.skip = False
+
+        # Apply default_values (renames, values)
+        for tgt_table, entry in default_values.items():
+            # Find or create table map for this target table
+            tm = session_db.query(MigrationTableMap).filter_by(project_id=project_id, target_table=tgt_table).first()
+            if not tm:
+                # Try to find by source_table if rename_table present
+                src_table = entry.get('rename_table')
+                if src_table:
+                    tm = session_db.query(MigrationTableMap).filter_by(project_id=project_id, source_table=src_table).first()
+                    if tm:
+                        tm.target_table = tgt_table
+                        tm.skip = False
+                if not tm:
+                    # Create new mapping if not found
+                    tm = MigrationTableMap(project_id=project_id, source_table=entry.get('rename_table', tgt_table), target_table=tgt_table, skip=False)
+                    session_db.add(tm)
+                    session_db.flush()
+
+            # Handle column renames and values
+            col_renames = entry.get('rename_columns', {})
+            values = entry.get('values', {})
+            # Get all columns for this table map
+            col_maps = {cm.target_column: cm for cm in tm.column_maps}
+            # Apply column renames
+            for tgt_col, src_col in col_renames.items():
+                cm = col_maps.get(tgt_col)
+                if not cm:
+                    cm = MigrationColumnMap(table_map_id=tm.id, target_column=tgt_col, source_column=src_col, skip=False)
+                    session_db.add(cm)
+                else:
+                    cm.source_column = src_col
+                    cm.skip = False
+            # Apply default values
+            for tgt_col, val in values.items():
+                cm = col_maps.get(tgt_col)
+                if not cm:
+                    cm = MigrationColumnMap(table_map_id=tm.id, target_column=tgt_col, source_column=tgt_col, skip=False)
+                    session_db.add(cm)
+                cm.default_value = str(val)
+                cm.skip = False
+
+        session_db.commit()
+        flash(f'Applied defaults from {filename}.', 'success')
+    except Exception as e:
+        session_db.rollback()
+        flash(f'Error applying defaults: {str(e)}', 'danger')
+    finally:
+        session_db.close()
+    return redirect(url_for('project.project_detail', project_id=project_id))
+
+@project_bp.route('/<int:project_id>/defaults-library-list')
+def defaults_library_list(project_id):
+    lib_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'defaults_library')
+    os.makedirs(lib_dir, exist_ok=True)
+    files = [f for f in os.listdir(lib_dir) if f.endswith('.py')]
+    return jsonify({'files': files})
+
+@project_bp.route('/<int:project_id>/save-defaults', methods=['POST'])
+def save_project_defaults(project_id):
+    Session = get_session_local()
+    session_db = Session()
+    try:
+        project = session_db.query(MigrationProject).filter_by(id=project_id).first()
+        if not project:
+            flash('Project not found.', 'error')
+            return redirect(url_for('index.index'))
+        table_maps = session_db.query(MigrationTableMap).filter_by(project_id=project_id).all()
+        defaults = {}
+        skip_models = []
+        for tm in table_maps:
+            entry = {}
+            if tm.target_table and tm.source_table and tm.target_table != tm.source_table:
+                entry['rename_table'] = tm.target_table
+            col_renames = {}
+            values = {}
+            if tm.skip:
+                skip_models.append(tm.target_table)
+            for cm in tm.column_maps:
+                if cm.skip:
+                    continue
+                if cm.default_value is not None and cm.default_value != '':
+                    values[cm.target_column] = _parse_default_value(cm.default_value)
+                elif cm.target_column != cm.source_column and cm.source_column:
+                    col_renames[cm.target_column] = cm.source_column
+            if values:
+                entry['values'] = values
+            if col_renames:
+                entry['rename_columns'] = col_renames
+            if entry:
+                defaults[tm.target_table] = entry
+                if tm.target_table != tm.source_table:
+                    entry['rename_table'] = tm.source_table
+        output = io.StringIO()
+        output.write(f"# Exported on {datetime.datetime.now().isoformat()}\n")
+        output.write("skip_models = ")
+        import pprint
+        pprint.pprint(skip_models, stream=output, width=120)
+        output.write("\ndefault_values = ")
+        pprint.pprint(defaults, stream=output, width=120)
+        content = output.getvalue()
+        output.close()
+        # Save to file in defaults_library
+        src = project.source_version or 'src'
+        tgt = project.target_version or 'tgt'
+        filename = f"defaults_{src}_{tgt}.py"
+        lib_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'defaults_library')
+        os.makedirs(lib_dir, exist_ok=True)
+        file_path = os.path.join(lib_dir, filename)
+        with open(file_path, 'w', encoding='utf-8') as f:
+            f.write(content)
+        flash(f'Saved as {filename} in defaults_library.', 'success')
+        return redirect(url_for('project.project_detail', project_id=project_id))
+    finally:
+        session_db.close()
+
+
+@project_bp.route('/<int:project_id>/toggle-skip-table', methods=['POST'])
+def toggle_skip_table(project_id):
+    data = flask_request.get_json()
+    table = data.get('table')
+    skip = data.get('skip', False)
+    Session = get_session_local()
+    session_db = Session()
+    try:
+        tm = session_db.query(MigrationTableMap).filter_by(project_id=project_id, target_table=table).first()
+        if tm:
+            tm.skip = bool(skip)
+            session_db.commit()
+            return jsonify({'success': True})
+        return jsonify({'success': False, 'error': 'Table not found'}), 404
+    except Exception as e:
+        session_db.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
+    finally:
+        session_db.close()
+# Save defaults to file in defaults_library (no download)
