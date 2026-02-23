@@ -122,8 +122,14 @@ class DatabaseConfig(Base):
     target_user = Column(String(255), nullable=False)
     target_password = Column(String(255), nullable=False)  # Should be encrypted in production
     
+    template_host = Column(String(255), nullable=False, default='')
+    template_port = Column(Integer, default=5432, nullable=False)
+    template_db = Column(String(255), nullable=False, default='')
+    template_user = Column(String(255), nullable=False, default='')
+    template_password = Column(String(255), nullable=False, default='')
+
     def __repr__(self) -> str:
-        return f"<DatabaseConfig(source={self.source_db}, target={self.target_db})>"
+        return f"<DatabaseConfig(source={self.source_db}, target={self.target_db}, template={self.template_db})>"
 
 
 class SourceTable(Base):

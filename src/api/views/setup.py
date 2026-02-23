@@ -1,9 +1,6 @@
-
-from flask import send_file
+from flask import Blueprint, render_template, request, redirect, url_for, session, flash, send_file
 import os
 """Setup and configuration routes."""
-
-from flask import Blueprint, render_template, request, redirect, url_for, session, flash
 from src.models import DatabaseConfig, SourceTable, TargetTable, get_session_local
 from src.services.database_service import DatabaseService
 from src.utils.validators import validate_hostname, validate_port, validate_database_name
@@ -55,6 +52,11 @@ def setup():
             'target_db': config.target_db,
             'target_user': config.target_user,
             'target_password': config.target_password,
+            'template_host': getattr(config, 'template_host', ''),
+            'template_port': str(getattr(config, 'template_port', '5432')),
+            'template_db': getattr(config, 'template_db', ''),
+            'template_user': getattr(config, 'template_user', ''),
+            'template_password': getattr(config, 'template_password', ''),
         }
     session_db.close()
     
@@ -63,31 +65,38 @@ def setup():
         errors = []
         source_db = request.form.get('source_db', '').strip()
         target_db = request.form.get('target_db', '').strip()
-        print(f"DEBUG: source_db='{source_db}' (len={len(source_db)}), target_db='{target_db}' (len={len(target_db)})", flush=True)
+        template_db = request.form.get('template_db', '').strip()
+        print(f"DEBUG: source_db='{source_db}' (len={len(source_db)}), target_db='{target_db}' (len={len(target_db)}), template_db='{template_db}' (len={len(template_db)})", flush=True)
 
         # Source validation
         is_valid, error = validate_hostname(request.form.get('source_host', ''))
         if not is_valid:
             errors.append(f"Source host: {error}")
-
         is_valid, error = validate_port(request.form.get('source_port', '5432'))
         if not is_valid:
             errors.append(f"Source port: {error}")
-
-        # Temporarily skip database name validation to debug
         if not source_db:
             errors.append("Source database is required")
-        if not target_db:
-            errors.append("Target database is required")
 
         # Target validation
         is_valid, error = validate_hostname(request.form.get('target_host', ''))
         if not is_valid:
             errors.append(f"Target host: {error}")
-
         is_valid, error = validate_port(request.form.get('target_port', '5432'))
         if not is_valid:
             errors.append(f"Target port: {error}")
+        if not target_db:
+            errors.append("Target database is required")
+
+        # Template validation
+        is_valid, error = validate_hostname(request.form.get('template_host', ''))
+        if not is_valid:
+            errors.append(f"Template host: {error}")
+        is_valid, error = validate_port(request.form.get('template_port', '5432'))
+        if not is_valid:
+            errors.append(f"Template port: {error}")
+        if not template_db:
+            errors.append("Template database is required")
 
         if errors:
             return render_template('setup.html', errors=errors, form_data=request.form, next_url=next_url)
@@ -101,22 +110,30 @@ def setup():
             f"postgresql://{request.form.get('target_user', '')}:{request.form.get('target_password', '')}"
             f"@{request.form.get('target_host', '')}:{request.form.get('target_port', '5432')}/{request.form.get('target_db', '')}"
         )
-        
+        template_url = (
+            f"postgresql://{request.form.get('template_user', '')}:{request.form.get('template_password', '')}"
+            f"@{request.form.get('template_host', '')}:{request.form.get('template_port', '5432')}/{request.form.get('template_db', '')}"
+        )
+
         try:
             # Test connections and scan databases
             source_service = DatabaseService(source_url)
             target_service = DatabaseService(target_url)
-            
+            template_service = DatabaseService(template_url)
+
             # Test source connection
             success, error = source_service.test_connection()
             if not success:
                 raise Exception(f"Source database connection failed: {error}")
-            
             # Test target connection
             success, error = target_service.test_connection()
             if not success:
                 raise Exception(f"Target database connection failed: {error}")
-            
+            # Test template connection
+            success, error = template_service.test_connection()
+            if not success:
+                raise Exception(f"Template database connection failed: {error}")
+
             # Scan tables
             source_tables = source_service.get_tables()
             target_tables = target_service.get_tables()
@@ -140,7 +157,12 @@ def setup():
                 target_port=int(request.form.get('target_port', '5432')),
                 target_db=request.form.get('target_db', ''),
                 target_user=request.form.get('target_user', ''),
-                target_password=request.form.get('target_password', '')
+                target_password=request.form.get('target_password', ''),
+                template_host=request.form.get('template_host', ''),
+                template_port=int(request.form.get('template_port', '5432')),
+                template_db=request.form.get('template_db', ''),
+                template_user=request.form.get('template_user', ''),
+                template_password=request.form.get('template_password', '')
             )
             session_db.add(config)
             
@@ -174,3 +196,99 @@ def setup():
 
     # GET request or fall-through: render form with any existing config
     return render_template('setup.html', form_data=form_data, next_url=next_url)
+
+# --- Create Target from Template ---
+@setup_bp.route('/create-from-template', methods=['POST'])
+def create_from_template():
+    """Drop and create the target database from the template using config."""
+    # Save latest form values if present
+    if request.form:
+        Session = get_session_local()
+        session_db = Session()
+        config = session_db.query(DatabaseConfig).first()
+        if not config:
+            config = DatabaseConfig()
+        # Update config with form values
+        config.target_host = request.form.get('target_host', '')
+        config.target_port = int(request.form.get('target_port', '5432'))
+        config.target_db = request.form.get('target_db', '')
+        config.target_user = request.form.get('target_user', '')
+        config.target_password = request.form.get('target_password', '')
+        config.template_host = request.form.get('template_host', '')
+        config.template_port = int(request.form.get('template_port', '5432'))
+        config.template_db = request.form.get('template_db', '')
+        config.template_user = request.form.get('template_user', '')
+        config.template_password = request.form.get('template_password', '')
+        session_db.add(config)
+        session_db.commit()
+        session_db.close()
+    # Use latest config
+    Session = get_session_local()
+    session_db = Session()
+    config = session_db.query(DatabaseConfig).first()
+    session_db.close()
+    if not config:
+        flash('No configuration found. Please save setup first.', 'error')
+        return redirect(url_for('setup.setup'))
+    # Build psql commands
+    template_host = config.template_host
+    template_port = config.template_port
+    template_db = config.template_db
+    template_user = config.template_user
+    template_password = config.template_password
+    target_db = config.target_db
+    target_host = config.target_host
+    target_user = config.target_user
+    # Set environment variable for password
+    env = os.environ.copy()
+    env['PGPASSWORD'] = template_password if template_password else ''
+    # Terminate connections to template and target DBs
+    os.system(f"psql -h {template_host} -U {template_user} -p {template_port} -c \"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname='{template_db}'\"")
+    os.system(f"psql -h {target_host} -U {target_user} -p {template_port} -c \"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname='{target_db}'\"")
+    import subprocess
+    # Drop target DB
+    drop_cmd = [
+        "dropdb", target_db,
+        "-h", target_host,
+        "-U", target_user,
+        "-p", str(template_port)
+    ]
+    try:
+        drop_result = subprocess.run(drop_cmd, capture_output=True, text=True, env=env)
+    except Exception as e:
+        drop_result = None
+        drop_exception = str(e)
+    # Always attempt to create target DB from template
+    create_cmd = [
+        "createdb", target_db,
+        "-T", template_db,
+        "-O", target_user,
+        "-h", target_host,
+        "-U", target_user,
+        "-p", str(template_port)
+    ]
+    try:
+        create_result = subprocess.run(create_cmd, capture_output=True, text=True, env=env)
+    except Exception as e:
+        create_result = None
+        create_exception = str(e)
+    # Build output message
+    msg = f"<b>Drop DB:</b><br>"
+    if drop_result:
+        msg += f"Output: {drop_result.stdout}<br>Error: {drop_result.stderr}<br>"
+    elif 'drop_exception' in locals():
+        msg += f"Exception: {drop_exception}<br>"
+    else:
+        msg += "No drop command executed.<br>"
+    msg += f"<b>Create DB:</b><br>"
+    if create_result:
+        msg += f"Output: {create_result.stdout}<br>Error: {create_result.stderr}<br>"
+    elif 'create_exception' in locals():
+        msg += f"Exception: {create_exception}<br>"
+    else:
+        msg += "No create command executed.<br>"
+    if create_result and create_result.returncode == 0:
+        flash(f"Target database '{target_db}' created from template '{template_db}' successfully!<br>{msg}", 'success')
+    else:
+        flash(f"Error creating target database from template.<br>{msg}", 'error')
+    return redirect(url_for('setup.setup'))
