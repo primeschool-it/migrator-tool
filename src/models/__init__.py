@@ -104,6 +104,19 @@ class MigrationTransform(Base):
     def __repr__(self) -> str:
         return f"<MigrationTransform(code='{self.code}')>"
 
+from sqlalchemy.types import JSON as SA_JSON
+
+# Store data mapping results as JSON per project/table
+class TableDataMapping(Base):
+    __tablename__ = 'table_data_mapping'
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey('migration_project.id', ondelete='CASCADE'), nullable=False, index=True)
+    table_name = Column(String(255), nullable=False, index=True)
+    mapping_json = Column(SA_JSON, nullable=False)
+    # Optionally: timestamp, user, etc.
+    __table_args__ = (
+        UniqueConstraint('project_id', 'table_name', name='uq_project_table_data_mapping'),
+    )
 
 class DatabaseConfig(Base):
     """Database configuration model."""
@@ -127,6 +140,8 @@ class DatabaseConfig(Base):
     template_db = Column(String(255), nullable=False, default='')
     template_user = Column(String(255), nullable=False, default='')
     template_password = Column(String(255), nullable=False, default='')
+    pg_superuser = Column(String(255), nullable=True, default='')
+    pg_superpass = Column(String(255), nullable=True, default='')
 
     def __repr__(self) -> str:
         return f"<DatabaseConfig(source={self.source_db}, target={self.target_db}, template={self.template_db})>"

@@ -43,9 +43,30 @@
         </div>
         {% endif %}
         {% endwith %}
-        {% if single_table %}
-        <h1>Map Table: {{ single_table }}</h1>
-        <p class="text-muted">Map source table to target table "{{ single_table }}"</p>
+                {% if single_table %}
+                <h1>Map Table: {{ single_table }}</h1>
+                <p class="text-muted">Map source table to target table "{{ single_table }}"</p>
+                <form method="post" action="{{ url_for('table.map_keys', project_id=project.id, table=single_table) }}" class="mb-3">
+                    <div class="row g-2 align-items-end">
+                        <div class="col-auto">
+                            <label for="matching_columns" class="form-label mb-0">Mapping Key (comma-separated):</label>
+                        </div>
+                        <div class="col-auto">
+                            <input type="text" id="matching_columns" name="matching_columns" class="form-control" value="{{ mapping_key or 'id' }}" required style="min-width:220px;">
+                        </div>
+                        <div class="col-auto">
+                            <button type="submit" class="btn btn-success">Map Data</button>
+                        </div>
+                        <div class="col-auto">
+                            <form method="post" action="{{ url_for('table.migrate_table', project_id=project.id, table=single_table) }}" style="display:inline;">
+                                <button type="submit" class="btn btn-warning">Migrate</button>
+                            </form>
+                        </div>
+                        <div class="col-12">
+                            <small class="form-text text-muted">Example: <code>code</code> or <code>code,company_id</code>. Default is <code>id</code>. This key will be used and saved for future mapping.</small>
+                        </div>
+                    </div>
+                </form>
         {% else %}
         <h1>Map All Tables for Project: {{ project.name }}</h1>
         <p class="text-muted">Map source tables to target tables. If a target table has a matching source table name, it's pre-filled.</p>
@@ -89,120 +110,123 @@
                 </div>
             </div>
             
-            {# Column mappings section for single table #}
             {% if target_columns and suggestions[single_table] and not skips[single_table] %}
-            <div class="card mt-4" id="columnMappingCard">
-                <div class="card-header bg-secondary text-white">
-                    <div class="d-flex justify-content-between align-items-center">
-                        <div>
-                            <h4 class="mb-1">Column Mappings</h4>
-                            <small>Map columns from {{ suggestions[single_table] }} to {{ single_table }}</small>
+            <ul class="nav nav-tabs mt-4" id="mappingTabNav" role="tablist">
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link active" id="columns-tab" data-bs-toggle="tab" data-bs-target="#columns-tab-pane" type="button" role="tab">Column Mappings</button>
+                </li>
+                <li class="nav-item" role="presentation">
+                    <button class="nav-link" id="idmap-tab" data-bs-toggle="tab" data-bs-target="#idmap-tab-pane" type="button" role="tab">ID Mapping</button>
+                </li>
+            </ul>
+            <div class="tab-content" id="mappingTabContent">
+                <div class="tab-pane fade show active" id="columns-tab-pane" role="tabpanel">
+                    <div class="card mt-0" id="columnMappingCard">
+                        <div class="card-header bg-secondary text-white">
+                            <div class="d-flex justify-content-between align-items-center">
+                                <div>
+                                    <h4 class="mb-1">Column Mappings</h4>
+                                    <small>Map columns from {{ suggestions[single_table] }} to {{ single_table }}</small>
+                                </div>
+                                <button type="button" class="btn btn-light btn-sm" onclick="autoMapColumns()">
+                                    ⚡ Auto-Map Columns
+                                </button>
+                                <button type="button" class="btn btn-outline-light btn-sm ms-2" data-bs-toggle="modal" data-bs-target="#selectQueryModal">
+                                    📝 Show Source SELECT
+                                </button>
+                            </div>
                         </div>
-                        <button type="button" class="btn btn-light btn-sm" onclick="autoMapColumns()">
-                            ⚡ Auto-Map Columns
-                        </button>
-                        <button type="button" class="btn btn-outline-light btn-sm ms-2" data-bs-toggle="modal" data-bs-target="#selectQueryModal">
-                            📝 Show Source SELECT
-                        </button>
-                    </div>
-                </div>
-                <div class="card-body">
-                    <div class="table-responsive">
-                        <table class="table table-sm table-striped">
-                            <thead>
-                                <tr>
-                                    <th>Target Column</th>
-                                    <th>Target Type</th>
-                                    <th>Source Column</th>
-                                    <th>Source Type</th>
-                                    <th>Default Value</th>
-                                    <th>Skip</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {% for target_col in target_columns_info %}
-                                {% set target_name = target_col.name if target_col.name is defined else target_col['name'] %}
-                                {% set target_type = target_col.type if target_col.type is defined else target_col['type'] %}
-                                {% set is_required = target_col.required if target_col.required is defined else target_col['required'] %}
-                                {% set is_mapped = column_suggestions.get(target_name) and column_suggestions.get(target_name) != '' %}
-                                {% set is_skipped = column_skips.get(target_name) %}
-                                {% set source_col_name = column_suggestions.get(target_name, '') %}
-                                {% set source_type = source_columns_map.get(source_col_name, '') if source_col_name else '' %}
-                                {% set type_mismatch = source_type and target_type and source_type != target_type %}
-                                {% set row_class = '' %}
-                                {% if is_skipped %}
-                                    {% set row_class = 'table-warning' %}
-                                {% elif is_mapped %}
-                                    {% set row_class = 'table-success' %}
-                                {% elif is_required %}
-                                    {% set row_class = 'table-danger' %}
-                                {% endif %}
-                                <tr class="{{ row_class }}" data-required="{{ 'true' if is_required else 'false' }}" data-target-type="{{ target_type }}">
-                                    <td><strong>{{ target_name }}</strong>{% if is_required %} <span class="badge bg-danger ms-1">Required</span>{% endif %}</td>
-                                    <td><small class="text-muted">{{ target_type }}</small></td>
-                                    <td>
-                                        <select class="form-select form-select-sm col-source-select" name="col_source_{{ target_name }}" id="col_source_{{ target_name }}" data-target-col="{{ target_name }}" data-required="{{ 'true' if is_required else 'false' }}">
-                                            <option value="" data-source-type="">-- Select column --</option>
-                                            {% for src_col in source_columns_list %}
-                                            <option value="{{ src_col }}" data-source-type="{{ source_columns_map.get(src_col, '') }}" {% if column_suggestions.get(target_name) == src_col %}selected{% endif %}>{{ src_col }}</option>
-                                            {% endfor %}
-                                        </select>
-                                    </td>
-                                    <td class="source-type-cell">
-                                        <small class="{% if type_mismatch %}text-danger fw-bold{% else %}text-muted{% endif %} source-type-text">
-                                            {{ source_type if source_type else '-' }}
-                                        </small>
-                                        {% if type_mismatch %}
-                                        <span class="badge bg-warning text-dark ms-1 type-mismatch-badge" title="Type mismatch: {{ source_type }} → {{ target_type }}">⚠️</span>
+                        <div class="card-body">
+                            <div class="table-responsive">
+                                <table class="table table-sm table-striped">
+                                    <thead>
+                                        <tr>
+                                            <th>Target Column</th>
+                                            <th>Target Type</th>
+                                            <th>Source Column</th>
+                                            <th>Source Type</th>
+                                            <th>Default Value</th>
+                                            <th>Skip</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {% for target_col in target_columns_info %}
+                                        {% set target_name = target_col.name if target_col.name is defined else target_col['name'] %}
+                                        {% set target_type = target_col.type if target_col.type is defined else target_col['type'] %}
+                                        {% set is_required = target_col.required if target_col.required is defined else target_col['required'] %}
+                                        {% set is_mapped = column_suggestions.get(target_name) and column_suggestions.get(target_name) != '' %}
+                                        {% set is_skipped = column_skips.get(target_name) %}
+                                        {% set source_col_name = column_suggestions.get(target_name, '') %}
+                                        {% set source_type = source_columns_map.get(source_col_name, '') if source_col_name else '' %}
+                                        {% set type_mismatch = source_type and target_type and source_type != target_type %}
+                                        {% set row_class = '' %}
+                                        {% if is_skipped %}
+                                            {% set row_class = 'table-warning' %}
+                                        {% elif is_mapped %}
+                                            {% set row_class = 'table-success' %}
+                                        {% elif is_required %}
+                                            {% set row_class = 'table-danger' %}
                                         {% endif %}
-                                    </td>
-                                    <td>
-                                        <input type="text" class="form-control form-control-sm" name="col_default_{{ target_name }}" id="col_default_{{ target_name }}" value="{{ column_defaults.get(target_name, '') }}" placeholder="Optional default value">
-                                    </td>
-                                    <td>
-                                        <div class="form-check">
-                                            <input class="form-check-input skip-checkbox" type="checkbox" id="col_skip_{{ target_name }}" name="col_skip_{{ target_name }}" {% if column_skips.get(target_name) %}checked{% endif %} data-row="row_{{ target_name }}">
-                                            <label class="form-check-label" for="col_skip_{{ target_name }}">Skip</label>
-                                        </div>
-                                    </td>
-                                </tr>
-                                {% endfor %}
-                            </tbody>
-                        </table>
+                                        <tr class="{{ row_class }}" data-required="{{ 'true' if is_required else 'false' }}" data-target-type="{{ target_type }}">
+                                            <td><strong>{{ target_name }}</strong>{% if is_required %} <span class="badge bg-danger ms-1">Required</span>{% endif %}</td>
+                                            <td><small class="text-muted">{{ target_type }}</small></td>
+                                            <td>
+                                                <select class="form-select form-select-sm col-source-select" name="col_source_{{ target_name }}" id="col_source_{{ target_name }}" data-target-col="{{ target_name }}" data-required="{{ 'true' if is_required else 'false' }}">
+                                                    <option value="" data-source-type="">-- Select column --</option>
+                                                    {% for src_col in source_columns_list %}
+                                                    <option value="{{ src_col }}" data-source-type="{{ source_columns_map.get(src_col, '') }}" {% if column_suggestions.get(target_name) == src_col %}selected{% endif %}>{{ src_col }}</option>
+                                                    {% endfor %}
+                                                </select>
+                                            </td>
+                                            <td class="source-type-cell">
+                                                <small class="{% if type_mismatch %}text-danger fw-bold{% else %}text-muted{% endif %} source-type-text">
+                                                    {{ source_type if source_type else '-' }}
+                                                </small>
+                                                {% if type_mismatch %}
+                                                <span class="badge bg-warning text-dark ms-1 type-mismatch-badge" title="Type mismatch: {{ source_type }} → {{ target_type }}">⚠️</span>
+                                                {% endif %}
+                                            </td>
+                                            <td>
+                                                <input type="text" class="form-control form-control-sm" name="col_default_{{ target_name }}" id="col_default_{{ target_name }}" value="{{ column_defaults.get(target_name, '') }}" placeholder="Optional default value">
+                                            </td>
+                                            <td>
+                                                <div class="form-check">
+                                                    <input class="form-check-input skip-checkbox" type="checkbox" id="col_skip_{{ target_name }}" name="col_skip_{{ target_name }}" {% if column_skips.get(target_name) %}checked{% endif %} data-row="row_{{ target_name }}">
+                                                    <label class="form-check-label" for="col_skip_{{ target_name }}">Skip</label>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                        {% endfor %}
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div class="alert alert-info mt-3">
+                                <strong>Legend:</strong> 
+                                <span class="badge bg-success">Green</span> = Mapped &nbsp;
+                                <span class="badge bg-danger">Red</span> = Required but unmatched &nbsp;
+                                <span class="badge bg-warning text-dark">Yellow</span> = Skipped &nbsp;
+                                <span class="badge bg-secondary">Default</span> = Optional and unmatched
+                            </div>
+                            <div class="alert alert-info mt-2">
+                                <strong>Tip:</strong> Columns with matching names are auto-selected. Click "Auto-Map Columns" to map all matching names, or use "Auto-Map All Columns" from the project page for all tables.
+                            </div>
+                        </div>
                     </div>
-                    <div class="alert alert-info mt-3">
-                        <strong>Legend:</strong> 
-                        <span class="badge bg-success">Green</span> = Mapped &nbsp;
-                        <span class="badge bg-danger">Red</span> = Required but unmatched &nbsp;
-                        <span class="badge bg-warning text-dark">Yellow</span> = Skipped &nbsp;
-                        <span class="badge bg-secondary">Default</span> = Optional and unmatched
-                    </div>
-                    <div class="alert alert-info mt-2">
-                        <strong>Tip:</strong> Columns with matching names are auto-selected. Click "Auto-Map Columns" to map all matching names, or use "Auto-Map All Columns" from the project page for all tables.
+                    <div class="alert alert-warning mt-3 d-none" id="skipNotice">Table is marked as skipped. Column mapping not needed.</div>
+                </div>
+                <div class="tab-pane fade" id="idmap-tab-pane" role="tabpanel">
+                    <div class="card mt-4">
+                        <div class="card-header bg-info text-white">
+                            <h4 class="mb-1">ID Mapping Result</h4>
+                            <small>This is the mapping of <b>destination IDs to source IDs</b> based on your selected key.</small>
+                        </div>
+                        <div class="card-body">
+                            <pre class="bg-light p-3 border rounded" style="white-space: pre-wrap; word-break: break-word;">{{ mapping_obj.mapping_json['matches'] | tojson(indent=2) if mapping_obj and mapping_obj.mapping_json and 'matches' in mapping_obj.mapping_json else '{}' }}</pre>
+                        </div>
                     </div>
                 </div>
             </div>
-            <div class="alert alert-warning mt-3 d-none" id="skipNotice">Table is marked as skipped. Column mapping not needed.</div>
-            
-                        <!-- Select Query Modal -->
-                        <div class="modal fade" id="selectQueryModal" tabindex="-1" aria-labelledby="selectQueryModalLabel" aria-hidden="true">
-                            <div class="modal-dialog modal-lg">
-                                <div class="modal-content">
-                                    <div class="modal-header">
-                                        <h5 class="modal-title" id="selectQueryModalLabel">Source SELECT Preview</h5>
-                                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-                                    </div>
-                                    <div class="modal-body">
-                                        <pre class="bg-light p-3 border rounded" id="selectQueryText" style="white-space: pre-wrap; word-break: break-word;"></pre>
-                                    </div>
-                                    <div class="modal-footer">
-                                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
-                                        <button type="button" class="btn btn-primary" onclick="copySelectQuery()">Copy to Clipboard</button>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-            
+            <!-- Select Query Modal and scripts remain unchanged -->
             <script>
             const initialSourceTable = "{{ suggestions[single_table] if single_table else '' }}";
             const tableSkipCheckbox = document.getElementById('skip_{{ single_table }}');

@@ -8,6 +8,24 @@ from src.utils.validators import validate_database_url
 
 
 class DatabaseService:
+    def get_all_rows(self, table_name: str, schema: str = 'public') -> list[dict]:
+        """
+        Fetch all rows from a table as a list of dictionaries (column:value).
+        Args:
+            table_name: Name of the table
+            schema: Database schema name
+        Returns:
+            List of rows as dictionaries
+        """
+        try:
+            with self.get_connection() as conn:
+                query = text(f'SELECT * FROM "{schema}"."{table_name}"')
+                result = conn.execute(query)
+                columns = result.keys()
+                rows = [dict(zip(columns, row)) for row in result.fetchall()]
+                return rows
+        except SQLAlchemyError as e:
+            raise
     """Service for database operations and schema discovery."""
     
     def __init__(self, database_url: str):

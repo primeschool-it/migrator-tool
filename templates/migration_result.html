@@ -1,0 +1,25 @@
+{% extends 'index.html' %}
+{% block content %}
+<div class="container mt-4">
+  <div class="card">
+    <div class="card-header">
+      <h4>Migration Result for Table: <code>{{ table }}</code></h4>
+    </div>
+    <div class="card-body">
+      {% if success %}
+        <div class="alert alert-success">{{ message }}</div>
+        <ul class="list-group mb-3">
+          <li class="list-group-item"><strong>Source rows:</strong> {{ src_count }}</li>
+          <li class="list-group-item"><strong>Destination rows before:</strong> {{ dst_count_before }}</li>
+          <li class="list-group-item"><strong>Inserted rows:</strong> {{ inserted }}</li>
+          <li class="list-group-item"><strong>Destination rows after:</strong> {{ dst_count_after }}</li>
+        </ul>
+      {% else %}
+        <div class="alert alert-danger">{{ message }}</div>
+      {% endif %}
+      <a href="{{ url_for('table.map_tables', project_id=project_id, table=table) }}" class="btn btn-primary">Back to Table Mapping</a>
+      <a href="{{ url_for('project.project_detail', project_id=project_id) }}" class="btn btn-secondary">Back to Project</a>
+    </div>
+  </div>
+</div>
+{% endblock %}

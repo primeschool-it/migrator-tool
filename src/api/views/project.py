@@ -1,26 +1,22 @@
-# AJAX endpoint to toggle skip for a table
-from flask import jsonify, request as flask_request
 
-
-# AJAX endpoint to get list of defaults files for modal
-from flask import jsonify
-
+from flask import Blueprint, render_template, request, redirect, url_for, flash, jsonify, send_file
 import os
-from flask import send_file
 import io
 import datetime
-# Export project defaults in defaults.py format
-
-"""Project management routes."""
-
-from flask import Blueprint, render_template, request, redirect, url_for, flash
 from sqlalchemy import text
+
 from src.models import (
-    MigrationProject, MigrationTableMap, MigrationColumnMap,
-    DatabaseConfig, TargetTable, get_session_local
+    MigrationProject,
+    MigrationTableMap,
+    MigrationColumnMap,
+    DatabaseConfig,
+    TargetTable,
+    get_session_local
 )
 from src.services.database_service import DatabaseService
 from src.utils.decorators import require_database_setup
+
+
 project_bp = Blueprint('project', __name__)
 
 
@@ -158,11 +154,21 @@ def project_detail(project_id):
         total_progress = 0
         for tt in target_tables:
             mapping = mappings.get(tt.name)
+            counts = column_counts.get(tt.name, {})
+            status = "unmapped"
+            if mapping:
+                if mapping.skip:
+                    status = "skipped"
+                elif mapping.source_table and mapping.source_table.strip():
+                    if counts.get("total"):
+                        status = "complete" if counts.get("mapped", 0) == counts.get("total", 0) else "partial"
+            tt.status = status
+            tt.mapping = mapping
+            tt.counts = counts
+            # Dashboard analytics (unchanged)
             if mapping and mapping.skip:
                 skipped += 1
                 continue  # Exclude skipped from all progress
-            counts = column_counts.get(tt.name, {})
-            # Check missing source: only for mapped, non-skipped tables
             if mapping and mapping.source_table and mapping.source_table.strip():
                 total_progress += 1
                 if mapping.source_table not in source_tables:
@@ -199,13 +205,152 @@ def project_detail(project_id):
             target_url_masked=target_url_masked,
             dashboard=dashboard
         )
-        
     except Exception as e:
         import traceback
         print(f"ERROR in project_detail: {str(e)}", flush=True)
         traceback.print_exc()
         flash(f'Error loading project: {str(e)}', 'error')
         return redirect(url_for('index.index'))
+    finally:
+        session_db.close()
+
+
+# API endpoint to trigger database preparation for a project (project_id is not used by logic, but included for RESTful consistency)
+
+@project_bp.route('/<int:project_id>/prepare_database', methods=['POST'])
+def prepare_database_project_api(project_id):
+    from src.services.prepare_database_service import run_prepare_database
+    success, logs = run_prepare_database()
+
+    # Reload all project detail context
+    Session = get_session_local()
+    session_db = Session()
+    try:
+        project = session_db.query(MigrationProject).filter_by(id=project_id).first()
+        if not project:
+            flash('Project not found.', 'error')
+            return redirect(url_for('index.index'))
+        target_tables = session_db.query(TargetTable).all()
+        mappings = {
+            tm.target_table: tm
+            for tm in session_db.query(MigrationTableMap).filter_by(
+                project_id=project_id
+            ).all()
+        }
+        column_counts = {}
+        config = session_db.query(DatabaseConfig).first()
+        target_url = None
+        source_url_masked = None
+        target_url_masked = None
+        if config:
+            target_url = (
+                f"postgresql://{config.target_user}:{config.target_password}"
+                f"@{config.target_host}:{config.target_port}/{config.target_db}"
+            )
+            source_url_masked = (
+                f"postgresql://{config.source_user}:***@{config.source_host}:{config.source_port}/{config.source_db}"
+            )
+            target_url_masked = (
+                f"postgresql://{config.target_user}:***@{config.target_host}:{config.target_port}/{config.target_db}"
+            )
+        target_service = None
+        source_service = None
+        source_tables = set()
+        try:
+            if target_url and config:
+                target_service = DatabaseService(target_url)
+                source_url = (
+                    f"postgresql://{config.source_user}:{config.source_password}"
+                    f"@{config.source_host}:{config.source_port}/{config.source_db}"
+                )
+                source_service = DatabaseService(source_url)
+                try:
+                    source_tables = set(source_service.get_tables())
+                except Exception:
+                    source_tables = set()
+                for tt in target_tables:
+                    mapping = mappings.get(tt.name)
+                    if mapping and not mapping.skip:
+                        try:
+                            cols = target_service.get_columns(tt.name)
+                            total = len(cols) if cols else 0
+                        except Exception:
+                            total = 0
+                        all_col_maps = session_db.query(MigrationColumnMap).filter_by(
+                            table_map_id=mapping.id
+                        ).all()
+                        skipped_count = sum(1 for cm in all_col_maps if cm.skip)
+                        adjusted_total = total - skipped_count
+                        mapped = sum(1 for cm in all_col_maps 
+                                   if not cm.skip and cm.source_column and cm.source_column.strip())
+                        column_counts[tt.name] = {
+                            'total': adjusted_total,
+                            'mapped': mapped
+                        }
+        finally:
+            if target_service:
+                target_service.dispose()
+            if source_service:
+                source_service.dispose()
+        skipped = 0
+        complete = 0
+        partial = 0
+        unmapped = 0
+        missing_source = 0
+        total_progress = 0
+        for tt in target_tables:
+            mapping = mappings.get(tt.name)
+            counts = column_counts.get(tt.name, {})
+            status = "unmapped"
+            if mapping:
+                if mapping.skip:
+                    status = "skipped"
+                elif mapping.source_table and mapping.source_table.strip():
+                    if counts.get("total"):
+                        status = "complete" if counts.get("mapped", 0) == counts.get("total", 0) else "partial"
+            tt.status = status
+            tt.mapping = mapping
+            tt.counts = counts
+            if mapping and mapping.skip:
+                skipped += 1
+                continue
+            if mapping and mapping.source_table and mapping.source_table.strip():
+                total_progress += 1
+                if mapping.source_table not in source_tables:
+                    missing_source += 1
+                elif counts and counts.get('total', 0) > 0:
+                    if counts.get('mapped', 0) == counts.get('total', 0):
+                        complete += 1
+                    else:
+                        partial += 1
+                else:
+                    complete += 1
+            elif mapping:
+                total_progress += 1
+                unmapped += 1
+            else:
+                total_progress += 1
+                unmapped += 1
+        dashboard = {
+            'skipped': skipped,
+            'complete': complete,
+            'partial': partial,
+            'unmapped': unmapped,
+            'missing_source': missing_source,
+            'total': total_progress
+        }
+        return render_template(
+            'project_detail.html',
+            project=project,
+            target_tables=target_tables,
+            mappings=mappings,
+            column_counts=column_counts,
+            db_config=config,
+            source_url_masked=source_url_masked,
+            target_url_masked=target_url_masked,
+            dashboard=dashboard,
+            logs=logs
+        )
     finally:
         session_db.close()
 
@@ -507,24 +652,14 @@ def apply_defaults_file(project_id):
                 src_table = entry.get('rename_table')
                 if src_table:
                     tm = session_db.query(MigrationTableMap).filter_by(project_id=project_id, source_table=src_table).first()
-                    if tm:
-                        tm.target_table = tgt_table
-                        tm.skip = False
-                if not tm:
-                    # Create new mapping if not found
-                    tm = MigrationTableMap(project_id=project_id, source_table=entry.get('rename_table', tgt_table), target_table=tgt_table, skip=False)
-                    session_db.add(tm)
-                    session_db.flush()
 
-            # Handle column renames and values
-            col_renames = entry.get('rename_columns', {})
-            values = entry.get('values', {})
-            # Get all columns for this table map
-            col_maps = {cm.target_column: cm for cm in tm.column_maps}
-            # Apply column renames
-            for tgt_col, src_col in col_renames.items():
-                cm = col_maps.get(tgt_col)
-                if not cm:
+                    # ...existing imports...
+
+                    project_bp = Blueprint('project', __name__)
+
+                    # ...existing routes...
+
+
                     cm = MigrationColumnMap(table_map_id=tm.id, target_column=tgt_col, source_column=src_col, skip=False)
                     session_db.add(cm)
                 else:
@@ -616,7 +751,7 @@ def save_project_defaults(project_id):
 
 @project_bp.route('/<int:project_id>/toggle-skip-table', methods=['POST'])
 def toggle_skip_table(project_id):
-    data = flask_request.get_json()
+    data = request.get_json()
     table = data.get('table')
     skip = data.get('skip', False)
     Session = get_session_local()
@@ -634,3 +769,46 @@ def toggle_skip_table(project_id):
     finally:
         session_db.close()
 # Save defaults to file in defaults_library (no download)
+
+@project_bp.route('/<int:project_id>/reset', methods=['POST'])
+def reset_project(project_id):
+    """Reset a project: delete all scanned tables, columns, and mappings for this project."""
+    Session = get_session_local()
+    session_db = Session()
+    try:
+        # Delete all column maps for this project's table maps
+        table_maps = session_db.query(MigrationTableMap).filter_by(project_id=project_id).all()
+        table_map_ids = [tm.id for tm in table_maps]
+        if table_map_ids:
+            session_db.query(MigrationColumnMap).filter(MigrationColumnMap.table_map_id.in_(table_map_ids)).delete(synchronize_session=False)
+        # Delete all table maps for this project
+        session_db.query(MigrationTableMap).filter_by(project_id=project_id).delete(synchronize_session=False)
+        # Delete all scanned tables (global for now, as SourceTable/TargetTable are not project-specific)
+        session_db.query(TargetTable).delete(synchronize_session=False)
+        session_db.query(SourceTable).delete(synchronize_session=False)
+        session_db.commit()
+        flash('Project scan data has been fully reset. All mappings, columns, and scanned tables deleted.', 'success')
+    except Exception as e:
+        session_db.rollback()
+        flash(f'Error resetting project: {str(e)}', 'error')
+    finally:
+        session_db.close()
+    return redirect(url_for('project.project_detail', project_id=project_id))
+
+@project_bp.route('/<int:project_id>/save-skip-states', methods=['POST'])
+def save_skip_states(project_id):
+    Session = get_session_local()
+    session_db = Session()
+    try:
+        table_maps = session_db.query(MigrationTableMap).filter_by(project_id=project_id).all()
+        for tm in table_maps:
+            skip_field = f"skip_{tm.target_table}"
+            tm.skip = skip_field in request.form
+        session_db.commit()
+        flash('Skip states saved successfully.', 'success')
+    except Exception as e:
+        session_db.rollback()
+        flash(f'Error saving skip states: {str(e)}', 'danger')
+    finally:
+        session_db.close()
+    return redirect(url_for('project.project_detail', project_id=project_id))

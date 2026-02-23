@@ -19,4 +19,5 @@ def register_routes(app: Flask) -> None:
     app.register_blueprint(index_bp)
     app.register_blueprint(setup_bp)
     app.register_blueprint(project_bp, url_prefix='/project')
-    app.register_blueprint(table_bp, url_prefix='/project/<int:project_id>/table')
+    # Register table_bp with standard prefix (no <int:project_id> in url_prefix)
+    app.register_blueprint(table_bp, url_prefix='/project')

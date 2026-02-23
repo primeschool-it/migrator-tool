@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Edit Data Mapping - {{ table }}</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body>
+<div class="container mt-5">
+    <h1>Edit Data Mapping for Table: {{ table }}</h1>
+    <form method="post">
+        <div class="mb-3">
+            <label for="mapping_json" class="form-label">Mapping JSON</label>
+            <textarea id="mapping_json" name="mapping_json" class="form-control" rows="20">{{ mapping_json }}</textarea>
+            <div class="form-text">Edit the mapping JSON as needed. Be careful to keep valid JSON format.</div>
+        </div>
+        <button type="submit" class="btn btn-primary">Save Mapping</button>
+        <a href="{{ url_for('table.map_tables', project_id=project_id, table=table) }}" class="btn btn-secondary ms-2">Back</a>
+    </form>
+</div>
+</body>
+</html>

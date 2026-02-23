@@ -1,12 +1,20 @@
+
 from flask import Blueprint, render_template, request, redirect, url_for, session, flash, send_file
 import os
 """Setup and configuration routes."""
 from src.models import DatabaseConfig, SourceTable, TargetTable, get_session_local
 from src.services.database_service import DatabaseService
 from src.utils.validators import validate_hostname, validate_port, validate_database_name
+from src.services.prepare_database_service import run_prepare_database
 
 
 setup_bp = Blueprint('setup', __name__)
+
+# API endpoint to trigger database preparation
+@setup_bp.route('/api/prepare_database', methods=['POST'])
+def prepare_database_api():
+    success, message = run_prepare_database()
+    return {"success": success, "message": message}
 
 # Show defaults.py as HTML (must be after setup_bp is defined)
 @setup_bp.route('/show-defaults')
@@ -198,9 +206,11 @@ def setup():
     return render_template('setup.html', form_data=form_data, next_url=next_url)
 
 # --- Create Target from Template ---
+from flask import jsonify
+
 @setup_bp.route('/create-from-template', methods=['POST'])
 def create_from_template():
-    """Drop and create the target database from the template using config."""
+    """Drop and create the target database from the template using config. Returns JSON for AJAX."""
     # Save latest form values if present
     if request.form:
         Session = get_session_local()
@@ -219,8 +229,20 @@ def create_from_template():
         config.template_db = request.form.get('template_db', '')
         config.template_user = request.form.get('template_user', '')
         config.template_password = request.form.get('template_password', '')
+        config.pg_superuser = request.form.get('pg_superuser', '')
+        config.pg_superpass = request.form.get('pg_superpass', '')
+        pg_superuser = config.pg_superuser
+        pg_superpass = config.pg_superpass
         session_db.add(config)
         session_db.commit()
+        session_db.close()
+    else:
+        # Load from DB if not in form
+        Session = get_session_local()
+        session_db = Session()
+        config = session_db.query(DatabaseConfig).first()
+        pg_superuser = config.pg_superuser if config else ''
+        pg_superpass = config.pg_superpass if config else ''
         session_db.close()
     # Use latest config
     Session = get_session_local()
@@ -228,8 +250,7 @@ def create_from_template():
     config = session_db.query(DatabaseConfig).first()
     session_db.close()
     if not config:
-        flash('No configuration found. Please save setup first.', 'error')
-        return redirect(url_for('setup.setup'))
+        return jsonify({"success": False, "message": "No configuration found. Please save setup first."})
     # Build psql commands
     template_host = config.template_host
     template_port = config.template_port
@@ -239,18 +260,29 @@ def create_from_template():
     target_db = config.target_db
     target_host = config.target_host
     target_user = config.target_user
-    # Set environment variable for password
-    env = os.environ.copy()
-    env['PGPASSWORD'] = template_password if template_password else ''
-    # Terminate connections to template and target DBs
-    os.system(f"psql -h {template_host} -U {template_user} -p {template_port} -c \"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname='{template_db}'\"")
-    os.system(f"psql -h {target_host} -U {target_user} -p {template_port} -c \"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname='{target_db}'\"")
+    # Set environment variable for password (superuser for drop/create, fallback to template_user)
     import subprocess
-    # Drop target DB
+    env = os.environ.copy()
+    su_user = pg_superuser if pg_superuser else template_user
+    su_pass = pg_superpass if pg_superuser else template_password
+    env['PGPASSWORD'] = su_pass if su_pass else ''
+    # Terminate connections to template and target DBs using superuser
+    try:
+        subprocess.run([
+            "psql", "-h", template_host, "-U", su_user, "-p", str(template_port), "-d", "postgres",
+            "-c", f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname='{template_db}'"
+        ], capture_output=True, text=True, env=env)
+        subprocess.run([
+            "psql", "-h", target_host, "-U", su_user, "-p", str(template_port), "-d", "postgres",
+            "-c", f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname='{target_db}'"
+        ], capture_output=True, text=True, env=env)
+    except Exception as e:
+        pass
+    # Drop target DB with superuser
     drop_cmd = [
         "dropdb", target_db,
         "-h", target_host,
-        "-U", target_user,
+        "-U", su_user,
         "-p", str(template_port)
     ]
     try:
@@ -258,13 +290,13 @@ def create_from_template():
     except Exception as e:
         drop_result = None
         drop_exception = str(e)
-    # Always attempt to create target DB from template
+    # Always attempt to create target DB from template (createdb as superuser, -O target_user)
     create_cmd = [
         "createdb", target_db,
         "-T", template_db,
         "-O", target_user,
         "-h", target_host,
-        "-U", target_user,
+        "-U", su_user,
         "-p", str(template_port)
     ]
     try:
@@ -288,7 +320,6 @@ def create_from_template():
     else:
         msg += "No create command executed.<br>"
     if create_result and create_result.returncode == 0:
-        flash(f"Target database '{target_db}' created from template '{template_db}' successfully!<br>{msg}", 'success')
+        return jsonify({"success": True, "message": f"Target database '{target_db}' created from template '{template_db}' successfully!<br>{msg}"})
     else:
-        flash(f"Error creating target database from template.<br>{msg}", 'error')
-    return redirect(url_for('setup.setup'))
+        return jsonify({"success": False, "message": f"Error creating target database from template.<br>{msg}"})
