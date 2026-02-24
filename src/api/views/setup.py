@@ -65,6 +65,8 @@ def setup():
             'template_db': getattr(config, 'template_db', ''),
             'template_user': getattr(config, 'template_user', ''),
             'template_password': getattr(config, 'template_password', ''),
+            'pg_superuser': getattr(config, 'pg_superuser', ''),
+            'pg_superpass': getattr(config, 'pg_superpass', ''),
         }
     session_db.close()
     
