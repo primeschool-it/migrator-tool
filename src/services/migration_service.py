@@ -1,3 +1,80 @@
+def auto_map_table(session_db, project_id, table, matching_columns):
+    """
+    Auto-map data between source and target tables based on selected columns and store as JSON in DB.
+    Returns mapping_json and match count.
+    """
+    from src.models import TableDataMapping, DatabaseConfig
+    from src.services.database_service import DatabaseService
+    from sqlalchemy import text
+    config = session_db.query(DatabaseConfig).first()
+    if not config:
+        raise Exception('Database config not found.')
+    source_url = (
+        f"postgresql://{config.source_user}:{config.source_password}"
+        f"@{config.source_host}:{config.source_port}/{config.source_db}"
+    )
+    target_url = (
+        f"postgresql://{config.target_user}:{config.target_password}"
+        f"@{config.target_host}:{config.target_port}/{config.target_db}"
+    )
+    source_service = DatabaseService(source_url)
+    target_service = DatabaseService(target_url)
+    matches = {}
+    # Always fetch rows for later use
+    source_rows = source_service.get_all_rows(table)
+    target_rows = target_service.get_all_rows(table)
+    # --- XML-ID mapping first ---
+    src_xml = {}
+    dst_xml = {}
+    src_model = table.replace('_', '.')
+    dst_model = table.replace('_', '.')
+    src_query = text("SELECT name, res_id, id FROM ir_model_data WHERE model = :model")
+    dst_query = text("SELECT name, res_id, id FROM ir_model_data WHERE model = :model")
+    with source_service.get_connection() as conn:
+        for row in conn.execute(src_query, {'model': src_model}):
+            src_xml[(row[0], row[1])] = row[2]
+    with target_service.get_connection() as conn:
+        for row in conn.execute(dst_query, {'model': dst_model}):
+            dst_xml[(row[0], row[1])] = row[2]
+    # XML-ID matches
+    for key in dst_xml:
+        if key in src_xml:
+            matches[dst_xml[key]] = src_xml[key]
+    # --- Fallback: column-based mapping for unmatched target rows ---
+    if matching_columns:
+        def row_key(row):
+            return tuple(row.get(col) for col in matching_columns)
+        src_map = {row_key(row): row['id'] for row in source_rows if all(row.get(col) is not None for col in matching_columns) and 'id' in row}
+        dst_map = {row_key(row): row['id'] for row in target_rows if all(row.get(col) is not None for col in matching_columns) and 'id' in row}
+        # Only map target rows not already matched by XML-ID
+        for key, dst_id in dst_map.items():
+            if dst_id not in matches:
+                src_id = src_map.get(key)
+                if src_id is not None:
+                    matches[dst_id] = src_id
+    source_service.dispose()
+    target_service.dispose()
+    mapping_obj = session_db.query(TableDataMapping).filter_by(project_id=project_id, table_name=table).first()
+    mapping_json = {
+        'table': table,
+        'matching_columns': matching_columns,
+        'matches': matches,
+        'match_count': len(matches),
+        'target_count': len(target_rows),
+        'source_count': len(source_rows)
+    }
+    if mapping_obj:
+        mapping_obj.mapping_json = mapping_json
+    else:
+        from src.models import TableDataMapping
+        mapping_obj = TableDataMapping(
+            project_id=project_id,
+            table_name=table,
+            mapping_json=mapping_json
+        )
+        session_db.add(mapping_obj)
+    session_db.commit()
+    return mapping_json, len(matches)
 """Migration execution service."""
 
 from typing import Dict, List, Optional, Any

@@ -35,98 +35,77 @@ def table_detail(project_id, table_id):
     finally:
         session_db.close()
 
-@table_bp.route('/<int:project_id>/map_keys/<table>', methods=['POST'])
-def map_keys(project_id, table):
-    """Map data between source and target tables based on selected columns and store as JSON in DB."""
-    from src.models import TableDataMapping
+
+# --- Map Data: always recompute and save ---
+@table_bp.route('/<int:project_id>/map_keys/<table>/recompute', methods=['POST'])
+def map_keys_recompute(project_id, table):
+    """Recompute and save mapping using auto_map_table."""
+    from src.services.migration_service import auto_map_table
     Session = get_session_local()
     session_db = Session()
     try:
-        # Accept comma-separated columns from text field
         matching_columns_raw = request.form.get('matching_columns', '').strip()
         matching_columns = [col.strip() for col in matching_columns_raw.split(',') if col.strip()]
         if not matching_columns:
             flash('No matching columns selected.', 'error')
             return redirect(url_for('table.map_tables', project_id=project_id, table=table))
-
-        config = session_db.query(DatabaseConfig).first()
-        if not config:
-            flash('Database config not found.', 'error')
-            return redirect(url_for('table.map_tables', project_id=project_id, table=table))
-        source_url = (
-            f"postgresql://{config.source_user}:{config.source_password}"
-            f"@{config.source_host}:{config.source_port}/{config.source_db}"
-        )
-        target_url = (
-            f"postgresql://{config.target_user}:{config.target_password}"
-            f"@{config.target_host}:{config.target_port}/{config.target_db}"
-        )
-        source_service = DatabaseService(source_url)
-        target_service = DatabaseService(target_url)
-
-        from sqlalchemy import text
-        matches = {}
-        # Always fetch rows for later use
-        source_rows = source_service.get_all_rows(table)
-        target_rows = target_service.get_all_rows(table)
-
-        # --- XML-ID mapping first ---
-        src_xml = {}
-        dst_xml = {}
-        src_model = table.replace('_', '.')
-        dst_model = table.replace('_', '.')
-        src_query = text("SELECT name, res_id, id FROM ir_model_data WHERE model = :model")
-        dst_query = text("SELECT name, res_id, id FROM ir_model_data WHERE model = :model")
-        with source_service.get_connection() as conn:
-            for row in conn.execute(src_query, {'model': src_model}):
-                src_xml[(row[0], row[1])] = row[2]
-        with target_service.get_connection() as conn:
-            for row in conn.execute(dst_query, {'model': dst_model}):
-                dst_xml[(row[0], row[1])] = row[2]
-        # XML-ID matches
-        for key in dst_xml:
-            if key in src_xml:
-                matches[dst_xml[key]] = src_xml[key]
-
-        # --- Fallback: column-based mapping for unmatched target rows ---
-        if matching_columns:
-            def row_key(row):
-                return tuple(row.get(col) for col in matching_columns)
-            src_map = {row_key(row): row['id'] for row in source_rows if all(row.get(col) is not None for col in matching_columns) and 'id' in row}
-            dst_map = {row_key(row): row['id'] for row in target_rows if all(row.get(col) is not None for col in matching_columns) and 'id' in row}
-            # Only map target rows not already matched by XML-ID
-            for key, dst_id in dst_map.items():
-                if dst_id not in matches:
-                    src_id = src_map.get(key)
-                    if src_id is not None:
-                        matches[dst_id] = src_id
-        source_service.dispose()
-        target_service.dispose()
-
-        mapping_obj = session_db.query(TableDataMapping).filter_by(project_id=project_id, table_name=table).first()
-        mapping_json = {
-            'table': table,
-            'matching_columns': matching_columns,
-            'matches': matches,
-            'match_count': len(matches),
-            'target_count': len(target_rows),
-            'source_count': len(source_rows)
-        }
-        if mapping_obj:
-            mapping_obj.mapping_json = mapping_json
-        else:
-            mapping_obj = TableDataMapping(
-                project_id=project_id,
-                table_name=table,
-                mapping_json=mapping_json
-            )
-            session_db.add(mapping_obj)
-        session_db.commit()
-        flash(f"Mapped {len(matches)} rows based on columns: {', '.join(matching_columns)}. You can now view or edit the mapping.", 'success')
+        mapping_json, match_count = auto_map_table(session_db, project_id, table, matching_columns)
+        flash(f"Mapped {match_count} rows based on columns: {', '.join(matching_columns)}. You can now view or edit the mapping.", 'success')
         return redirect(url_for('table.map_tables', project_id=project_id, table=table))
     except Exception as e:
         session_db.rollback()
         flash(f'Error mapping data: {str(e)}', 'error')
+        return redirect(url_for('table.map_tables', project_id=project_id, table=table))
+    finally:
+        session_db.close()
+
+# --- Save Mapping: only save form data ---
+@table_bp.route('/<int:project_id>/map_keys/<table>', methods=['POST'])
+def map_keys_save(project_id, table):
+    """Save mapping as provided in the form (columns and ID mapping), no auto-mapping."""
+    Session = get_session_local()
+    session_db = Session()
+    try:
+        matching_columns_raw = request.form.get('matching_columns', '').strip()
+        matching_columns = [col.strip() for col in matching_columns_raw.split(',') if col.strip()]
+        if not matching_columns:
+            flash('No matching columns selected.', 'error')
+            return redirect(url_for('table.map_tables', project_id=project_id, table=table))
+        mapping_json_override = request.form.get('mapping_json')
+        import json as _json
+        matches_override = {}
+        if mapping_json_override is not None:
+            try:
+                matches_override = _json.loads(mapping_json_override)
+            except Exception as e:
+                flash(f'Warning: Could not parse ID mapping JSON. {str(e)}', 'warning')
+                matches_override = {}
+        from src.models import TableDataMapping
+        mapping_obj = session_db.query(TableDataMapping).filter_by(project_id=project_id, table_name=table).first()
+        if mapping_obj and mapping_obj.mapping_json:
+            mapping_obj.mapping_json['matches'] = matches_override
+            mapping_obj.mapping_json['match_count'] = len(matches_override)
+            mapping_obj.mapping_json['matching_columns'] = matching_columns
+        else:
+            mapping_obj = TableDataMapping(
+                project_id=project_id,
+                table_name=table,
+                mapping_json={
+                    'table': table,
+                    'matching_columns': matching_columns,
+                    'matches': matches_override,
+                    'match_count': len(matches_override),
+                    'target_count': 0,
+                    'source_count': 0
+                }
+            )
+            session_db.add(mapping_obj)
+        session_db.commit()
+        flash(f"Saved mapping for {len(matches_override)} rows.", 'success')
+        return redirect(url_for('table.map_tables', project_id=project_id, table=table))
+    except Exception as e:
+        session_db.rollback()
+        flash(f'Error saving mapping: {str(e)}', 'error')
         return redirect(url_for('table.map_tables', project_id=project_id, table=table))
     finally:
         session_db.close()
@@ -457,17 +436,21 @@ def migrate_table(project_id, table):
     from src.models import TableDataMapping
     Session = get_session_local()
     session_db = Session()
+    from flask import jsonify
+    debug_log = []
     try:
+        debug_log.append(f"Starting migration for table '{table}'...")
         # Get DB config
         config = session_db.query(DatabaseConfig).first()
         if not config:
             msg = 'Database config not found.'
+            debug_log.append(msg)
             print(msg)
-            return render_template('migration_result.html',
-                                   project_id=project_id,
-                                   table=table,
-                                   success=False,
-                                   message=msg)
+            if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+                return jsonify(success=False, message=msg, debug=debug_log), 200
+            # Always redirect back to table mapping page
+            flash(msg, 'error')
+            return redirect(url_for('table.map_tables', project_id=project_id, table=table))
         source_url = (
             f"postgresql://{config.source_user}:{config.source_password}"
             f"@{config.source_host}:{config.source_port}/{config.source_db}"
@@ -476,6 +459,7 @@ def migrate_table(project_id, table):
             f"postgresql://{config.target_user}:{config.target_password}"
             f"@{config.target_host}:{config.target_port}/{config.target_db}"
         )
+        debug_log.append(f"Connecting to source: {config.source_db}@{config.source_host}, target: {config.target_db}@{config.target_host}")
         source_engine = create_engine(source_url)
         target_engine = create_engine(target_url)
 
@@ -483,12 +467,12 @@ def migrate_table(project_id, table):
         mapping_obj = session_db.query(TableDataMapping).filter_by(project_id=project_id, table_name=table).first()
         if not mapping_obj or not mapping_obj.mapping_json:
             msg = 'No mapping data found for this table.'
+            debug_log.append(msg)
             print(msg)
-            return render_template('migration_result.html',
-                                   project_id=project_id,
-                                   table=table,
-                                   success=False,
-                                   message=msg)
+            if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+                return jsonify(success=False, message=msg, debug=debug_log), 200
+            flash(msg, 'error')
+            return redirect(url_for('table.map_tables', project_id=project_id, table=table))
         mapping_json = mapping_obj.mapping_json
         matching_columns = mapping_json.get('matching_columns', [])
 
@@ -496,7 +480,10 @@ def migrate_table(project_id, table):
         table_map = session_db.query(MigrationTableMap).filter_by(project_id=project_id, target_table=table).first()
         if not table_map or not table_map.source_table:
             msg = 'Table mapping not found or source table not set.'
+            debug_log.append(msg)
             print(msg)
+            if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+                return jsonify(success=False, message=msg, debug=debug_log), 200
             return render_template('migration_result.html',
                                    project_id=project_id,
                                    table=table,
@@ -509,12 +496,16 @@ def migrate_table(project_id, table):
         col_maps = session_db.query(MigrationColumnMap).filter_by(table_map_id=table_map.id).all()
         column_map = {cm.target_column: cm.source_column for cm in col_maps if cm.source_column and not cm.skip}
         default_map = {cm.target_column: cm.default_value for cm in col_maps if cm.default_value and not cm.skip}
+        debug_log.append(f"Column mapping: {column_map}")
 
         # Read source data
         src_cols = [src for src in column_map.values() if src]
         if not src_cols:
             msg = 'No source columns mapped for this table.'
+            debug_log.append(msg)
             print(msg)
+            if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+                return jsonify(success=False, message=msg, debug=debug_log), 200
             return render_template('migration_result.html',
                                    project_id=project_id,
                                    table=table,
@@ -525,12 +516,28 @@ def migrate_table(project_id, table):
         count_src_query = f'SELECT COUNT(*) FROM "{source_table}"'
         count_dst_query = f'SELECT COUNT(*) FROM "{target_table}"'
         try:
+            debug_log.append(f"Reading source data: {src_query}")
             df = pd.read_sql(src_query, source_engine)
             src_count = pd.read_sql(count_src_query, source_engine).iloc[0,0]
             dst_count_before = pd.read_sql(count_dst_query, target_engine).iloc[0,0]
+            debug_log.append(f"Source rows: {src_count}, Destination rows before: {dst_count_before}")
+
+            # Exclude rows with IDs that already exist in the destination
+            if 'id' in df.columns:
+                debug_log.append("Fetching existing IDs from destination table to avoid duplicates...")
+                existing_ids = pd.read_sql(f'SELECT id FROM "{target_table}"', target_engine)['id'].tolist()
+                before_count = len(df)
+                df = df[~df['id'].isin(existing_ids)]
+                after_count = len(df)
+                debug_log.append(f"Filtered out {before_count - after_count} rows with duplicate IDs. Rows to insert: {after_count}")
+            else:
+                debug_log.append("No 'id' column found in source data; skipping duplicate check.")
         except Exception as e:
             msg = f'Error reading source or destination table: {str(e)}'
+            debug_log.append(msg)
             print(msg)
+            if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+                return jsonify(success=False, message=msg, debug=debug_log), 200
             return render_template('migration_result.html',
                                    project_id=project_id,
                                    table=table,
@@ -539,28 +546,37 @@ def migrate_table(project_id, table):
 
         # Rename columns to match target
         rename_map = {v: k for k, v in column_map.items()}
+        debug_log.append(f"Renaming columns: {rename_map}")
         df = df.rename(columns=rename_map)
 
         # Add default values for missing columns
         for tgt_col, default_val in default_map.items():
             if tgt_col not in df.columns:
+                debug_log.append(f"Adding default column {tgt_col}={default_val}")
                 df[tgt_col] = default_val
 
         # Fill NA with default values if specified
         for tgt_col, default_val in default_map.items():
+            debug_log.append(f"Filling NA for {tgt_col} with {default_val}")
             df[tgt_col] = df[tgt_col].fillna(default_val)
 
         # Drop columns not in target
         target_cols = list(column_map.keys())
+        debug_log.append(f"Final columns for insert: {target_cols}")
         df = df[target_cols]
 
         # Insert into target table
         try:
+            debug_log.append(f"Inserting into target table: {target_table}")
             df.to_sql(target_table, target_engine, if_exists='append', index=False, method='multi')
             dst_count_after = pd.read_sql(count_dst_query, target_engine).iloc[0,0]
+            debug_log.append(f"Destination rows after: {dst_count_after}")
         except Exception as e:
             msg = f'Error inserting into target table: {str(e)}'
+            debug_log.append(msg)
             print(msg)
+            if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+                return jsonify(success=False, message=msg, debug=debug_log), 200
             return render_template('migration_result.html',
                                    project_id=project_id,
                                    table=table,
@@ -573,15 +589,27 @@ def migrate_table(project_id, table):
                f'Destination before: {dst_count_before}, '
                f'Inserted: {inserted}, '
                f'Destination after: {dst_count_after}.')
+        debug_log.append(msg)
         print(msg)
-        return render_template('migration_result.html',
-                              project_id=project_id,
-                              table=table,
-                              success=True,
-                              message=msg,
-                              src_count=src_count,
-                              dst_count_before=dst_count_before,
-                              inserted=inserted,
-                              dst_count_after=dst_count_after)
+        if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+            # Ensure all debug_log entries are str and all numbers are native Python types
+            import numpy as np
+            def safe_str(x):
+                if isinstance(x, (np.integer,)):
+                    return str(int(x))
+                return str(x)
+            debug_log_safe = [safe_str(line) for line in debug_log]
+            return jsonify(
+                success=True,
+                message=msg,
+                src_count=int(src_count) if hasattr(src_count, '__int__') else src_count,
+                dst_count_before=int(dst_count_before) if hasattr(dst_count_before, '__int__') else dst_count_before,
+                inserted=int(inserted) if hasattr(inserted, '__int__') else inserted,
+                dst_count_after=int(dst_count_after) if hasattr(dst_count_after, '__int__') else dst_count_after,
+                debug=debug_log_safe
+            ), 200
+        # Always redirect back to table mapping page after migration
+        flash(msg, 'success')
+        return redirect(url_for('table.map_tables', project_id=project_id, table=table))
     finally:
         session_db.close()

@@ -46,7 +46,7 @@
                 {% if single_table %}
                 <h1>Map Table: {{ single_table }}</h1>
                 <p class="text-muted">Map source table to target table "{{ single_table }}"</p>
-                <form method="post" action="{{ url_for('table.map_keys', project_id=project.id, table=single_table) }}" class="mb-3">
+                <form method="post" action="{{ url_for('table.map_keys_save', project_id=project.id, table=single_table) }}" class="mb-3" id="mainMappingForm">
                     <div class="row g-2 align-items-end">
                         <div class="col-auto">
                             <label for="matching_columns" class="form-label mb-0">Mapping Key (comma-separated):</label>
@@ -58,10 +58,60 @@
                             <button type="submit" class="btn btn-success">Map Data</button>
                         </div>
                         <div class="col-auto">
-                            <form method="post" action="{{ url_for('table.migrate_table', project_id=project.id, table=single_table) }}" style="display:inline;">
-                                <button type="submit" class="btn btn-warning">Migrate</button>
-                            </form>
+                            <button type="button" class="btn btn-warning" id="migrateBtn">Migrate</button>
                         </div>
+                    </div>
+                    <div id="migrationResult" class="mt-3"></div>
+                                    <script>
+                                    document.addEventListener('DOMContentLoaded', function() {
+                                        const migrateBtn = document.getElementById('migrateBtn');
+                                        const migrationResult = document.getElementById('migrationResult');
+                                        if (migrateBtn) {
+                                            migrateBtn.addEventListener('click', function() {
+                                                migrateBtn.disabled = true;
+                                                migrationResult.innerHTML = '<div class="alert alert-info">Running migration...</div>';
+                                                fetch("{{ url_for('table.migrate_table', project_id=project.id, table=single_table) }}", {
+                                                    method: 'POST',
+                                                    headers: {
+                                                        'X-Requested-With': 'XMLHttpRequest',
+                                                        'Content-Type': 'application/json'
+                                                    },
+                                                    body: JSON.stringify({})
+                                                })
+                                                .then(response => response.json().then(data => ({status: response.status, body: data})))
+                                                .then(({status, body}) => {
+                                                    migrateBtn.disabled = false;
+                                                        if (status === 200 && body.success) {
+                                                            let debugHtml = '';
+                                                            if (body.debug && Array.isArray(body.debug)) {
+                                                                debugHtml = `<pre class="bg-light p-2 border rounded mt-2"><b>Debug log:</b>\n${body.debug.join('\n')}</pre>`;
+                                                            }
+                                                            migrationResult.innerHTML = `
+                                                                <div class="alert alert-success">${body.message}</div>
+                                                                <ul class="list-group mb-3">
+                                                                    <li class="list-group-item"><strong>Source rows:</strong> ${body.src_count}</li>
+                                                                    <li class="list-group-item"><strong>Destination rows before:</strong> ${body.dst_count_before}</li>
+                                                                    <li class="list-group-item"><strong>Inserted rows:</strong> ${body.inserted}</li>
+                                                                    <li class="list-group-item"><strong>Destination rows after:</strong> ${body.dst_count_after}</li>
+                                                                </ul>
+                                                                ${debugHtml}
+                                                            `;
+                                                    } else {
+                                                            let debugHtml = '';
+                                                            if (body.debug && Array.isArray(body.debug)) {
+                                                                debugHtml = `<pre class="bg-light p-2 border rounded mt-2"><b>Debug log:</b>\n${body.debug.join('\n')}</pre>`;
+                                                            }
+                                                            migrationResult.innerHTML = `<div class="alert alert-danger">${body.message || 'Migration failed.'}</div>` + debugHtml;
+                                                    }
+                                                })
+                                                .catch(err => {
+                                                    migrateBtn.disabled = false;
+                                                    migrationResult.innerHTML = `<div class="alert alert-danger">Migration failed: ${err}</div>`;
+                                                });
+                                            });
+                                        }
+                                    });
+                                    </script>
                         <div class="col-12">
                             <small class="form-text text-muted">Example: <code>code</code> or <code>code,company_id</code>. Default is <code>id</code>. This key will be used and saved for future mapping.</small>
                         </div>
@@ -131,6 +181,33 @@
                                 <button type="button" class="btn btn-light btn-sm" onclick="autoMapColumns()">
                                     ⚡ Auto-Map Columns
                                 </button>
+                                            {% if not single_table %}
+                                            <script>
+                                            function autoMapAllTablesAndSave() {
+                                                // Auto-map all source/target pairs for all tables
+                                                document.querySelectorAll('.form-control[name^="source_"]').forEach(input => {
+                                                    const target = input.name.replace('source_', '');
+                                                    // Try to auto-map if source table name matches target table name
+                                                    if (!input.value && target) {
+                                                        input.value = target;
+                                                    }
+                                                });
+                                                // Optionally, you could also auto-uncheck skip checkboxes for mapped tables
+                                                // Save all mappings by submitting the form
+                                                const form = document.querySelector('form');
+                                                if (form) {
+                                                    form.submit();
+                                                }
+                                            }
+                                            // Attach to the project-level auto-map button if present
+                                            document.addEventListener('DOMContentLoaded', function() {
+                                                const autoMapBtn = Array.from(document.querySelectorAll('button, input[type="button"]')).find(btn => btn.textContent && btn.textContent.includes('Auto-Map All Columns'));
+                                                if (autoMapBtn) {
+                                                    autoMapBtn.onclick = autoMapAllTablesAndSave;
+                                                }
+                                            });
+                                            </script>
+                                            {% endif %}
                                 <button type="button" class="btn btn-outline-light btn-sm ms-2" data-bs-toggle="modal" data-bs-target="#selectQueryModal">
                                     📝 Show Source SELECT
                                 </button>
@@ -217,11 +294,14 @@
                 <div class="tab-pane fade" id="idmap-tab-pane" role="tabpanel">
                     <div class="card mt-4">
                         <div class="card-header bg-info text-white">
-                            <h4 class="mb-1">ID Mapping Result</h4>
-                            <small>This is the mapping of <b>destination IDs to source IDs</b> based on your selected key.</small>
+                            <h4 class="mb-1">ID Mapping (Editable)</h4>
+                            <small>Edit the mapping of <b>destination IDs to source IDs</b> as JSON. This will be saved together with column mapping.</small>
                         </div>
                         <div class="card-body">
-                            <pre class="bg-light p-3 border rounded" style="white-space: pre-wrap; word-break: break-word;">{{ mapping_obj.mapping_json['matches'] | tojson(indent=2) if mapping_obj and mapping_obj.mapping_json and 'matches' in mapping_obj.mapping_json else '{}' }}</pre>
+                            <div class="mb-3">
+                                <label for="mapping_json" class="form-label">ID Mapping JSON</label>
+                                <textarea class="form-control" id="mapping_json" name="mapping_json" rows="10" style="font-family: monospace;">{{ mapping_obj.mapping_json['matches'] | tojson(indent=2) if mapping_obj and mapping_obj.mapping_json and 'matches' in mapping_obj.mapping_json else '{}' }}</textarea>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -267,12 +347,10 @@
                 const selects = document.querySelectorAll('.col-source-select');
                 let mappedCount = 0;
                 let unmatchedCount = 0;
-                
                 selects.forEach(select => {
                     const targetCol = select.getAttribute('data-target-col');
                     const options = select.querySelectorAll('option');
                     let matched = false;
-                    
                     options.forEach(option => {
                         if (option.value === targetCol) {
                             select.value = option.value;
@@ -280,15 +358,11 @@
                             matched = true;
                         }
                     });
-                    
                     if (!matched && select.value === '') {
                         unmatchedCount++;
                     }
                 });
-                
-                // Update row colors after auto-mapping
                 updateAllRowColors();
-                
                 // Show success toast only if some columns were mapped
                 if (mappedCount > 0) {
                     const toastEl = document.getElementById('autoMapToast');
@@ -297,7 +371,6 @@
                     const toast = new bootstrap.Toast(toastEl);
                     toast.show();
                 }
-                
                 // Show unmatched toast if there are unmatched columns
                 if (unmatchedCount > 0) {
                     setTimeout(() => {
@@ -307,6 +380,32 @@
                         const unmatchedToast = new bootstrap.Toast(unmatchedToastEl);
                         unmatchedToast.show();
                     }, mappedCount > 0 ? 500 : 0);
+                }
+
+                // --- Auto-save mapping via AJAX ---
+                const form = document.querySelector('form[action*="map_keys"]');
+                if (form) {
+                    const formData = new FormData(form);
+                    // Also add all column selects and skip checkboxes
+                    document.querySelectorAll('.col-source-select').forEach(select => {
+                        formData.set(select.name, select.value);
+                    });
+                    document.querySelectorAll('.skip-checkbox').forEach(cb => {
+                        formData.set(cb.name, cb.checked ? 'on' : '');
+                    });
+                    fetch(form.action, {
+                        method: 'POST',
+                        body: formData,
+                    })
+                    .then(response => response.text())
+                    .then(() => {
+                        // Optionally show a toast or message for auto-save
+                        const toastEl = document.getElementById('autoMapToast');
+                        const messageEl = document.getElementById('toastMessage');
+                        messageEl.textContent = 'Auto-mapped columns saved!';
+                        const toast = new bootstrap.Toast(toastEl);
+                        toast.show();
+                    });
                 }
             }
 
@@ -527,10 +626,12 @@
             </div>
             {% endif %}
             
+            {% if not single_table %}
             <div class="mt-3">
-                <button type="submit" class="btn btn-primary">{% if single_table %}Save Mapping{% else %}Save All Mappings{% endif %}</button>
+                <button type="submit" class="btn btn-primary">Save All Mappings</button>
                 <a href="{{ url_for('project.project_detail', project_id=project.id) }}" class="btn btn-secondary">Cancel</a>
             </div>
+            {% endif %}
         </form>
     </div>
 </body>
