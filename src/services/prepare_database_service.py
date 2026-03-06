@@ -52,8 +52,32 @@ def run_prepare_database():
         # 3. SET_ON_UPDATE_CASCADE: Set up foreign key constraints with ON UPDATE CASCADE
         log.append("Setting up foreign key constraints (ON UPDATE CASCADE)...")
         try:
+            # Prefer using superuser credentials if provided in config to ensure we have permissions
+            use_sup = False
+            sup_conn = None
+            sup_cr = None
+            try:
+                pg_superuser = getattr(config, 'pg_superuser', None)
+                pg_superpass = getattr(config, 'pg_superpass', None)
+                if pg_superuser and pg_superpass:
+                    try:
+                        sup_conn = psycopg2.connect(host=config.target_host, dbname=config.target_db, user=pg_superuser, password=pg_superpass)
+                        sup_cr = sup_conn.cursor(cursor_factory=psycopg2.extras.DictCursor)
+                        use_sup = True
+                        log.append(f"Connected as superuser '{pg_superuser}' for constraint updates.")
+                    except Exception as e:
+                        log.append(f"Could not connect as superuser '{pg_superuser}': {e}. Will attempt with target user.")
+            except Exception:
+                pass
+
+            # Query the view using the normal dst_cr
             dst_cr.execute("SELECT table_name, foreign_table_name, column_name, foreign_column_name, constraint_name FROM FOREIGN_KEY_VIEW")
             results = dst_cr.fetchall()
+            # Use psycopg2.sql to safely compose identifier-based queries
+            from psycopg2 import sql
+            executor_cr = sup_cr if use_sup else dst_cr
+            executor_conn = sup_conn if use_sup else dst_conn
+
             for result in results:
                 main_table_name = result['table_name']
                 foreign_table_name = result['foreign_table_name']
@@ -61,13 +85,30 @@ def run_prepare_database():
                 foreign_table_col = result['foreign_column_name']
                 constraint = result['constraint_name']
                 try:
-                    dst_cr.execute(f"ALTER TABLE {main_table_name} DROP CONSTRAINT {constraint};")
-                    dst_cr.execute(f"ALTER TABLE {main_table_name} ADD CONSTRAINT {constraint} FOREIGN KEY ({main_table_col}) REFERENCES {foreign_table_name} ({foreign_table_col}) ON UPDATE CASCADE;")
+                    drop_q = sql.SQL('ALTER TABLE {tbl} DROP CONSTRAINT {cons}').format(
+                        tbl=sql.Identifier(main_table_name),
+                        cons=sql.Identifier(constraint)
+                    )
+                    add_q = sql.SQL('ALTER TABLE {tbl} ADD CONSTRAINT {cons} FOREIGN KEY ({col}) REFERENCES {ftbl} ({fcol}) ON UPDATE CASCADE').format(
+                        tbl=sql.Identifier(main_table_name),
+                        cons=sql.Identifier(constraint),
+                        col=sql.Identifier(main_table_col),
+                        ftbl=sql.Identifier(foreign_table_name),
+                        fcol=sql.Identifier(foreign_table_col)
+                    )
+                    executor_cr.execute(drop_q)
+                    executor_cr.execute(add_q)
+                    if executor_conn:
+                        executor_conn.commit()
                     log.append(f"Updated constraint {constraint} on {main_table_name}.✅")
                 except Exception as e:
                     log.append(f"Error updating constraint {constraint} on {main_table_name}: {e}❌")
                     log.append("Aborting: Could not update all constraints to ON UPDATE CASCADE.❌")
+                    if sup_conn:
+                        sup_conn.close()
                     return False, "\n".join(reversed(log))
+            if sup_conn:
+                sup_conn.close()
         except Exception as e:
             log.append(f"Error running SET_ON_UPDATE_CASCADE: {e}❌")
             log.append("Aborting: Could not update all constraints to ON UPDATE CASCADE.❌")

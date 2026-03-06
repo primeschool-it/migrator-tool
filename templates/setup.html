@@ -37,7 +37,10 @@
                             </div>
                             <div class="mb-3">
                                 <label for="source_password" class="form-label">Password</label>
-                                <input type="password" class="form-control" id="source_password" name="source_password" value="{{ form_data.get('source_password', '') }}" required>
+                                <div class="input-group">
+                                    <input type="password" class="form-control" id="source_password" name="source_password" value="{{ form_data.get('source_password', '') }}" required>
+                                    <button type="button" class="btn btn-outline-secondary" id="toggleSourcePassword">Show</button>
+                                </div>
                             </div>
                         </div>
                         <div class="col-md-6">
@@ -60,7 +63,10 @@
                             </div>
                             <div class="mb-3">
                                 <label for="target_password" class="form-label">Password</label>
-                                <input type="password" class="form-control" id="target_password" name="target_password" value="{{ form_data.get('target_password', '') }}" required>
+                                <div class="input-group">
+                                    <input type="password" class="form-control" id="target_password" name="target_password" value="{{ form_data.get('target_password', '') }}" required>
+                                    <button type="button" class="btn btn-outline-secondary" id="toggleTargetPassword">Show</button>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -87,24 +93,31 @@
                     </div>
                     <div class="mb-3">
                         <label for="template_password" class="form-label">Password</label>
-                        <input type="password" class="form-control" id="template_password" name="template_password" value="{{ form_data.get('template_password', '') }}" required>
+                        <div class="input-group">
+                            <input type="password" class="form-control" id="template_password" name="template_password" value="{{ form_data.get('template_password', '') }}" required>
+                            <button type="button" class="btn btn-outline-secondary" id="toggleTemplatePassword">Show</button>
+                        </div>
                     </div>
                 </div>
                 <div class="bg-light rounded p-3 mb-3">
                     <h3>Postgres Superuser (for Drop/Create)</h3>
                     <div class="mb-3">
                         <label for="pg_superuser" class="form-label">Superuser</label>
-                        <input type="text" class="form-control" id="pg_superuser" name="pg_superuser" value="{{ form_data.get('pg_superuser', '') }}" placeholder="postgres">
+                        <input type="text" class="form-control" id="pg_superuser" name="pg_superuser" value="{{ form_data.get('pg_superuser', '') }}" placeholder="postgres" required>
                     </div>
                     <div class="mb-3">
                         <label for="pg_superpass" class="form-label">Superuser Password</label>
-                        <input type="password" class="form-control" id="pg_superpass" name="pg_superpass" value="{{ form_data.get('pg_superpass', '') }}" autocomplete="off">
+                        <div class="input-group">
+                            <input type="password" class="form-control" id="pg_superpass" name="pg_superpass" value="{{ form_data.get('pg_superpass', '') }}" autocomplete="off" required>
+                            <button type="button" class="btn btn-outline-secondary" id="togglePgSuperpass">Show</button>
+                        </div>
                         <small class="form-text text-muted">Used only for drop/create operations.</small>
                     </div>
                 </div>
             </div>
             <div class="col-12">
-        <button type="submit" class="btn btn-primary">Scan Databases</button>
+        <button type="submit" name="action" value="scan" class="btn btn-primary">Scan Databases</button>
+        <button type="submit" name="action" value="save_config" class="btn btn-secondary ms-2">Save Config</button>
         <button type="button" class="btn btn-warning ms-2" id="createFromTemplateBtn">Create Target from Template</button>
         <button type="button" class="btn btn-danger ms-2" id="prepareDatabaseBtn">Prepare Database</button>
         <div id="createFromTemplateResult" class="mt-3" style="display:none;"></div>
@@ -151,6 +164,59 @@
                             btn.disabled = false;
                             btn.textContent = 'Prepare Database';
                             alert('Error: ' + e);
+                        });
+                });
+            }
+            // Toggle visibility of password fields (show/hide)
+            function setupTogglePassword(inputId, buttonId) {
+                const btn = document.getElementById(buttonId);
+                if (!btn) return;
+                btn.addEventListener('click', function() {
+                    const input = document.getElementById(inputId);
+                    if (!input) return;
+                    if (input.type === 'password') {
+                        input.type = 'text';
+                        btn.textContent = 'Hide';
+                    } else {
+                        input.type = 'password';
+                        btn.textContent = 'Show';
+                    }
+                });
+            }
+            setupTogglePassword('source_password', 'toggleSourcePassword');
+            setupTogglePassword('target_password', 'toggleTargetPassword');
+            setupTogglePassword('template_password', 'toggleTemplatePassword');
+            const togglePgBtn = document.getElementById('togglePgSuperpass');
+            if (togglePgBtn) {
+                togglePgBtn.addEventListener('click', function() {
+                    const input = document.getElementById('pg_superpass');
+                    if (!input) return;
+                    if (input.type === 'password') {
+                        input.type = 'text';
+                        togglePgBtn.textContent = 'Hide';
+                    } else {
+                        input.type = 'password';
+                        togglePgBtn.textContent = 'Show';
+                    }
+                });
+            }
+            // Show Saved Config (debug)
+            const showCfgBtn = document.getElementById('showSavedConfigBtn');
+            if (showCfgBtn) {
+                showCfgBtn.addEventListener('click', function() {
+                    fetch("{{ url_for('setup.get_db_config') }}")
+                        .then(r => r.json())
+                        .then(data => {
+                            const container = document.getElementById('savedConfigContainer');
+                            const pre = document.getElementById('savedConfigPre');
+                            container.style.display = '';
+                            pre.textContent = JSON.stringify(data, null, 2);
+                        })
+                        .catch(e => {
+                            const container = document.getElementById('savedConfigContainer');
+                            const pre = document.getElementById('savedConfigPre');
+                            container.style.display = '';
+                            pre.textContent = 'Error loading config: ' + e;
                         });
                 });
             }

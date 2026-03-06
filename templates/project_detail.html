@@ -75,6 +75,16 @@
         </div>
     </div>
     {% endif %}
+
+    <!-- Bulk Migration Results (client-side summary) -->
+    <div id="migrateAllResultsContainer" class="mb-4" style="display:none;">
+        <div class="card">
+            <div class="card-header bg-light fw-bold">Migration Logs</div>
+            <div class="card-body" style="max-height:300px; overflow:auto; font-family:monospace; font-size:0.95em;">
+                <div class="mb-0" id="migrateAllResults"></div>
+            </div>
+        </div>
+    </div>
     <div class="page-header mb-4">
         <div class="d-flex justify-content-between align-items-center flex-wrap gap-3">
             <div>
@@ -100,15 +110,8 @@
 
     {% if db_config %}
     <div class="table-container mb-4">
-        <div class="d-flex justify-content-between align-items-center flex-wrap gap-3">
-            <div>
-                <h6 class="fw-bold mb-2">Database Configuration</h6>
-                <div class="small text-muted">
-                    <div><strong>Host:</strong> {{ db_config.target_host }}</div>
-                    <div><strong>Database:</strong> {{ db_config.target_db }}</div>
-                    <div><strong>User:</strong> {{ db_config.target_user }}</div>
-                </div>
-            </div>
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-3">
+            <h6 class="fw-bold mb-2 mb-0">Database Configuration</h6>
             <div class="d-flex gap-2">
                 <a href="{{ url_for('setup.setup', next=url_for('project.project_detail', project_id=project.id)) }}"
                    class="btn btn-sm btn-outline-primary">
@@ -124,6 +127,26 @@
                         Reset
                     </button>
                 </form>
+            </div>
+        </div>
+        <div class="row small text-muted">
+            <div class="col-md-6 mb-2">
+                <div class="fw-semibold mb-1">Source</div>
+                <div><strong>Database:</strong> {{ db_config.source_db }}</div>
+                {% if project.source_version %}
+                    <div><strong>Version:</strong> v{{ project.source_version }}</div>
+                {% endif %}
+                <div><strong>User:</strong> {{ db_config.source_user }}</div>
+                <div><strong>Host:</strong> {{ db_config.source_host }}:{{ db_config.source_port }}</div>
+            </div>
+            <div class="col-md-6 mb-2">
+                <div class="fw-semibold mb-1">Target</div>
+                <div><strong>Database:</strong> {{ db_config.target_db }}</div>
+                {% if project.target_version %}
+                    <div><strong>Version:</strong> v{{ project.target_version }}</div>
+                {% endif %}
+                <div><strong>User:</strong> {{ db_config.target_user }}</div>
+                <div><strong>Host:</strong> {{ db_config.target_host }}:{{ db_config.target_port }}</div>
             </div>
         </div>
     </div>
@@ -153,17 +176,32 @@
 
     <!-- Progress -->
     <div class="table-container mb-4">
+        {# Column-mapping progress #}
         <div class="d-flex justify-content-between mb-2">
-            <strong>Overall Progress</strong>
+            <strong>Mapping Progress</strong>
             {% set done = dashboard.complete + dashboard.skipped %}
-            {% set percent = (done / dashboard.total * 100) if dashboard.total > 0 else 0 %}
-            <span class="fw-semibold">{{ percent|round(1) }}%</span>
+            {% set mapping_percent = (done / dashboard.total * 100) if dashboard.total > 0 else 0 %}
+            <span class="fw-semibold">{{ mapping_percent|round(1) }}%</span>
         </div>
 
-        <div class="progress" style="height: 12px;">
+        <div class="progress mb-3" style="height: 12px;">
             <div class="progress-bar bg-success"
-                 style="width: {{ percent|round(1) }}%;"></div>
+                 style="width: {{ mapping_percent|round(1) }}%;"></div>
         </div>
+
+        {# Data migration progress #}
+        <div class="d-flex justify-content-between mb-2">
+            <strong>Migration Progress</strong>
+            {% set mig_pct = migration_summary.percent if migration_summary else 0 %}
+            <span class="fw-semibold">{{ mig_pct|round(1) }}%</span>
+        </div>
+        <div class="progress" style="height: 12px;">
+            <div class="progress-bar bg-info"
+                 style="width: {{ mig_pct|round(1) }}%;"></div>
+        </div>
+        <small class="text-muted d-block mt-1">
+            {{ migration_summary.migrated_rows }}/{{ migration_summary.source_rows }} rows migrated
+        </small>
     </div>
 
 
@@ -178,6 +216,16 @@
            class="btn btn-primary">
             Auto-Map Columns
         </a>
+
+        <button type="button"
+                class="btn btn-danger"
+                onclick="migrateAllTables()">
+            Migrate All (non-skipped, mapped)
+        </button>
+
+        <button type="submit" form="skipForm" class="btn btn-primary">
+            Save Mapping
+        </button>
     </div>
 
 
@@ -215,6 +263,7 @@
                         <th>Skip</th>
                         <th>Status</th>
                         <th>Column Progress</th>
+                        <th>Migration</th>
                         <th></th>
                     </tr>
                     </thead>
@@ -263,6 +312,26 @@
                                 <span class="text-muted">N/A</span>
                             {% endif %}
                         </td>
+                        <td style="min-width:200px;">
+                            {% if target.row_counts and target.row_counts.source is not none and target.row_counts.percent is not none %}
+                                {% set mig_pct = target.row_counts.percent %}
+                                {% set mig_class = 'bg-secondary' %}
+                                {% if mig_pct >= 99.9 %}
+                                    {% set mig_class = 'bg-success' %}
+                                {% elif mig_pct > 0 %}
+                                    {% set mig_class = 'bg-warning' %}
+                                {% endif %}
+                                <div class="progress" style="height:8px;">
+                                    <div class="progress-bar {{ mig_class }}" style="width: {{ mig_pct }}%;"></div>
+                                </div>
+                                <small class="text-muted">
+                                    {{ target.row_counts.migrated }}/{{ target.row_counts.source }}
+                                    ({{ target.row_counts.percent }}%)
+                                </small>
+                            {% else %}
+                                <span class="text-muted">N/A</span>
+                            {% endif %}
+                        </td>
                         <td class="text-end sticky-actions-col">
                             <a href="{{ url_for('table.map_tables',
                                     project_id=project.id,
@@ -276,14 +345,20 @@
                     </tbody>
                 </table>
             </div>
-            <div class="text-end mt-3">
-                <button type="submit" class="btn btn-primary">Save Mapping</button>
-            </div>
         </form>
     </div>
 
 </div>
 <script>
+function escapeHtml(str) {
+    if (!str) return '';
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
 function filterTablesByName() {
     var input = document.getElementById('tableSearchInput');
     var filter = input.value.toLowerCase();
@@ -303,6 +378,96 @@ function filterTables(status) {
             row.style.display = 'none';
         }
     });
+}
+
+async function migrateAllTables() {
+    const rows = document.querySelectorAll('.table-list-row');
+    const results = [];
+
+    const baseUrlTemplate = "{{ url_for('table.migrate_table', project_id=project.id, table='__TABLE__') }}";
+
+    const resultsContainer = document.getElementById('migrateAllResultsContainer');
+    const resultsBox = document.getElementById('migrateAllResults');
+    if (resultsContainer && resultsBox) {
+        resultsContainer.style.display = 'block';
+        resultsBox.innerHTML = '<div class="text-muted">Running bulk migration...</div>';
+    }
+
+    let firstLineRendered = false;
+
+    for (const row of rows) {
+        const status = row.getAttribute('data-status');
+        const tableName = row.getAttribute('data-table-name');
+        const skipCheckbox = row.querySelector('input[type="checkbox"]');
+        const isSkipped = skipCheckbox && skipCheckbox.checked;
+
+        // Only migrate tables that are not skipped and not unmapped
+        if (isSkipped || status === 'unmapped') {
+            continue;
+        }
+
+        const url = baseUrlTemplate.replace('__TABLE__', encodeURIComponent(tableName));
+
+        try {
+            const response = await fetch(url, {
+                method: 'POST',
+                headers: {
+                    'X-Requested-With': 'XMLHttpRequest'
+                }
+            });
+
+            if (!response.ok) {
+                const result = {
+                    table: tableName,
+                    success: false,
+                    message: 'HTTP ' + response.status
+                };
+                results.push(result);
+                if (resultsBox) {
+                    if (!firstLineRendered) { resultsBox.innerHTML = ''; firstLineRendered = true; }
+                    const iconHtml = '<span class="badge bg-danger text-white me-1" style="min-width:1.5em;display:inline-block;text-align:center;">✗</span>';
+                    const lineHtml = '<div>' + iconHtml + '<strong>' + escapeHtml(result.table) + '</strong>: ' + escapeHtml(result.message) + '</div>';
+                    resultsBox.insertAdjacentHTML('beforeend', lineHtml);
+                }
+                continue;
+            }
+
+            const data = await response.json();
+            const result = {
+                table: tableName,
+                success: !!data.success,
+                message: data.message || ''
+            };
+            results.push(result);
+            if (resultsBox) {
+                if (!firstLineRendered) { resultsBox.innerHTML = ''; firstLineRendered = true; }
+                const iconHtml = result.success
+                    ? '<span class="badge bg-success text-white me-1" style="min-width:1.5em;display:inline-block;text-align:center;">✓</span>'
+                    : '<span class="badge bg-danger text-white me-1" style="min-width:1.5em;display:inline-block;text-align:center;">✗</span>';
+                const lineHtml = '<div>' + iconHtml + '<strong>' + escapeHtml(result.table) + '</strong>: ' + escapeHtml(result.message) + '</div>';
+                resultsBox.insertAdjacentHTML('beforeend', lineHtml);
+            }
+        } catch (err) {
+            const result = {
+                table: tableName,
+                success: false,
+                message: String(err)
+            };
+            results.push(result);
+            if (resultsBox) {
+                if (!firstLineRendered) { resultsBox.innerHTML = ''; firstLineRendered = true; }
+                const iconHtml = '<span class="badge bg-danger text-white me-1" style="min-width:1.5em;display:inline-block;text-align:center;">✗</span>';
+                const lineHtml = '<div>' + iconHtml + '<strong>' + escapeHtml(result.table) + '</strong>: ' + escapeHtml(result.message) + '</div>';
+                resultsBox.insertAdjacentHTML('beforeend', lineHtml);
+            }
+        }
+    }
+
+    if (resultsContainer && resultsBox) {
+        if (results.length === 0) {
+            resultsBox.textContent = 'No eligible tables to migrate (all are skipped or unmapped).';
+        }
+    }
 }
 </script>
 </body>

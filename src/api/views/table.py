@@ -463,18 +463,21 @@ def migrate_table(project_id, table):
         source_engine = create_engine(source_url)
         target_engine = create_engine(target_url)
 
-        # Get mapping info
-        mapping_obj = session_db.query(TableDataMapping).filter_by(project_id=project_id, table_name=table).first()
-        if not mapping_obj or not mapping_obj.mapping_json:
-            msg = 'No mapping data found for this table.'
-            debug_log.append(msg)
-            print(msg)
-            if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
-                return jsonify(success=False, message=msg, debug=debug_log), 200
-            flash(msg, 'error')
-            return redirect(url_for('table.map_tables', project_id=project_id, table=table))
-        mapping_json = mapping_obj.mapping_json
+        # Get mapping info.
+        # Mapping is required only if the destination already has data; if the
+        # target table is empty we can safely insert without a precomputed
+        # key-mapping (the pandas path will still avoid duplicate IDs).
+        mapping_obj = session_db.query(TableDataMapping).filter_by(
+            project_id=project_id,
+            table_name=table
+        ).first()
+        mapping_json = mapping_obj.mapping_json if (mapping_obj and mapping_obj.mapping_json) else {}
         matching_columns = mapping_json.get('matching_columns', [])
+        if not mapping_json:
+            debug_log.append(
+                "No key-mapping data found for this table; migration will only "
+                "proceed if the target table is currently empty."
+            )
 
         # Get source/target table names
         table_map = session_db.query(MigrationTableMap).filter_by(project_id=project_id, target_table=table).first()
@@ -522,6 +525,22 @@ def migrate_table(project_id, table):
             dst_count_before = pd.read_sql(count_dst_query, target_engine).iloc[0,0]
             debug_log.append(f"Source rows: {src_count}, Destination rows before: {dst_count_before}")
 
+            # If destination already has data but we never computed a
+            # TableDataMapping for this table, stop and ask the user to run
+            # "Map Data" first so existing rows can be matched safely.
+            if dst_count_before > 0 and (not mapping_obj or not mapping_obj.mapping_json):
+                msg = (
+                    'Destination table is not empty and no mapping data exists for '
+                    'this table. Please run "Map Data" for this table before '
+                    'migrating so existing rows can be matched safely.'
+                )
+                debug_log.append(msg)
+                print(msg)
+                if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+                    return jsonify(success=False, message=msg, debug=debug_log), 200
+                flash(msg, 'error')
+                return redirect(url_for('table.map_tables', project_id=project_id, table=table))
+
             # Exclude rows with IDs that already exist in the destination
             if 'id' in df.columns:
                 debug_log.append("Fetching existing IDs from destination table to avoid duplicates...")
@@ -565,7 +584,58 @@ def migrate_table(project_id, table):
         debug_log.append(f"Final columns for insert: {target_cols}")
         df = df[target_cols]
 
-        # Insert into target table
+        # Insert into target table with triggers temporarily disabled (legacy "nuke" mode)
+        # Always require pg_superuser/pg_superpass to alter triggers safely
+        def _toggle_triggers(enable: bool):
+            import psycopg2
+            from psycopg2 import extras
+            action = 'ENABLE' if enable else 'DISABLE'
+            try:
+                pg_superuser = (getattr(config, 'pg_superuser', '') or '').strip()
+                pg_superpass = (getattr(config, 'pg_superpass', '') or '').strip()
+                if not pg_superuser or not pg_superpass:
+                    err_msg = (
+                        "pg_superuser/pg_superpass are not configured; "
+                        "cannot ALTER TRIGGER. Please set them on the setup page."
+                    )
+                    debug_log.append(f"WARNING: {err_msg}")
+                    return False, err_msg
+                user = pg_superuser
+                password = pg_superpass
+                conn = psycopg2.connect(
+                    host=config.target_host,
+                    dbname=config.target_db,
+                    user=user,
+                    password=password
+                )
+                cr = conn.cursor(cursor_factory=extras.DictCursor)
+                cr.execute(f'ALTER TABLE "{target_table}" {action} TRIGGER ALL;')
+                conn.commit()
+                conn.close()
+                debug_log.append(f"{action.capitalize()}D triggers on {target_table} as user '{user}'.")
+                return True, None
+            except Exception as e:
+                err_msg = (
+                    f"Failed to {action.lower()} triggers on {target_table} as user '{user}': {e}"
+                )
+                debug_log.append(f"WARNING: {err_msg}")
+                return False, err_msg
+
+        # Always try to disable triggers before insert; if it fails, abort migration
+        triggers_disabled, disable_err = _toggle_triggers(False)
+        if not triggers_disabled:
+            base_msg = f'Could not disable triggers on "{target_table}". Migration aborted.'
+            if disable_err:
+                msg = base_msg + f" Reason: {disable_err}"
+            else:
+                msg = base_msg + " Reason: unknown error while altering triggers."
+            debug_log.append(msg)
+            print(msg)
+            if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
+                return jsonify(success=False, message=msg, debug=debug_log), 200
+            flash(msg, 'error')
+            return redirect(url_for('table.map_tables', project_id=project_id, table=table))
+
         try:
             debug_log.append(f"Inserting into target table: {target_table}")
             df.to_sql(target_table, target_engine, if_exists='append', index=False, method='multi')
@@ -582,13 +652,56 @@ def migrate_table(project_id, table):
                                    table=table,
                                    success=False,
                                    message=msg)
+        finally:
+            triggers_enabled, enable_err = _toggle_triggers(True)
+            if not triggers_enabled:
+                warn_msg = (
+                    "WARNING: Triggers could not be re-enabled automatically. Please check the table manually."
+                )
+                if enable_err:
+                    warn_msg += f" Reason: {enable_err}"
+                debug_log.append(warn_msg)
 
         inserted = dst_count_after - dst_count_before
-        msg = (f'Migration complete for table "{table}". '
-               f'Source rows: {src_count}, '
-               f'Destination before: {dst_count_before}, '
-               f'Inserted: {inserted}, '
-               f'Destination after: {dst_count_after}.')
+
+        # Persist basic row-count stats in TableDataMapping so the project
+        # view can show source / target-before / target-after per table.
+        try:
+            # Refresh or create TableDataMapping if needed
+            if not mapping_obj:
+                mapping_obj = TableDataMapping(
+                    project_id=project_id,
+                    table_name=table,
+                    mapping_json={}
+                )
+                session_db.add(mapping_obj)
+                mapping_json = mapping_obj.mapping_json
+            if mapping_json is None:
+                mapping_json = {}
+
+            # Only set source/target_before if they were never recorded; they
+            # represent the baseline snapshot before any migrations.
+            mapping_json.setdefault('source_count', int(src_count))
+            # Backwards-compatible: keep using existing 'target_count' field
+            # as the "target before" snapshot, and also expose a clearer name.
+            if 'target_count' not in mapping_json:
+                mapping_json['target_count'] = int(dst_count_before)
+            if 'target_before_count' not in mapping_json:
+                mapping_json['target_before_count'] = int(dst_count_before)
+
+            # Always update the latest "after" count.
+            mapping_json['target_after_count'] = int(dst_count_after)
+            mapping_obj.mapping_json = mapping_json
+            session_db.commit()
+        except Exception as stats_err:
+            debug_log.append(f"WARNING: Failed to persist row-count stats: {stats_err}")
+        # More compact, eye-friendly summary while keeping key numbers
+        msg = (
+            f'Migration finished for "{table}": '
+            f'inserted {inserted} row{"s" if inserted != 1 else ""}. '
+            f'(source: {src_count}, target before: {dst_count_before}, '
+            f'target after: {dst_count_after})'
+        )
         debug_log.append(msg)
         print(msg)
         if request.headers.get('X-Requested-With') == 'XMLHttpRequest':

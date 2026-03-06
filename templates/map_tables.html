@@ -61,6 +61,18 @@
                             <button type="button" class="btn btn-warning" id="migrateBtn">Migrate</button>
                         </div>
                     </div>
+                    {# Persisted row-count snapshot from TableDataMapping #}
+                    <div class="mt-2 small text-muted">
+                        {% if mapping_obj and mapping_obj.mapping_json %}
+                            {% set stats = mapping_obj.mapping_json %}
+                            <strong>Stored row counts:</strong>
+                            Source: {{ stats.source_count if stats.source_count is not none else 'N/A' }},
+                            Target before: {{ (stats.target_before_count if stats.target_before_count is not none else stats.target_count) if (stats.target_before_count is not none or stats.target_count is not none) else 'N/A' }},
+                            Target after: {{ stats.target_after_count if stats.target_after_count is not none else 'N/A' }}
+                        {% else %}
+                            <strong>Stored row counts:</strong> not available yet (run "Map Data" or a migration to populate).
+                        {% endif %}
+                    </div>
                     <div id="migrationResult" class="mt-3"></div>
                                     <script>
                                     document.addEventListener('DOMContentLoaded', function() {

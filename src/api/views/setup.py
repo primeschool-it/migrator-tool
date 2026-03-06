@@ -1,8 +1,8 @@
 
-from flask import Blueprint, render_template, request, redirect, url_for, session, flash, send_file
+from flask import Blueprint, render_template, request, redirect, url_for, session, flash, send_file, jsonify
 import os
 """Setup and configuration routes."""
-from src.models import DatabaseConfig, SourceTable, TargetTable, get_session_local
+from src.models import DatabaseConfig, SourceTable, TargetTable, TableDataMapping, get_session_local
 from src.services.database_service import DatabaseService
 from src.utils.validators import validate_hostname, validate_port, validate_database_name
 from src.services.prepare_database_service import run_prepare_database
@@ -35,6 +35,33 @@ def export_defaults():
         flash('defaults.py not found!', 'error')
         return redirect(url_for('setup.setup'))
     return send_file(file_path, as_attachment=True, download_name='defaults.py')
+
+
+@setup_bp.route('/api/db_config', methods=['GET'])
+def get_db_config():
+    """Return current DatabaseConfig as JSON (password fields masked)."""
+    Session = get_session_local()
+    session_db = Session()
+    try:
+        config = session_db.query(DatabaseConfig).first()
+        if not config:
+            return jsonify({"has_config": False})
+        def mask(value):
+            return "***set***" if value else ""
+        data = {
+            "has_config": True,
+            "source_host": config.source_host,
+            "source_db": config.source_db,
+            "target_host": config.target_host,
+            "target_db": config.target_db,
+            "template_host": getattr(config, 'template_host', ''),
+            "template_db": getattr(config, 'template_db', ''),
+            "pg_superuser": getattr(config, 'pg_superuser', ''),
+            "pg_superpass": mask(getattr(config, 'pg_superpass', '')),
+        }
+        return jsonify(data)
+    finally:
+        session_db.close()
 
 
 @setup_bp.route('/setup', methods=['GET', 'POST'])
@@ -71,11 +98,14 @@ def setup():
     session_db.close()
     
     if request.method == 'POST':
-        # Validate inputs
+        action = request.form.get('action', 'scan')
+        # Validate inputs (shared for scan/save)
         errors = []
         source_db = request.form.get('source_db', '').strip()
         target_db = request.form.get('target_db', '').strip()
         template_db = request.form.get('template_db', '').strip()
+        pg_superuser = request.form.get('pg_superuser', '').strip()
+        pg_superpass = request.form.get('pg_superpass', '').strip()
         print(f"DEBUG: source_db='{source_db}' (len={len(source_db)}), target_db='{target_db}' (len={len(target_db)}), template_db='{template_db}' (len={len(template_db)})", flush=True)
 
         # Source validation
@@ -108,9 +138,45 @@ def setup():
         if not template_db:
             errors.append("Template database is required")
 
+        # Superuser required for this tool's migration/nuke approach
+        if not pg_superuser or not pg_superpass:
+            errors.append("Postgres superuser and superuser password are required.")
+
         if errors:
             return render_template('setup.html', errors=errors, form_data=request.form, next_url=next_url)
 
+        # If action is save_config, just persist DatabaseConfig without scanning/testing databases
+        if action == 'save_config':
+            session_db = Session()
+            try:
+                config = session_db.query(DatabaseConfig).first()
+                if not config:
+                    config = DatabaseConfig()
+                    session_db.add(config)
+                config.source_host = request.form.get('source_host', '')
+                config.source_port = int(request.form.get('source_port', '5432'))
+                config.source_db = request.form.get('source_db', '')
+                config.source_user = request.form.get('source_user', '')
+                config.source_password = request.form.get('source_password', '')
+                config.target_host = request.form.get('target_host', '')
+                config.target_port = int(request.form.get('target_port', '5432'))
+                config.target_db = request.form.get('target_db', '')
+                config.target_user = request.form.get('target_user', '')
+                config.target_password = request.form.get('target_password', '')
+                config.template_host = request.form.get('template_host', '')
+                config.template_port = int(request.form.get('template_port', '5432'))
+                config.template_db = request.form.get('template_db', '')
+                config.template_user = request.form.get('template_user', '')
+                config.template_password = request.form.get('template_password', '')
+                config.pg_superuser = request.form.get('pg_superuser', '')
+                config.pg_superpass = request.form.get('pg_superpass', '')
+                session_db.commit()
+            finally:
+                session_db.close()
+            flash('Database configuration saved (without scanning).', 'success')
+            return redirect(url_for('setup.setup', next=next_url) if next_url else url_for('setup.setup'))
+
+        # Default action: scan/test and rebuild Source/Target tables
         # Build connection URLs
         source_url = (
             f"postgresql://{request.form.get('source_user', '')}:{request.form.get('source_password', '')}"
@@ -172,7 +238,9 @@ def setup():
                 template_port=int(request.form.get('template_port', '5432')),
                 template_db=request.form.get('template_db', ''),
                 template_user=request.form.get('template_user', ''),
-                template_password=request.form.get('template_password', '')
+                template_password=request.form.get('template_password', ''),
+                pg_superuser=request.form.get('pg_superuser', ''),
+                pg_superpass=request.form.get('pg_superpass', '')
             )
             session_db.add(config)
             
@@ -181,7 +249,37 @@ def setup():
                 session_db.add(SourceTable(name=table))
             for table in target_tables:
                 session_db.add(TargetTable(name=table))
-            
+
+            # Record baseline row-counts per table so they are available even
+            # before any mapping/migration runs. These represent counts "on
+            # table scan".
+            for table in sorted(set(source_tables) | set(target_tables)):
+                src_count = None
+                dst_count = None
+                try:
+                    if table in source_tables:
+                        src_count = source_service.get_table_count(table)
+                    if table in target_tables:
+                        dst_count = target_service.get_table_count(table)
+                except Exception:
+                    # Ignore count errors during scan; counts are just metadata
+                    pass
+
+                tdm = session_db.query(TableDataMapping).filter_by(
+                    project_id=1,  # baseline project-agnostic snapshot
+                    table_name=table
+                ).first()
+                if not tdm:
+                    tdm = TableDataMapping(project_id=1, table_name=table, mapping_json={})
+                    session_db.add(tdm)
+                mj = tdm.mapping_json or {}
+                if src_count is not None and 'source_count' not in mj:
+                    mj['source_count'] = int(src_count)
+                if dst_count is not None and 'target_before_count' not in mj and 'target_count' not in mj:
+                    mj['target_count'] = int(dst_count)
+                    mj['target_before_count'] = int(dst_count)
+                tdm.mapping_json = mj
+
             session_db.commit()
             session_db.close()
             
@@ -208,8 +306,6 @@ def setup():
     return render_template('setup.html', form_data=form_data, next_url=next_url)
 
 # --- Create Target from Template ---
-from flask import jsonify
-
 @setup_bp.route('/create-from-template', methods=['POST'])
 def create_from_template():
     """Drop and create the target database from the template using config. Returns JSON for AJAX."""

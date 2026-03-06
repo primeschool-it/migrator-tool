@@ -11,6 +11,7 @@ from src.models import (
     MigrationColumnMap,
     DatabaseConfig,
     TargetTable,
+    TableDataMapping,
     get_session_local
 )
 from src.services.database_service import DatabaseService
@@ -81,8 +82,9 @@ def project_detail(project_id):
             ).all()
         }
         
-        # Compute column progress per table
+        # Compute column progress and row counts per table
         column_counts = {}
+        row_counts = {}
         config = session_db.query(DatabaseConfig).first()
         target_url = None
         source_url_masked = None
@@ -139,13 +141,59 @@ def project_detail(project_id):
                             'total': adjusted_total,
                             'mapped': mapped
                         }
+                        # Get stored source/target counts from TableDataMapping when available
+                        tdm = session_db.query(TableDataMapping).filter_by(
+                            project_id=project_id,
+                            table_name=tt.name
+                        ).first()
+                        # Fallback to baseline project_id=1 snapshot created at scan time
+                        if not tdm:
+                            tdm = session_db.query(TableDataMapping).filter_by(
+                                project_id=1,
+                                table_name=tt.name
+                            ).first()
+                        if tdm and tdm.mapping_json:
+                            rc = {
+                                'source': tdm.mapping_json.get('source_count'),
+                                'target_before': tdm.mapping_json.get('target_before_count')
+                                                   if tdm.mapping_json.get('target_before_count') is not None
+                                                   else tdm.mapping_json.get('target_count'),
+                                'target_after': tdm.mapping_json.get('target_after_count')
+                            }
+                            # Derive migration progress based on total target rows
+                            # relative to source rows, regardless of whether a
+                            # migration has already run:
+                            #   progress = min(target_current, source) / source
+                            src = rc.get('source')
+                            before = rc.get('target_before')
+                            after = rc.get('target_after')
+                            migrated = None
+                            percent = None
+                            try:
+                                if src is not None and src > 0:
+                                    # Prefer "after" snapshot when available; otherwise
+                                    # fall back to the "before"/baseline target count.
+                                    current = after if after is not None else before
+                                    if current is not None:
+                                        migrated = int(current)
+                                        if migrated < 0:
+                                            migrated = 0
+                                        if migrated > int(src):
+                                            migrated = int(src)
+                                        percent = round(migrated / float(src) * 100, 1)
+                            except Exception:
+                                migrated = None
+                                percent = None
+                            rc['migrated'] = migrated
+                            rc['percent'] = percent
+                            row_counts[tt.name] = rc
         finally:
             if target_service:
                 target_service.dispose()
             if source_service:
                 source_service.dispose()
         
-        # Dashboard analytics
+        # Dashboard analytics (column-mapping focused)
         skipped = 0
         complete = 0
         partial = 0
@@ -165,6 +213,7 @@ def project_detail(project_id):
             tt.status = status
             tt.mapping = mapping
             tt.counts = counts
+            tt.row_counts = row_counts.get(tt.name, {})
             # Dashboard analytics (unchanged)
             if mapping and mapping.skip:
                 skipped += 1
@@ -194,16 +243,48 @@ def project_detail(project_id):
             'missing_source': missing_source,
             'total': total_progress
         }
+
+        # Project-level migration analytics based on row_counts
+        total_source_rows = 0
+        total_migrated_rows = 0
+        for tt in target_tables:
+            rc = row_counts.get(tt.name)
+            if not rc:
+                continue
+            src = rc.get('source')
+            mig = rc.get('migrated')
+            if src is None or mig is None:
+                continue
+            try:
+                src_i = max(0, int(src))
+                mig_i = max(0, int(mig))
+            except Exception:
+                continue
+            if src_i == 0:
+                continue
+            total_source_rows += src_i
+            # Cap migrated rows at source rows
+            total_migrated_rows += min(mig_i, src_i)
+        migration_percent = 0.0
+        if total_source_rows > 0:
+            migration_percent = round(total_migrated_rows / float(total_source_rows) * 100, 1)
+        migration_summary = {
+            'source_rows': total_source_rows,
+            'migrated_rows': total_migrated_rows,
+            'percent': migration_percent
+        }
         return render_template(
             'project_detail.html',
             project=project,
             target_tables=target_tables,
             mappings=mappings,
             column_counts=column_counts,
+            row_counts=row_counts,
             db_config=config,
             source_url_masked=source_url_masked,
             target_url_masked=target_url_masked,
-            dashboard=dashboard
+            dashboard=dashboard,
+            migration_summary=migration_summary
         )
     except Exception as e:
         import traceback
