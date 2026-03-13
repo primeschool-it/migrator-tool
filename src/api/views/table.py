@@ -153,13 +153,53 @@ def map_tables(project_id):
         if not project:
             flash('Project not found.', 'error')
             return redirect(url_for('index.index'))
-        
+
         # Check if we're mapping a single table
         single_table = request.args.get('table')
-        
-        all_target_tables = [t.name for t in session_db.query(TargetTable).all()]
-        source_tables = [t.name for t in session_db.query(SourceTable).all()]
-        
+
+        # Build per-project DB URLs and load tables directly from the
+        # project's own source/target databases instead of the global
+        # SourceTable/TargetTable registry.
+        def build_url(user, password, host, port, db):
+            return f"postgresql://{user}:{password}@{host}:{port or 5432}/{db}"
+
+        source_url = None
+        target_url = None
+        source_tables = []
+        all_target_tables = []
+
+        # Source DB tables
+        if project.source_db and project.source_user and project.source_password and project.source_host:
+            try:
+                source_url = build_url(
+                    project.source_user,
+                    project.source_password,
+                    project.source_host,
+                    project.source_port,
+                    project.source_db,
+                )
+                src_service = DatabaseService(source_url)
+                source_tables = src_service.get_tables() or []
+                src_service.dispose()
+            except Exception as e:
+                flash(f'Warning: could not load source tables: {e}', 'warning')
+
+        # Target DB tables
+        if project.target_db and project.target_user and project.target_password and project.target_host:
+            try:
+                target_url = build_url(
+                    project.target_user,
+                    project.target_password,
+                    project.target_host,
+                    project.target_port,
+                    project.target_db,
+                )
+                tgt_service = DatabaseService(target_url)
+                all_target_tables = tgt_service.get_tables() or []
+                tgt_service.dispose()
+            except Exception as e:
+                flash(f'Warning: could not load target tables: {e}', 'warning')
+
         # Filter to single table if specified
         if single_table:
             target_tables = [single_table] if single_table in all_target_tables else []
@@ -168,21 +208,6 @@ def map_tables(project_id):
                 return redirect(url_for('project.project_detail', project_id=project_id))
         else:
             target_tables = all_target_tables
-        
-        # Get database config for column retrieval
-        config = session_db.query(DatabaseConfig).first()
-        target_url = None
-        source_url = None
-        
-        if config:
-            source_url = (
-                f"postgresql://{config.source_user}:{config.source_password}"
-                f"@{config.source_host}:{config.source_port}/{config.source_db}"
-            )
-            target_url = (
-                f"postgresql://{config.target_user}:{config.target_password}"
-                f"@{config.target_host}:{config.target_port}/{config.target_db}"
-            )
         
         if request.method == 'POST':
             for target in target_tables:
@@ -223,16 +248,18 @@ def map_tables(project_id):
                                 target_columns_info = [
                                     {
                                         'name': col['name'],
-                                        'required': not col.get('nullable', True)
+                                        'required': not col.get('nullable', True),
                                     }
                                     for col in target_service.get_columns(target)
                                 ]
                                 target_columns = [c['name'] for c in target_columns_info]
                                 target_service.dispose()
-                            
+
                             if source_url:
                                 source_service = DatabaseService(source_url)
-                                source_columns = [col['name'] for col in source_service.get_columns(source)]
+                                source_columns = [
+                                    col['name'] for col in source_service.get_columns(source)
+                                ]
                                 source_service.dispose()
                         except Exception as e:
                             flash(f'Warning: Could not load columns: {str(e)}', 'warning')

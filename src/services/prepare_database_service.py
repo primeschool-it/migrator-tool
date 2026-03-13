@@ -1,25 +1,117 @@
+"""Database preparation service.
+
+This is inspired by ``odoo-migration/prepare_database.py`` but adapted for
+the Flask app. It now follows the same high-level flow as the legacy
+script:
+
+1. Drop the *target* database and recreate it from the configured
+   template database.
+2. Connect to source and freshly-cloned target.
+3. Update foreign key constraints to use ``ON UPDATE CASCADE``.
+4. Create backup ``id_bkp_id`` columns and perform key-mapping logic.
 """
-Service to prepare the database, inspired by odoo-migration/prepare_database.py but implemented natively for Flask.
-"""
+
 import os
 import psycopg2
 from psycopg2 import extras
-from src.models import get_session_local, DatabaseConfig
+from src.models import get_session_local, MigrationProject
 
-def run_prepare_database():
-    # Fetch DB config from the Flask DB
-    Session = get_session_local()
-    session_db = Session()
-    config = session_db.query(DatabaseConfig).first()
-    log = []
-    if not config:
-        return False, "No database configuration found. Please configure databases first."
+
+def _drop_and_create_db_from_template(project: MigrationProject, log: list[str]) -> bool:
+    """Recreate the target DB from the template, like the legacy script.
+
+    Uses the Postgres superuser from ``DatabaseConfig`` when available;
+    otherwise falls back to the target user. Connects to the maintenance
+    ``postgres`` database to run DROP/CREATE DATABASE statements.
+    """
+    template_db = (getattr(project, "template_db", "") or "").strip()
+    target_db = (getattr(project, "target_db", "") or "").strip()
+    host = getattr(project, "target_host", "localhost")
+    owner = getattr(project, "target_user", "")
+
+    if not template_db or not target_db or not owner:
+        log.append("Template/target database or owner not configured; cannot recreate target from template.❌")
+        return False
+
+    pg_superuser = (getattr(project, "pg_superuser", None) or owner) or "postgres"
+    pg_superpass = getattr(project, "pg_superpass", None) or getattr(project, "target_password", "")
 
     try:
-        # 1. Connect to source and target
+        admin_conn = psycopg2.connect(
+            host=host,
+            dbname="postgres",
+            user=pg_superuser,
+            password=pg_superpass,
+        )
+        admin_cr = admin_conn.cursor(cursor_factory=extras.DictCursor)
+
+        # Terminate existing connections to template and target databases
+        for dbname in (template_db, target_db):
+            admin_cr.execute(
+                """
+                SELECT pg_terminate_backend(pid)
+                FROM pg_stat_activity
+                WHERE datname = %s
+                  AND pid <> pg_backend_pid()
+                """,
+                (dbname,),
+            )
+        admin_conn.commit()
+
+        from psycopg2 import sql
+
+        # Drop existing target database
+        drop_q = sql.SQL("DROP DATABASE IF EXISTS {db}").format(
+            db=sql.Identifier(target_db)
+        )
+        admin_cr.execute(drop_q)
+
+        # Recreate target from template, with target user as owner
+        create_q = sql.SQL(
+            "CREATE DATABASE {db} WITH TEMPLATE {tmpl} OWNER {owner}"
+        ).format(
+            db=sql.Identifier(target_db),
+            tmpl=sql.Identifier(template_db),
+            owner=sql.Identifier(owner),
+        )
+        admin_cr.execute(create_q)
+        admin_conn.commit()
+        admin_conn.close()
+
+        log.append(
+            f"Dropped and recreated target database '{target_db}' from template '{template_db}'.✅"
+        )
+        return True
+    except Exception as e:  # pragma: no cover - defensive
+        log.append(f"Error recreating target database from template: {e}❌")
+        return False
+
+
+def run_prepare_database(project_id: int):
+    """Prepare database for a specific project using its own DB config."""
+    Session = get_session_local()
+    session_db = Session()
+    project = session_db.query(MigrationProject).filter_by(id=project_id).first()
+    log: list[str] = []
+    if not project:
+        return False, "Project not found."
+
+    if not (project.source_host and project.source_db and project.source_user and project.source_password and
+            project.target_host and project.target_db and project.target_user and project.target_password):
+        return False, "Project database configuration is incomplete. Please edit the project and fill all DB fields."
+
+    try:
+        # Connect to source and target (assumes target has already been created
+        # from template via a separate action/button when desired).
         log.append("Connecting to source and target databases...")
-        src_conn_string = f"host='{config.source_host}' dbname='{config.source_db}' user='{config.source_user}' password='{config.source_password}'"
-        dst_conn_string = f"host='{config.target_host}' dbname='{config.target_db}' user='{config.target_user}' password='{config.target_password}'"
+        src_conn_string = (
+            f"host='{project.source_host}' dbname='{project.source_db}' "
+            f"user='{project.source_user}' password='{project.source_password}'"
+        )
+        dst_conn_string = (
+            f"host='{project.target_host}' dbname='{project.target_db}' "
+            f"user='{project.target_user}' password='{project.target_password}'"
+        )
         try:
             src_conn = psycopg2.connect(src_conn_string)
             dst_conn = psycopg2.connect(dst_conn_string)
@@ -57,11 +149,11 @@ def run_prepare_database():
             sup_conn = None
             sup_cr = None
             try:
-                pg_superuser = getattr(config, 'pg_superuser', None)
-                pg_superpass = getattr(config, 'pg_superpass', None)
+                pg_superuser = getattr(project, 'pg_superuser', None)
+                pg_superpass = getattr(project, 'pg_superpass', None)
                 if pg_superuser and pg_superpass:
                     try:
-                        sup_conn = psycopg2.connect(host=config.target_host, dbname=config.target_db, user=pg_superuser, password=pg_superpass)
+                        sup_conn = psycopg2.connect(host=project.target_host, dbname=project.target_db, user=pg_superuser, password=pg_superpass)
                         sup_cr = sup_conn.cursor(cursor_factory=psycopg2.extras.DictCursor)
                         use_sup = True
                         log.append(f"Connected as superuser '{pg_superuser}' for constraint updates.")

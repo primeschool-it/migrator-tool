@@ -2,8 +2,8 @@
 
 from typing import Optional, List
 from sqlalchemy import (
-    create_engine, Column, Integer, String, Text, 
-    ForeignKey, Boolean, UniqueConstraint, Index
+    create_engine, Column, Integer, String, Text,
+    ForeignKey, Boolean, UniqueConstraint, Index, text
 )
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, relationship, Session as SQLAlchemySession
@@ -22,6 +22,28 @@ class MigrationProject(Base):
     description = Column(Text)
     source_version = Column(String(50))
     target_version = Column(String(50))
+
+    # Per-project database configuration (source/target/template + superuser)
+    source_host = Column(String(255))
+    source_port = Column(Integer, default=5432)
+    source_db = Column(String(255))
+    source_user = Column(String(255))
+    source_password = Column(String(255))
+
+    target_host = Column(String(255))
+    target_port = Column(Integer, default=5432)
+    target_db = Column(String(255))
+    target_user = Column(String(255))
+    target_password = Column(String(255))
+
+    template_host = Column(String(255))
+    template_port = Column(Integer, default=5432)
+    template_db = Column(String(255))
+    template_user = Column(String(255))
+    template_password = Column(String(255))
+
+    pg_superuser = Column(String(255))
+    pg_superpass = Column(String(255))
     
     # Relationships
     table_maps = relationship(
@@ -219,6 +241,32 @@ def init_db() -> None:
     """Initialize database tables."""
     engine = get_engine()
     Base.metadata.create_all(engine)
+
+    # Ensure new columns on existing tables are present (simple auto-migration).
+    # SQLAlchemy's create_all() does not ALTER existing tables, so we add
+    # the per-project DB config columns for MigrationProject here using
+    # idempotent ADD COLUMN IF NOT EXISTS statements.
+    with engine.begin() as conn:
+        conn.execute(text("""
+            ALTER TABLE migration_project
+                ADD COLUMN IF NOT EXISTS source_host varchar(255),
+                ADD COLUMN IF NOT EXISTS source_port integer,
+                ADD COLUMN IF NOT EXISTS source_db varchar(255),
+                ADD COLUMN IF NOT EXISTS source_user varchar(255),
+                ADD COLUMN IF NOT EXISTS source_password varchar(255),
+                ADD COLUMN IF NOT EXISTS target_host varchar(255),
+                ADD COLUMN IF NOT EXISTS target_port integer,
+                ADD COLUMN IF NOT EXISTS target_db varchar(255),
+                ADD COLUMN IF NOT EXISTS target_user varchar(255),
+                ADD COLUMN IF NOT EXISTS target_password varchar(255),
+                ADD COLUMN IF NOT EXISTS template_host varchar(255),
+                ADD COLUMN IF NOT EXISTS template_port integer,
+                ADD COLUMN IF NOT EXISTS template_db varchar(255),
+                ADD COLUMN IF NOT EXISTS template_user varchar(255),
+                ADD COLUMN IF NOT EXISTS template_password varchar(255),
+                ADD COLUMN IF NOT EXISTS pg_superuser varchar(255),
+                ADD COLUMN IF NOT EXISTS pg_superpass varchar(255);
+        """))
 
 
 # Legacy compatibility

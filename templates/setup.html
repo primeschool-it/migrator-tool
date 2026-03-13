@@ -120,6 +120,7 @@
         <button type="submit" name="action" value="save_config" class="btn btn-secondary ms-2">Save Config</button>
         <button type="button" class="btn btn-warning ms-2" id="createFromTemplateBtn">Create Target from Template</button>
         <button type="button" class="btn btn-danger ms-2" id="prepareDatabaseBtn">Prepare Database</button>
+        <a href="{{ url_for('project.new_project') }}" class="btn btn-success ms-2">Create Project from This Setup</a>
         <div id="createFromTemplateResult" class="mt-3" style="display:none;"></div>
         <div id="prepareDbLogContainer" class="mt-3" style="display:none; position:relative;">
             <div class="card">

@@ -21,6 +21,13 @@ from src.utils.decorators import require_database_setup
 project_bp = Blueprint('project', __name__)
 
 
+ALLOWED_ODOO_VERSIONS = [
+    '8.0', '9.0', '10.0', '11.0', '12.0',
+    '13.0', '14.0', '15.0', '16.0', '17.0',
+    '18.0', '19.0', '20.0'
+]
+
+
 @project_bp.route('/new', methods=['GET', 'POST'])
 def new_project():
     """Create new migration project."""
@@ -29,20 +36,80 @@ def new_project():
         session_db = Session()
         
         try:
+            # Derive project name automatically when left blank
+            source_version = request.form.get('source_version')
+            target_version = request.form.get('target_version')
+            target_db_name = (request.form.get('target_db') or '').strip()
+            raw_name = (request.form.get('name') or '').strip()
+            if not raw_name:
+                if source_version and target_version and target_db_name:
+                    project_name = f"[{source_version} -> {target_version}] {target_db_name}"
+                elif target_db_name:
+                    project_name = target_db_name
+                else:
+                    project_name = 'Migration Project'
+            else:
+                project_name = raw_name
+
             # Check if project name already exists
             existing = session_db.query(MigrationProject).filter_by(
-                name=request.form['name']
+                name=project_name
             ).first()
             
             if existing:
                 flash('A project with this name already exists.', 'error')
+                form_data = request.form.to_dict(flat=True)
+                form_data['name'] = project_name
+                return render_template('project_form.html', form_data=form_data)
+
+            if source_version not in ALLOWED_ODOO_VERSIONS or target_version not in ALLOWED_ODOO_VERSIONS:
+                flash('Please select valid source and target Odoo versions.', 'error')
                 return render_template('project_form.html', form_data=request.form)
-            
+
+            # Basic DB config validation – require core fields so the project is usable
+            required_fields = {
+                'source_db': 'Source database',
+                'source_user': 'Source user',
+                'source_password': 'Source password',
+                'target_db': 'Target database',
+                'target_user': 'Target user',
+                'target_password': 'Target password',
+                'template_db': 'Template database',
+                'template_user': 'Template user',
+                'template_password': 'Template password',
+                'pg_superuser': 'Postgres superuser',
+                'pg_superpass': 'Postgres superuser password',
+            }
+            missing = [label for field, label in required_fields.items() if not request.form.get(field)]
+            if missing:
+                flash('Please fill all required database fields: ' + ', '.join(missing) + '.', 'error')
+                form_data = request.form.to_dict(flat=True)
+                form_data['name'] = project_name
+                return render_template('project_form.html', form_data=form_data)
+
+            # Per-project DB configuration fields (default host=localhost, port=5432 when omitted)
             project = MigrationProject(
-                name=request.form['name'],
+                name=project_name,
                 description=request.form.get('description'),
-                source_version=request.form.get('source_version'),
-                target_version=request.form.get('target_version')
+                source_version=source_version,
+                target_version=target_version,
+                source_host=request.form.get('source_host') or 'localhost',
+                source_port=int(request.form.get('source_port') or 5432),
+                source_db=request.form.get('source_db') or None,
+                source_user=request.form.get('source_user') or None,
+                source_password=request.form.get('source_password') or None,
+                target_host=request.form.get('target_host') or 'localhost',
+                target_port=int(request.form.get('target_port') or 5432),
+                target_db=request.form.get('target_db') or None,
+                target_user=request.form.get('target_user') or None,
+                target_password=request.form.get('target_password') or None,
+                template_host=request.form.get('template_host') or 'localhost',
+                template_port=int(request.form.get('template_port') or 5432),
+                template_db=request.form.get('template_db') or None,
+                template_user=request.form.get('template_user') or None,
+                template_password=request.form.get('template_password') or None,
+                pg_superuser=request.form.get('pg_superuser') or None,
+                pg_superpass=request.form.get('pg_superpass') or None,
             )
             session_db.add(project)
             session_db.commit()
@@ -58,8 +125,145 @@ def new_project():
             session_db.close()
             flash(f'Error creating project: {str(e)}', 'error')
             return render_template('project_form.html', form_data=request.form)
-    
-    return render_template('project_form.html')
+    # GET: pre-fill from global DatabaseConfig (setup page) if available,
+    # so the user doesn't have to retype all DB details.
+    Session = get_session_local()
+    session_db = Session()
+    form_data = {}
+    try:
+        config = session_db.query(DatabaseConfig).first()
+        if config:
+            form_data = {
+                'source_host': config.source_host or 'localhost',
+                'source_port': str(config.source_port or 5432),
+                'source_db': config.source_db or '',
+                'source_user': config.source_user or '',
+                'source_password': config.source_password or '',
+                'target_host': config.target_host or 'localhost',
+                'target_port': str(config.target_port or 5432),
+                'target_db': config.target_db or '',
+                'target_user': config.target_user or '',
+                'target_password': config.target_password or '',
+                'template_host': getattr(config, 'template_host', '') or 'localhost',
+                'template_port': str(getattr(config, 'template_port', 5432)),
+                'template_db': getattr(config, 'template_db', '') or '',
+                'template_user': getattr(config, 'template_user', '') or '',
+                'template_password': getattr(config, 'template_password', '') or '',
+                'pg_superuser': getattr(config, 'pg_superuser', '') or '',
+                'pg_superpass': getattr(config, 'pg_superpass', '') or '',
+            }
+    finally:
+        session_db.close()
+
+    return render_template('project_form.html', form_data=form_data)
+
+
+@project_bp.route('/<int:project_id>/edit', methods=['GET', 'POST'])
+def edit_project(project_id):
+    """Edit an existing migration project (including versions)."""
+    Session = get_session_local()
+    session_db = Session()
+
+    try:
+        project = session_db.query(MigrationProject).filter_by(id=project_id).first()
+        if not project:
+            flash('Project not found.', 'error')
+            return redirect(url_for('index.index'))
+
+        if request.method == 'POST':
+            # Ensure project name stays unique across projects
+            existing = (
+                session_db.query(MigrationProject)
+                .filter(MigrationProject.name == request.form['name'],
+                        MigrationProject.id != project_id)
+                .first()
+            )
+            if existing:
+                flash('A project with this name already exists.', 'error')
+                return render_template('project_form.html', form_data=request.form, project=project)
+
+            source_version = request.form.get('source_version')
+            target_version = request.form.get('target_version')
+
+            if source_version not in ALLOWED_ODOO_VERSIONS or target_version not in ALLOWED_ODOO_VERSIONS:
+                flash('Please select valid source and target Odoo versions.', 'error')
+                return render_template('project_form.html', form_data=request.form, project=project)
+
+            # Require core non-password DB fields on edit; for passwords,
+            # allow leaving them blank to keep existing stored values.
+            required_fields = {
+                'source_db': 'Source database',
+                'source_user': 'Source user',
+                'target_db': 'Target database',
+                'target_user': 'Target user',
+                'template_db': 'Template database',
+                'template_user': 'Template user',
+                'pg_superuser': 'Postgres superuser',
+            }
+            missing = [label for field, label in required_fields.items() if not request.form.get(field)]
+            if missing:
+                flash('Please fill all required database fields: ' + ', '.join(missing) + '.', 'error')
+                return render_template('project_form.html', form_data=request.form, project=project)
+
+            project.name = request.form['name']
+            project.description = request.form.get('description')
+            project.source_version = source_version
+            project.target_version = target_version
+
+            # Update per-project DB configuration if fields are present in the form
+            project.source_host = request.form.get('source_host') or project.source_host
+            source_port_val = request.form.get('source_port')
+            if source_port_val:
+                try:
+                    project.source_port = int(source_port_val)
+                except ValueError:
+                    pass
+            project.source_db = request.form.get('source_db') or project.source_db
+            project.source_user = request.form.get('source_user') or project.source_user
+            if 'source_password' in request.form and request.form.get('source_password'):
+                project.source_password = request.form.get('source_password')
+
+            project.target_host = request.form.get('target_host') or project.target_host
+            target_port_val = request.form.get('target_port')
+            if target_port_val:
+                try:
+                    project.target_port = int(target_port_val)
+                except ValueError:
+                    pass
+            project.target_db = request.form.get('target_db') or project.target_db
+            project.target_user = request.form.get('target_user') or project.target_user
+            if 'target_password' in request.form and request.form.get('target_password'):
+                project.target_password = request.form.get('target_password')
+
+            project.template_host = request.form.get('template_host') or project.template_host
+            template_port_val = request.form.get('template_port')
+            if template_port_val:
+                try:
+                    project.template_port = int(template_port_val)
+                except ValueError:
+                    pass
+            project.template_db = request.form.get('template_db') or project.template_db
+            project.template_user = request.form.get('template_user') or project.template_user
+            if 'template_password' in request.form and request.form.get('template_password'):
+                project.template_password = request.form.get('template_password')
+
+            project.pg_superuser = request.form.get('pg_superuser') or project.pg_superuser
+            if 'pg_superpass' in request.form and request.form.get('pg_superpass'):
+                project.pg_superpass = request.form.get('pg_superpass')
+
+            session_db.commit()
+            flash('Project updated successfully!', 'success')
+            return redirect(url_for('project.project_detail', project_id=project.id))
+
+        # GET: render form with existing project data
+        return render_template('project_form.html', project=project)
+
+    except Exception as e:
+        session_db.rollback()
+        flash(f'Error updating project: {str(e)}', 'error')
+        return redirect(url_for('project.project_detail', project_id=project_id))
+    finally:
+        session_db.close()
 
 
 @project_bp.route('/<int:project_id>')
@@ -73,120 +277,134 @@ def project_detail(project_id):
         if not project:
             flash('Project not found.', 'error')
             return redirect(url_for('index.index'))
-        
-        target_tables = session_db.query(TargetTable).all()
+
+        # All table mappings for this project (per target table)
         mappings = {
-            tm.target_table: tm 
+            tm.target_table: tm
             for tm in session_db.query(MigrationTableMap).filter_by(
                 project_id=project_id
             ).all()
         }
-        
+
         # Compute column progress and row counts per table
         column_counts = {}
         row_counts = {}
-        config = session_db.query(DatabaseConfig).first()
+
+        # Build URLs and masked strings from per-project configuration
+        config = None  # kept for backward-compat in templates; project now owns config
         target_url = None
+        source_url = None
         source_url_masked = None
         target_url_masked = None
-        if config:
+        if project.target_host and project.target_db and project.target_user and project.target_password:
             target_url = (
-                f"postgresql://{config.target_user}:{config.target_password}"
-                f"@{config.target_host}:{config.target_port}/{config.target_db}"
+                f"postgresql://{project.target_user}:{project.target_password}"
+                f"@{project.target_host}:{project.target_port or 5432}/{project.target_db}"
             )
-            # Build masked connection strings for display (hide passwords)
-            source_url_masked = (
-                f"postgresql://{config.source_user}:***@{config.source_host}:{config.source_port}/{config.source_db}"
-            )
+            if project.source_host and project.source_db and project.source_user and project.source_password:
+                source_url = (
+                    f"postgresql://{project.source_user}:{project.source_password}"
+                    f"@{project.source_host}:{project.source_port or 5432}/{project.source_db}"
+                )
+                source_url_masked = (
+                    f"postgresql://{project.source_user}:***@{project.source_host}:{project.source_port or 5432}/{project.source_db}"
+                )
             target_url_masked = (
-                f"postgresql://{config.target_user}:***@{config.target_host}:{config.target_port}/{config.target_db}"
+                f"postgresql://{project.target_user}:***@{project.target_host}:{project.target_port or 5432}/{project.target_db}"
             )
-        
+
+        # Load table names directly from the project's own target DB
+        from types import SimpleNamespace
+        target_tables = []
         target_service = None
         source_service = None
         source_tables = set()
         try:
-            if target_url and config:
+            table_names = []
+            if target_url:
                 target_service = DatabaseService(target_url)
-                source_url = (
-                    f"postgresql://{config.source_user}:{config.source_password}"
-                    f"@{config.source_host}:{config.source_port}/{config.source_db}"
-                )
-                source_service = DatabaseService(source_url)
-                # Get all source tables once for existence check
                 try:
-                    source_tables = set(source_service.get_tables())
+                    table_names = target_service.get_tables() or []
+                except Exception:
+                    table_names = []
+
+            if source_url:
+                source_service = DatabaseService(source_url)
+                try:
+                    source_tables = set(source_service.get_tables() or [])
                 except Exception:
                     source_tables = set()
-                for tt in target_tables:
-                    mapping = mappings.get(tt.name)
-                    # Only show progress for non-skipped mapped tables
-                    if mapping and not mapping.skip:
-                        try:
-                            cols = target_service.get_columns(tt.name)
-                            total = len(cols) if cols else 0
-                        except Exception:
-                            total = 0
-                        # Get all column mappings for this table
-                        all_col_maps = session_db.query(MigrationColumnMap).filter_by(
-                            table_map_id=mapping.id
-                        ).all()
-                        # Count skipped columns to subtract from total
-                        skipped_count = sum(1 for cm in all_col_maps if cm.skip)
-                        adjusted_total = total - skipped_count
-                        # Count mapped columns (non-skipped with source column)
-                        mapped = sum(1 for cm in all_col_maps 
-                                   if not cm.skip and cm.source_column and cm.source_column.strip())
-                        column_counts[tt.name] = {
-                            'total': adjusted_total,
-                            'mapped': mapped
-                        }
-                        # Get stored source/target counts from TableDataMapping when available
+
+            target_tables = [SimpleNamespace(name=name) for name in table_names]
+
+            # For each target table, compute column mapping completeness and row counts
+            for tt in target_tables:
+                mapping = mappings.get(tt.name)
+                # Only show progress for non-skipped mapped tables
+                if mapping and not mapping.skip and target_service:
+                    try:
+                        cols = target_service.get_columns(tt.name)
+                        total = len(cols) if cols else 0
+                    except Exception:
+                        total = 0
+                    # Get all column mappings for this table
+                    all_col_maps = session_db.query(MigrationColumnMap).filter_by(
+                        table_map_id=mapping.id
+                    ).all()
+                    # Count skipped columns to subtract from total
+                    skipped_count = sum(1 for cm in all_col_maps if cm.skip)
+                    adjusted_total = total - skipped_count
+                    # Count mapped columns (non-skipped with source column)
+                    mapped_cols = sum(
+                        1
+                        for cm in all_col_maps
+                        if not cm.skip and cm.source_column and cm.source_column.strip()
+                    )
+                    column_counts[tt.name] = {
+                        'total': adjusted_total,
+                        'mapped': mapped_cols,
+                    }
+
+                    # Get stored source/target counts from TableDataMapping when available
+                    tdm = session_db.query(TableDataMapping).filter_by(
+                        project_id=project_id,
+                        table_name=tt.name,
+                    ).first()
+                    # Fallback to baseline project_id=1 snapshot created at scan time
+                    if not tdm:
                         tdm = session_db.query(TableDataMapping).filter_by(
-                            project_id=project_id,
-                            table_name=tt.name
+                            project_id=1,
+                            table_name=tt.name,
                         ).first()
-                        # Fallback to baseline project_id=1 snapshot created at scan time
-                        if not tdm:
-                            tdm = session_db.query(TableDataMapping).filter_by(
-                                project_id=1,
-                                table_name=tt.name
-                            ).first()
-                        if tdm and tdm.mapping_json:
-                            rc = {
-                                'source': tdm.mapping_json.get('source_count'),
-                                'target_before': tdm.mapping_json.get('target_before_count')
-                                                   if tdm.mapping_json.get('target_before_count') is not None
-                                                   else tdm.mapping_json.get('target_count'),
-                                'target_after': tdm.mapping_json.get('target_after_count')
-                            }
-                            # Derive migration progress based on total target rows
-                            # relative to source rows, regardless of whether a
-                            # migration has already run:
-                            #   progress = min(target_current, source) / source
-                            src = rc.get('source')
-                            before = rc.get('target_before')
-                            after = rc.get('target_after')
+                    if tdm and tdm.mapping_json:
+                        rc = {
+                            'source': tdm.mapping_json.get('source_count'),
+                            'target_before': tdm.mapping_json.get('target_before_count')
+                            if tdm.mapping_json.get('target_before_count') is not None
+                            else tdm.mapping_json.get('target_count'),
+                            'target_after': tdm.mapping_json.get('target_after_count'),
+                        }
+                        src = rc.get('source')
+                        before = rc.get('target_before')
+                        after = rc.get('target_after')
+                        migrated = None
+                        percent = None
+                        try:
+                            if src is not None and src > 0:
+                                current = after if after is not None else before
+                                if current is not None:
+                                    migrated = int(current)
+                                    if migrated < 0:
+                                        migrated = 0
+                                    if migrated > int(src):
+                                        migrated = int(src)
+                                    percent = round(migrated / float(src) * 100, 1)
+                        except Exception:
                             migrated = None
                             percent = None
-                            try:
-                                if src is not None and src > 0:
-                                    # Prefer "after" snapshot when available; otherwise
-                                    # fall back to the "before"/baseline target count.
-                                    current = after if after is not None else before
-                                    if current is not None:
-                                        migrated = int(current)
-                                        if migrated < 0:
-                                            migrated = 0
-                                        if migrated > int(src):
-                                            migrated = int(src)
-                                        percent = round(migrated / float(src) * 100, 1)
-                            except Exception:
-                                migrated = None
-                                percent = None
-                            rc['migrated'] = migrated
-                            rc['percent'] = percent
-                            row_counts[tt.name] = rc
+                        rc['migrated'] = migrated
+                        rc['percent'] = percent
+                        row_counts[tt.name] = rc
         finally:
             if target_service:
                 target_service.dispose()
@@ -296,14 +514,14 @@ def project_detail(project_id):
         session_db.close()
 
 
-# API endpoint to trigger database preparation for a project (project_id is not used by logic, but included for RESTful consistency)
+@project_bp.route('/<int:project_id>/run_fixes', methods=['POST'])
+def run_fixes(project_id):
+    """Run any version-specific fixes registered in the fixes service.
 
-@project_bp.route('/<int:project_id>/prepare_database', methods=['POST'])
-def prepare_database_project_api(project_id):
-    from src.services.prepare_database_service import run_prepare_database
-    success, logs = run_prepare_database()
-
-    # Reload all project detail context
+    This does not use the legacy standalone scripts; instead it calls
+    Python fix functions that have been registered for the project's
+    (source_version, target_version) pair.
+    """
     Session = get_session_local()
     session_db = Session()
     try:
@@ -311,129 +529,112 @@ def prepare_database_project_api(project_id):
         if not project:
             flash('Project not found.', 'error')
             return redirect(url_for('index.index'))
-        target_tables = session_db.query(TargetTable).all()
-        mappings = {
-            tm.target_table: tm
-            for tm in session_db.query(MigrationTableMap).filter_by(
-                project_id=project_id
-            ).all()
-        }
-        column_counts = {}
-        config = session_db.query(DatabaseConfig).first()
-        target_url = None
-        source_url_masked = None
-        target_url_masked = None
-        if config:
-            target_url = (
-                f"postgresql://{config.target_user}:{config.target_password}"
-                f"@{config.target_host}:{config.target_port}/{config.target_db}"
-            )
-            source_url_masked = (
-                f"postgresql://{config.source_user}:***@{config.source_host}:{config.source_port}/{config.source_db}"
-            )
-            target_url_masked = (
-                f"postgresql://{config.target_user}:***@{config.target_host}:{config.target_port}/{config.target_db}"
-            )
-        target_service = None
-        source_service = None
-        source_tables = set()
-        try:
-            if target_url and config:
-                target_service = DatabaseService(target_url)
-                source_url = (
-                    f"postgresql://{config.source_user}:{config.source_password}"
-                    f"@{config.source_host}:{config.source_port}/{config.source_db}"
-                )
-                source_service = DatabaseService(source_url)
-                try:
-                    source_tables = set(source_service.get_tables())
-                except Exception:
-                    source_tables = set()
-                for tt in target_tables:
-                    mapping = mappings.get(tt.name)
-                    if mapping and not mapping.skip:
-                        try:
-                            cols = target_service.get_columns(tt.name)
-                            total = len(cols) if cols else 0
-                        except Exception:
-                            total = 0
-                        all_col_maps = session_db.query(MigrationColumnMap).filter_by(
-                            table_map_id=mapping.id
-                        ).all()
-                        skipped_count = sum(1 for cm in all_col_maps if cm.skip)
-                        adjusted_total = total - skipped_count
-                        mapped = sum(1 for cm in all_col_maps 
-                                   if not cm.skip and cm.source_column and cm.source_column.strip())
-                        column_counts[tt.name] = {
-                            'total': adjusted_total,
-                            'mapped': mapped
-                        }
-        finally:
-            if target_service:
-                target_service.dispose()
-            if source_service:
-                source_service.dispose()
-        skipped = 0
-        complete = 0
-        partial = 0
-        unmapped = 0
-        missing_source = 0
-        total_progress = 0
-        for tt in target_tables:
-            mapping = mappings.get(tt.name)
-            counts = column_counts.get(tt.name, {})
-            status = "unmapped"
-            if mapping:
-                if mapping.skip:
-                    status = "skipped"
-                elif mapping.source_table and mapping.source_table.strip():
-                    if counts.get("total"):
-                        status = "complete" if counts.get("mapped", 0) == counts.get("total", 0) else "partial"
-            tt.status = status
-            tt.mapping = mapping
-            tt.counts = counts
-            if mapping and mapping.skip:
-                skipped += 1
-                continue
-            if mapping and mapping.source_table and mapping.source_table.strip():
-                total_progress += 1
-                if mapping.source_table not in source_tables:
-                    missing_source += 1
-                elif counts and counts.get('total', 0) > 0:
-                    if counts.get('mapped', 0) == counts.get('total', 0):
-                        complete += 1
-                    else:
-                        partial += 1
-                else:
-                    complete += 1
-            elif mapping:
-                total_progress += 1
-                unmapped += 1
-            else:
-                total_progress += 1
-                unmapped += 1
-        dashboard = {
-            'skipped': skipped,
-            'complete': complete,
-            'partial': partial,
-            'unmapped': unmapped,
-            'missing_source': missing_source,
-            'total': total_progress
-        }
-        return render_template(
-            'project_detail.html',
-            project=project,
-            target_tables=target_tables,
-            mappings=mappings,
-            column_counts=column_counts,
-            db_config=config,
-            source_url_masked=source_url_masked,
-            target_url_masked=target_url_masked,
-            dashboard=dashboard,
-            logs=logs
-        )
+        from src.services.fixes_service import run_fixes_for_project
+
+        success, msg, logs = run_fixes_for_project(project, session_db)
+        category = 'success' if success else 'warning'
+        flash(msg, category)
+        # Surface detailed logs in the existing Logs & Messages block via flashes,
+        # without changing the page flow.
+        if logs:
+            combined = "\n".join(str(line) for line in logs)
+            flash(combined, 'info')
+        return redirect(url_for('project.project_detail', project_id=project_id))
     finally:
         session_db.close()
+
+
+@project_bp.route('/<int:project_id>/test-connections', methods=['POST'])
+def test_connections(project_id):
+    """Test source/target/template DB connections for this project and report via flashes."""
+    Session = get_session_local()
+    session_db = Session()
+    try:
+        project = session_db.query(MigrationProject).filter_by(id=project_id).first()
+        if not project:
+            flash('Project not found.', 'error')
+            return redirect(url_for('index.index'))
+
+        messages = []
+
+        # Build URLs from project config
+        def build_url(user, password, host, port, db):
+            return f"postgresql://{user}:{password}@{host}:{port or 5432}/{db}"
+
+        # Source
+        try:
+            src_url = build_url(project.source_user, project.source_password, project.source_host, project.source_port, project.source_db)
+            src_service = DatabaseService(src_url)
+            ok, err = src_service.test_connection()
+            src_service.dispose()
+            if ok:
+                messages.append('Source connection OK.')
+            else:
+                messages.append(f'Source connection FAILED: {err}')
+        except Exception as e:
+            messages.append(f'Source connection FAILED: {e}')
+
+        # Target
+        try:
+            tgt_url = build_url(project.target_user, project.target_password, project.target_host, project.target_port, project.target_db)
+            tgt_service = DatabaseService(tgt_url)
+            ok, err = tgt_service.test_connection()
+            tgt_service.dispose()
+            if ok:
+                messages.append('Target connection OK.')
+            else:
+                messages.append(f'Target connection FAILED: {err}')
+        except Exception as e:
+            messages.append(f'Target connection FAILED: {e}')
+
+        # Template (optional but usually provided)
+        if project.template_db and project.template_user:
+            try:
+                tpl_url = build_url(project.template_user, project.template_password, project.template_host, project.template_port, project.template_db)
+                tpl_service = DatabaseService(tpl_url)
+                ok, err = tpl_service.test_connection()
+                tpl_service.dispose()
+                if ok:
+                    messages.append('Template connection OK.')
+                else:
+                    messages.append(f'Template connection FAILED: {err}')
+            except Exception as e:
+                messages.append(f'Template connection FAILED: {e}')
+
+        # Decide overall status
+        if all('OK.' in m for m in messages if 'connection' in m):
+            flash('All database connections successful.', 'success')
+        else:
+            flash('Database connection test finished with errors.', 'warning')
+        for m in messages:
+            flash(m, 'info')
+
+        return redirect(url_for('project.project_detail', project_id=project_id))
+    finally:
+        session_db.close()
+
+
+# API endpoint to trigger database preparation for a project (project_id is not used by logic, but included for RESTful consistency)
+
+@project_bp.route('/<int:project_id>/prepare_database', methods=['POST'])
+def prepare_database_project_api(project_id):
+    from src.services.prepare_database_service import run_prepare_database
+    # Run prepare for this specific project using its per-project DB config
+    success, logs = run_prepare_database(project_id=project_id)
+
+    # Surface outcome and logs via flashes, then reuse the standard
+    # project_detail route so all derived values (including
+    # migration_summary) are built in one place.
+    flash(
+        'Database preparation completed successfully.' if success
+        else 'Database preparation finished with errors. See logs below.',
+        'success' if success else 'warning',
+    )
+    if logs:
+        combined = "\n".join(str(line) for line in logs)
+        flash(combined, 'info')
+
+    return redirect(url_for('project.project_detail', project_id=project_id))
 
 
 @project_bp.route('/<int:project_id>/delete', methods=['POST'])
@@ -445,6 +646,40 @@ def delete_project(project_id):
     try:
         project = session_db.query(MigrationProject).filter_by(id=project_id).first()
         if project:
+            # First, delete all mappings and per-table data that belong to
+            # this project so nothing is left orphaned.
+            table_maps = session_db.query(MigrationTableMap).filter_by(
+                project_id=project_id
+            ).all()
+            table_map_ids = [tm.id for tm in table_maps]
+            if table_map_ids:
+                session_db.query(MigrationColumnMap).filter(
+                    MigrationColumnMap.table_map_id.in_(table_map_ids)
+                ).delete(synchronize_session=False)
+
+            from src.models import TableDataMapping
+            session_db.query(TableDataMapping).filter_by(project_id=project_id).delete(
+                synchronize_session=False
+            )
+
+            session_db.query(MigrationTableMap).filter_by(project_id=project_id).delete(
+                synchronize_session=False
+            )
+
+            # Clean up any legacy linkage rows that still reference this project
+            # but are not represented in the ORM models, such as
+            # migration_project_conn (which has a FK to migration_project.id
+            # without ON DELETE CASCADE).
+            try:
+                session_db.execute(
+                    text("DELETE FROM migration_project_conn WHERE project_id = :pid"),
+                    {"pid": project_id},
+                )
+            except Exception:
+                # If the table doesn't exist or delete fails, ignore; the
+                # database will still enforce referential integrity.
+                pass
+
             project_name = project.name
             session_db.delete(project)
             session_db.commit()
@@ -861,14 +1096,23 @@ def reset_project(project_id):
         table_maps = session_db.query(MigrationTableMap).filter_by(project_id=project_id).all()
         table_map_ids = [tm.id for tm in table_maps]
         if table_map_ids:
-            session_db.query(MigrationColumnMap).filter(MigrationColumnMap.table_map_id.in_(table_map_ids)).delete(synchronize_session=False)
+            session_db.query(MigrationColumnMap).filter(
+                MigrationColumnMap.table_map_id.in_(table_map_ids)
+            ).delete(synchronize_session=False)
+
         # Delete all table maps for this project
-        session_db.query(MigrationTableMap).filter_by(project_id=project_id).delete(synchronize_session=False)
-        # Delete all scanned tables (global for now, as SourceTable/TargetTable are not project-specific)
-        session_db.query(TargetTable).delete(synchronize_session=False)
-        session_db.query(SourceTable).delete(synchronize_session=False)
+        session_db.query(MigrationTableMap).filter_by(project_id=project_id).delete(
+            synchronize_session=False
+        )
+
+        # Delete any per-table data mappings for this project
+        from src.models import TableDataMapping
+        session_db.query(TableDataMapping).filter_by(project_id=project_id).delete(
+            synchronize_session=False
+        )
+
         session_db.commit()
-        flash('Project scan data has been fully reset. All mappings, columns, and scanned tables deleted.', 'success')
+        flash('Project scan data has been fully reset. All mappings and per-table data for this project deleted.', 'success')
     except Exception as e:
         session_db.rollback()
         flash(f'Error resetting project: {str(e)}', 'error')

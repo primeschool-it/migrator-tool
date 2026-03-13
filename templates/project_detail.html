@@ -93,6 +93,9 @@
             </div>
 
             <div class="d-flex gap-2 flex-wrap">
+                <a href="{{ url_for('project.edit_project', project_id=project.id) }}" class="btn btn-primary">
+                    Edit Project
+                </a>
                 <a href="{{ url_for('setup.show_defaults') }}" class="btn btn-outline-primary">
                     View Defaults
                 </a>
@@ -108,18 +111,28 @@
         </div>
     </div>
 
-    {% if db_config %}
+    {% if project.target_host and project.target_db %}
     <div class="table-container mb-4">
         <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-3">
             <h6 class="fw-bold mb-2 mb-0">Database Configuration</h6>
             <div class="d-flex gap-2">
-                <a href="{{ url_for('setup.setup', next=url_for('project.project_detail', project_id=project.id)) }}"
+                <a href="{{ url_for('project.edit_project', project_id=project.id) }}"
                    class="btn btn-sm btn-outline-primary">
                     Edit
                 </a>
+                <form method="post" action="{{ url_for('project.test_connections', project_id=project.id) }}" style="display:inline;">
+                    <button type="submit" class="btn btn-sm btn-outline-info">
+                        Test Connections
+                    </button>
+                </form>
                 <form method="post" action="{{ url_for('project.prepare_database_project_api', project_id=project.id) }}" style="display:inline;">
                     <button type="submit" class="btn btn-sm btn-outline-success">
                         Prepare Database
+                    </button>
+                </form>
+                <form method="post" action="{{ url_for('project.run_fixes', project_id=project.id) }}" style="display:inline;">
+                    <button type="submit" class="btn btn-sm btn-outline-secondary">
+                        Run Fixes
                     </button>
                 </form>
                 <form method="post" action="{{ url_for('project.reset_project', project_id=project.id) }}" style="display:inline;">
@@ -132,21 +145,21 @@
         <div class="row small text-muted">
             <div class="col-md-6 mb-2">
                 <div class="fw-semibold mb-1">Source</div>
-                <div><strong>Database:</strong> {{ db_config.source_db }}</div>
+                <div><strong>Database:</strong> {{ project.source_db or '—' }}</div>
                 {% if project.source_version %}
                     <div><strong>Version:</strong> v{{ project.source_version }}</div>
                 {% endif %}
-                <div><strong>User:</strong> {{ db_config.source_user }}</div>
-                <div><strong>Host:</strong> {{ db_config.source_host }}:{{ db_config.source_port }}</div>
+                <div><strong>User:</strong> {{ project.source_user or '—' }}</div>
+                <div><strong>Host:</strong> {{ project.source_host or '—' }}{% if project.source_port %}:{{ project.source_port }}{% endif %}</div>
             </div>
             <div class="col-md-6 mb-2">
                 <div class="fw-semibold mb-1">Target</div>
-                <div><strong>Database:</strong> {{ db_config.target_db }}</div>
+                <div><strong>Database:</strong> {{ project.target_db }}</div>
                 {% if project.target_version %}
                     <div><strong>Version:</strong> v{{ project.target_version }}</div>
                 {% endif %}
-                <div><strong>User:</strong> {{ db_config.target_user }}</div>
-                <div><strong>Host:</strong> {{ db_config.target_host }}:{{ db_config.target_port }}</div>
+                <div><strong>User:</strong> {{ project.target_user }}</div>
+                <div><strong>Host:</strong> {{ project.target_host }}{% if project.target_port %}:{{ project.target_port }}{% endif %}</div>
             </div>
         </div>
     </div>
