@@ -52,6 +52,43 @@
     <!-- Status -->
     <div id="status-message"></div>
 
+    <!-- Row Counts Button -->
+    <div class="mb-4">
+        <button onclick="loadRowCounts()" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 flex items-center gap-2">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/>
+            </svg>
+            Load Row Counts
+        </button>
+    </div>
+
+    <!-- Row Counts Display -->
+    <div id="row-counts-display" class="hidden mb-6">
+        <div class="bg-white rounded-lg p-4 border border-slate-200">
+            <div class="flex items-center justify-between mb-4">
+                <h3 class="font-semibold text-slate-900">Migration Progress</h3>
+                <span id="overall-progress" class="text-2xl font-bold text-indigo-600">0%</span>
+            </div>
+            <div class="w-full bg-slate-200 rounded-full h-2.5 mb-4">
+                <div id="progress-bar" class="bg-indigo-600 h-2.5 rounded-full transition-all" style="width: 0%"></div>
+            </div>
+            <div class="grid grid-cols-3 gap-4 text-center">
+                <div>
+                    <div id="source-rows" class="text-2xl font-bold text-slate-900">0</div>
+                    <div class="text-sm text-slate-500">Source Rows</div>
+                </div>
+                <div>
+                    <div id="target-rows" class="text-2xl font-bold text-green-600">0</div>
+                    <div class="text-sm text-slate-500">Migrated Rows</div>
+                </div>
+                <div>
+                    <div id="pending-rows" class="text-2xl font-bold text-amber-600">0</div>
+                    <div class="text-sm text-slate-500">Pending</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- Statistics -->
     {% if stats %}
     <div class="grid grid-cols-1 md:grid-cols-5 gap-4 mb-6">
@@ -327,3 +364,48 @@ function filterTables(filter) {
 }
 </script>
 {% endblock %}
+
+<script>
+// Add to existing script section
+function loadRowCounts() {
+    const btn = document.querySelector('button[onclick="loadRowCounts()"]');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="animate-spin">⟳</span> Loading...';
+    
+    fetch('/api/projects/{{ project.id }}/tables/row-counts')
+        .then(r => r.json())
+        .then(data => {
+            if (data.error) {
+                showStatus('Error: ' + data.error, true);
+            } else {
+                // Show the display
+                document.getElementById('row-counts-display').classList.remove('hidden');
+                
+                // Update totals
+                document.getElementById('source-rows').textContent = data.totals.source_rows.toLocaleString();
+                document.getElementById('target-rows').textContent = data.totals.target_rows.toLocaleString();
+                document.getElementById('pending-rows').textContent = (data.totals.source_rows - data.totals.target_rows).toLocaleString();
+                document.getElementById('overall-progress').textContent = data.totals.progress + '%';
+                document.getElementById('progress-bar').style.width = data.totals.progress + '%';
+                
+                // Update row counts in table
+                for (const [table, info] of Object.entries(data.tables)) {
+                    const row = document.querySelector(`div[data-table="${table}"]`);
+                    if (row) {
+                        const countEl = row.querySelector('.row-count');
+                        if (countEl) {
+                            countEl.innerHTML = `<span class="text-xs ${info.status === 'complete' ? 'text-green-600' : info.status === 'partial' ? 'text-amber-600' : 'text-slate-400'}">${info.source.toLocaleString()} → ${info.target.toLocaleString()}</span>`;
+                        }
+                    }
+                }
+            }
+        })
+        .catch(e => showStatus('Error: ' + e.message, true))
+        .finally(() => {
+            btn.disabled = false;
+            btn.innerHTML = `<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/>
+            </svg> Load Row Counts`;
+        });
+}
+</script>

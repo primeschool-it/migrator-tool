@@ -400,3 +400,86 @@ async def auto_map_tables(
         
     except Exception as e:
         return {"error": str(e)}
+
+
+@router.get("/{project_id}/tables/row-counts")
+async def get_table_row_counts(
+    project_id: int,
+    db: AsyncSession = Depends(get_db)
+):
+    """Get row counts for all mapped tables."""
+    from src.models.mapping import TableMapping
+    from src.services.database import DatabaseService
+    from sqlalchemy import select
+    
+    repo = ProjectRepository(db)
+    project = await repo.get_by_id(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    
+    try:
+        # Get all mappings with source tables
+        result = await db.execute(
+            select(TableMapping).where(
+                TableMapping.project_id == project_id,
+                TableMapping.source_table.isnot(None),
+                TableMapping.skip == False
+            )
+        )
+        mappings = result.scalars().all()
+        
+        # Connect to databases
+        source_conn = (
+            f"postgresql://{project.source_user}:{project.source_password}"
+            f"@{project.source_host}:{project.source_port}/{project.source_db}"
+        )
+        target_conn = (
+            f"postgresql://{project.target_user}:{project.target_password}"
+            f"@{project.target_host}:{project.target_port}/{project.target_db}"
+        )
+        
+        source_db = DatabaseService(source_conn)
+        target_db = DatabaseService(target_conn)
+        
+        await source_db.connect()
+        await target_db.connect()
+        
+        # Get row counts (limit to prevent timeout)
+        counts = {}
+        for mapping in mappings[:100]:
+            try:
+                source_count = await source_db.get_row_count(mapping.source_table)
+                target_count = await target_db.get_row_count(mapping.target_table)
+                counts[mapping.target_table] = {
+                    "source": source_count,
+                    "target": target_count,
+                    "mapping_id": mapping.id,
+                    "status": "pending" if target_count == 0 else "partial" if target_count < source_count else "complete"
+                }
+            except Exception as e:
+                counts[mapping.target_table] = {
+                    "source": 0, 
+                    "target": 0, 
+                    "mapping_id": mapping.id,
+                    "status": "error",
+                    "error": str(e)
+                }
+        
+        await source_db.disconnect()
+        await target_db.disconnect()
+        
+        # Calculate totals
+        total_source = sum(c["source"] for c in counts.values())
+        total_target = sum(c["target"] for c in counts.values())
+        
+        return {
+            "tables": counts,
+            "totals": {
+                "source_rows": total_source,
+                "target_rows": total_target,
+                "progress": round((total_target / total_source * 100), 2) if total_source > 0 else 0
+            }
+        }
+        
+    except Exception as e:
+        return {"error": str(e)}
