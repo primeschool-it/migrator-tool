@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.config import get_settings
 from src.core.logging import configure_logging
 from src.db.session import init_db, get_db
-from src.api.routes import projects, mappings, migrations
+from src.api.routes import projects, mappings, migrations, migrate_all
 from src.schemas.project import ProjectCreate
 from src.repositories.project import ProjectRepository
 
@@ -48,6 +48,7 @@ def create_app() -> FastAPI:
     app.include_router(projects.router, prefix="/api/projects", tags=["projects"])
     app.include_router(mappings.router, prefix="/api/mappings", tags=["mappings"])
     app.include_router(migrations.router, prefix="/api/migrations", tags=["migrations"])
+    app.include_router(migrate_all.router, prefix="/api", tags=["migrate"])
     
     # Web UI routes
     @app.get("/", response_class=HTMLResponse)
