@@ -13,11 +13,16 @@ from src.services.database import DatabaseService
 router = APIRouter()
 
 
+from pydantic import BaseModel
+
+class TableMappingUpdate(BaseModel):
+    source_table: Optional[str] = None
+    skip: Optional[bool] = None
+
 @router.patch("/tables/{mapping_id}")
 async def update_table_mapping(
     mapping_id: int,
-    source_table: Optional[str] = None,
-    skip: Optional[bool] = None,
+    data: TableMappingUpdate,
     db: AsyncSession = Depends(get_db)
 ):
     """Update table mapping."""
@@ -28,10 +33,10 @@ async def update_table_mapping(
     if not mapping:
         raise HTTPException(status_code=404, detail="Mapping not found")
     
-    if source_table is not None:
-        mapping.source_table = source_table if source_table else None
-    if skip is not None:
-        mapping.skip = skip
+    if data.source_table is not None:
+        mapping.source_table = data.source_table if data.source_table else None
+    if data.skip is not None:
+        mapping.skip = data.skip
     
     await db.commit()
     await db.refresh(mapping)
@@ -129,12 +134,37 @@ async def auto_map_table_columns(
         return {"error": str(e)}
 
 
+class ColumnMappingUpdate(BaseModel):
+    source: Optional[str] = None
+    default: Optional[str] = None
+    skip: Optional[bool] = None
+
+class BulkSkipRequest(BaseModel):
+    mapping_ids: List[int]
+    skip: bool = True
+
+@router.post("/tables/bulk-skip")
+async def bulk_skip_tables(
+    data: BulkSkipRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """Skip or unskip multiple tables at once."""
+    result = await db.execute(
+        select(TableMapping).where(TableMapping.id.in_(data.mapping_ids))
+    )
+    mappings = result.scalars().all()
+    
+    for mapping in mappings:
+        mapping.skip = data.skip
+    
+    await db.commit()
+    return {"updated": len(mappings)}
+
+
 @router.patch("/columns/{column_id}")
 async def update_column_mapping(
     column_id: int,
-    source: Optional[str] = None,
-    default: Optional[str] = None,
-    skip: Optional[bool] = None,
+    data: ColumnMappingUpdate,
     db: AsyncSession = Depends(get_db)
 ):
     """Update column mapping."""
@@ -145,12 +175,12 @@ async def update_column_mapping(
     if not col:
         raise HTTPException(status_code=404, detail="Column mapping not found")
     
-    if source is not None:
-        col.source_column = source if source else None
-    if default is not None:
-        col.default_value = default if default else None
-    if skip is not None:
-        col.skip = skip
+    if data.source is not None:
+        col.source_column = data.source if data.source else None
+    if data.default is not None:
+        col.default_value = data.default if data.default else None
+    if data.skip is not None:
+        col.skip = data.skip
     
     await db.commit()
     await db.refresh(col)
