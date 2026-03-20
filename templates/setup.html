@@ -21,24 +21,24 @@
                             <h3>Source Database</h3>
                             <div class="mb-3">
                                 <label for="source_host" class="form-label">Host</label>
-                                <input type="text" class="form-control" id="source_host" name="source_host" value="{{ form_data.get('source_host', '') }}" required>
+                                <input type="text" class="form-control" id="source_host" name="source_host" value="{{ (form_data or {}).get('source_host', '') }}" required>
                             </div>
                             <div class="mb-3">
                                 <label for="source_port" class="form-label">Port</label>
-                                <input type="number" class="form-control" id="source_port" name="source_port" value="{{ form_data.get('source_port', '5432') }}" required>
+                                <input type="number" class="form-control" id="source_port" name="source_port" value="{{ (form_data or {}).get('source_port', '5432') }}" required>
                             </div>
                             <div class="mb-3">
                                 <label for="source_db" class="form-label">Database</label>
-                                <input type="text" class="form-control" id="source_db" name="source_db" value="{{ form_data.get('source_db', '') }}" required>
+                                <input type="text" class="form-control" id="source_db" name="source_db" value="{{ (form_data or {}).get('source_db', '') }}" required>
                             </div>
                             <div class="mb-3">
                                 <label for="source_user" class="form-label">User</label>
-                                <input type="text" class="form-control" id="source_user" name="source_user" value="{{ form_data.get('source_user', '') }}" required>
+                                <input type="text" class="form-control" id="source_user" name="source_user" value="{{ (form_data or {}).get('source_user', '') }}" required>
                             </div>
                             <div class="mb-3">
                                 <label for="source_password" class="form-label">Password</label>
                                 <div class="input-group">
-                                    <input type="password" class="form-control" id="source_password" name="source_password" value="{{ form_data.get('source_password', '') }}" required>
+                                    <input type="password" class="form-control" id="source_password" name="source_password" value="{{ (form_data or {}).get('source_password', '') }}" required>
                                     <button type="button" class="btn btn-outline-secondary" id="toggleSourcePassword">Show</button>
                                 </div>
                             </div>
@@ -47,24 +47,24 @@
                             <h3>Target Database</h3>
                             <div class="mb-3">
                                 <label for="target_host" class="form-label">Host</label>
-                                <input type="text" class="form-control" id="target_host" name="target_host" value="{{ form_data.get('target_host', '') }}" required>
+                                <input type="text" class="form-control" id="target_host" name="target_host" value="{{ (form_data or {}).get('target_host', '') }}" required>
                             </div>
                             <div class="mb-3">
                                 <label for="target_port" class="form-label">Port</label>
-                                <input type="number" class="form-control" id="target_port" name="target_port" value="{{ form_data.get('target_port', '5432') }}" required>
+                                <input type="number" class="form-control" id="target_port" name="target_port" value="{{ (form_data or {}).get('target_port', '5432') }}" required>
                             </div>
                             <div class="mb-3">
                                 <label for="target_db" class="form-label">Database</label>
-                                <input type="text" class="form-control" id="target_db" name="target_db" value="{{ form_data.get('target_db', '') }}" required>
+                                <input type="text" class="form-control" id="target_db" name="target_db" value="{{ (form_data or {}).get('target_db', '') }}" required>
                             </div>
                             <div class="mb-3">
                                 <label for="target_user" class="form-label">User</label>
-                                <input type="text" class="form-control" id="target_user" name="target_user" value="{{ form_data.get('target_user', '') }}" required>
+                                <input type="text" class="form-control" id="target_user" name="target_user" value="{{ (form_data or {}).get('target_user', '') }}" required>
                             </div>
                             <div class="mb-3">
                                 <label for="target_password" class="form-label">Password</label>
                                 <div class="input-group">
-                                    <input type="password" class="form-control" id="target_password" name="target_password" value="{{ form_data.get('target_password', '') }}" required>
+                                    <input type="password" class="form-control" id="target_password" name="target_password" value="{{ (form_data or {}).get('target_password', '') }}" required>
                                     <button type="button" class="btn btn-outline-secondary" id="toggleTargetPassword">Show</button>
                                 </div>
                             </div>
@@ -77,24 +77,24 @@
                     <h3>Template Database</h3>
                     <div class="mb-3">
                         <label for="template_host" class="form-label">Host</label>
-                        <input type="text" class="form-control" id="template_host" name="template_host" value="{{ form_data.get('template_host', '') }}" required>
+                        <input type="text" class="form-control" id="template_host" name="template_host" value="{{ (form_data or {}).get('template_host', '') }}" required>
                     </div>
                     <div class="mb-3">
                         <label for="template_port" class="form-label">Port</label>
-                        <input type="number" class="form-control" id="template_port" name="template_port" value="{{ form_data.get('template_port', '5432') }}" required>
+                        <input type="number" class="form-control" id="template_port" name="template_port" value="{{ (form_data or {}).get('template_port', '5432') }}" required>
                     </div>
                     <div class="mb-3">
                         <label for="template_db" class="form-label">Database</label>
-                        <input type="text" class="form-control" id="template_db" name="template_db" value="{{ form_data.get('template_db', '') }}" required>
+                        <input type="text" class="form-control" id="template_db" name="template_db" value="{{ (form_data or {}).get('template_db', '') }}" required>
                     </div>
                     <div class="mb-3">
                         <label for="template_user" class="form-label">User</label>
-                        <input type="text" class="form-control" id="template_user" name="template_user" value="{{ form_data.get('template_user', '') }}" required>
+                        <input type="text" class="form-control" id="template_user" name="template_user" value="{{ (form_data or {}).get('template_user', '') }}" required>
                     </div>
                     <div class="mb-3">
                         <label for="template_password" class="form-label">Password</label>
                         <div class="input-group">
-                            <input type="password" class="form-control" id="template_password" name="template_password" value="{{ form_data.get('template_password', '') }}" required>
+                            <input type="password" class="form-control" id="template_password" name="template_password" value="{{ (form_data or {}).get('template_password', '') }}" required>
                             <button type="button" class="btn btn-outline-secondary" id="toggleTemplatePassword">Show</button>
                         </div>
                     </div>
@@ -103,12 +103,12 @@
                     <h3>Postgres Superuser (for Drop/Create)</h3>
                     <div class="mb-3">
                         <label for="pg_superuser" class="form-label">Superuser</label>
-                        <input type="text" class="form-control" id="pg_superuser" name="pg_superuser" value="{{ form_data.get('pg_superuser', '') }}" placeholder="postgres" required>
+                        <input type="text" class="form-control" id="pg_superuser" name="pg_superuser" value="{{ (form_data or {}).get('pg_superuser', '') }}" placeholder="postgres" required>
                     </div>
                     <div class="mb-3">
                         <label for="pg_superpass" class="form-label">Superuser Password</label>
                         <div class="input-group">
-                            <input type="password" class="form-control" id="pg_superpass" name="pg_superpass" value="{{ form_data.get('pg_superpass', '') }}" autocomplete="off" required>
+                            <input type="password" class="form-control" id="pg_superpass" name="pg_superpass" value="{{ (form_data or {}).get('pg_superpass', '') }}" autocomplete="off" required>
                             <button type="button" class="btn btn-outline-secondary" id="togglePgSuperpass">Show</button>
                         </div>
                         <small class="form-text text-muted">Used only for drop/create operations.</small>
@@ -120,6 +120,7 @@
         <button type="submit" name="action" value="save_config" class="btn btn-secondary ms-2">Save Config</button>
         <button type="button" class="btn btn-warning ms-2" id="createFromTemplateBtn">Create Target from Template</button>
         <button type="button" class="btn btn-danger ms-2" id="prepareDatabaseBtn">Prepare Database</button>
+        <a href="{{ url_for('project.new_project') }}" class="btn btn-success ms-2">Create Project from This Setup</a>
         <div id="createFromTemplateResult" class="mt-3" style="display:none;"></div>
         <div id="prepareDbLogContainer" class="mt-3" style="display:none; position:relative;">
             <div class="card">

@@ -1,0 +1,227 @@
+{% extends "base.html" %}
+
+{% block title %}Edit Mapping - {{ mapping.target_table }} - Odoo Migrator{% endblock %}
+
+{% block content %}
+<div class="p-8">
+    <!-- Header -->
+    <div class="flex items-center gap-4 mb-8">
+        <a href="/projects/{{ project.id }}/tables" class="text-slate-500 hover:text-slate-700">
+            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/>
+            </svg>
+        </a>
+        <div>
+            <h1 class="text-3xl font-bold text-slate-900">Edit Table Mapping</h1>
+            <p class="text-slate-600">{{ project.name }}</p>
+        </div>
+    </div>
+
+    <!-- Table Mapping -->
+    <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-6">
+        <h2 class="text-lg font-semibold text-slate-900 mb-4">Map Target to Source</h2>
+        
+        <form id="table-form" class="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <!-- Target First -->
+            <div>
+                <label class="block text-sm font-medium text-slate-700 mb-2">
+                    Target Table ({{ project.target_version }}) ← Destination
+                </label>
+                <input type="text" value="{{ mapping.target_table }}" disabled
+                       class="w-full px-4 py-2 bg-slate-100 border border-slate-300 rounded-lg text-slate-600 font-medium">
+                <p class="text-sm text-slate-500 mt-1">Data will be inserted here</p>
+            </div>
+            
+            <!-- Source Second -->
+            <div>
+                <label class="block text-sm font-medium text-slate-700 mb-2">
+                    Source Table ({{ project.source_version }}) ← Origin
+                </label>
+                <select name="source_table" id="source_table" 
+                        class="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500">
+                    <option value="">-- No Source (Leave Empty) --</option>
+                    {% for table in source_tables %}
+                    <option value="{{ table }}" {% if mapping.source_table == table %}selected{% endif %}>
+                        {{ table }}
+                    </option>
+                    {% endfor %}
+                </select>
+                <p class="text-sm text-slate-500 mt-1">Select where to migrate data from</p>
+            </div>
+        </form>
+        
+        <div class="mt-6 flex gap-3">
+            <button onclick="saveTableMapping()" class="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700">
+                Save Mapping
+            </button>
+            <button onclick="autoMapColumns()" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50">
+                Auto-Map Columns
+            </button>
+            <a href="/projects/{{ project.id }}/tables" class="px-4 py-2 text-slate-700 hover:text-slate-900">
+                Cancel
+            </a>
+        </div>
+        
+        <div id="table-status"></div>
+    </div>
+
+    <!-- Column Mappings -->
+    <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+        <div class="px-6 py-4 border-b border-slate-200 bg-slate-50 flex justify-between items-center">
+            <h2 class="font-semibold text-slate-900">Column Mappings</h2>
+            <span class="text-sm text-slate-500">{{ column_mappings|length }} columns in target</span>
+        </div>
+        
+        {% if column_mappings %}
+        <div class="overflow-x-auto">
+            <table class="w-full">
+                <thead class="bg-slate-50 border-b border-slate-200">
+                    <tr>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">
+                            Target Column ({{ project.target_version }})
+                        </th>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Data Type</th>
+                        <th class="px-6 py-3 text-center text-xs font-medium text-slate-500 uppercase tracking-wider">←</th>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">
+                            Source Column ({{ project.source_version }})
+                        </th>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Default</th>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Action</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-200">
+                    {% for col in column_mappings %}
+                    <tr class="hover:bg-slate-50 {% if col.skip %}opacity-50{% endif %}" data-col-id="{{ col.id }}">
+                        <!-- Target Column -->
+                        <td class="px-6 py-4">
+                            <span class="font-medium text-slate-900">{{ col.target_column }}</span>
+                            {% if col.is_nullable == false %}
+                            <span class="text-red-500 text-xs">*</span>
+                            {% endif %}
+                        </td>
+                        
+                        <!-- Data Type -->
+                        <td class="px-6 py-4 text-sm text-slate-500">{{ col.data_type or 'unknown' }}</td>
+                        
+                        <!-- Arrow -->
+                        <td class="px-6 py-4 text-center text-slate-400">←</td>
+                        
+                        <!-- Source Column -->
+                        <td class="px-6 py-4">
+                            <select class="col-source-select text-sm border border-slate-300 rounded px-2 py-1 w-full"
+                                    onchange="updateColumnMapping({{ col.id }}, 'source', this.value)">
+                                <option value="">-- Skip --</option>
+                                {% for sc in source_columns %}
+                                <option value="{{ sc }}" {% if col.source_column == sc %}selected{% endif %}>
+                                    {{ sc }}
+                                </option>
+                                {% endfor %}
+                            </select>
+                        </td>
+                        
+                        <!-- Default Value -->
+                        <td class="px-6 py-4">
+                            <input type="text" value="{{ col.default_value or '' }}" 
+                                   class="text-sm border border-slate-300 rounded px-2 py-1 w-28"
+                                   placeholder="NULL"
+                                   onchange="updateColumnMapping({{ col.id }}, 'default', this.value)">
+                        </td>
+                        
+                        <!-- Action -->
+                        <td class="px-6 py-4">
+                            <button onclick="toggleColumnSkip({{ col.id }}, {{ 'false' if col.skip else 'true' }})" 
+                                    class="text-xs px-2 py-1 rounded {% if col.skip %}bg-green-100 text-green-700 hover:bg-green-200{% else %}bg-slate-100 text-slate-600 hover:bg-slate-200{% endif %}">
+                                {% if col.skip %}Enable{% else %}Skip{% endif %}
+                            </button>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="p-8 text-center text-slate-500">
+            <svg class="w-12 h-12 text-slate-300 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
+            </svg>
+            <p class="font-medium">No column mappings yet</p>
+            <p class="text-sm mt-1">Select a source table and click "Auto-Map Columns"</p>
+        </div>
+        {% endif %}
+    </div>
+</div>
+
+<script>
+function showStatus(message, isError = false) {
+    const el = document.getElementById('table-status');
+    const bgClass = isError ? 'bg-red-50 text-red-700 border-red-200' : 'bg-green-50 text-green-700 border-green-200';
+    el.innerHTML = `<div class="mt-4 p-4 ${bgClass} border rounded-lg">${message}</div>`;
+    setTimeout(() => el.innerHTML = '', 3000);
+}
+
+function saveTableMapping() {
+    const sourceTable = document.getElementById('source_table').value;
+    
+    fetch('/api/mappings/tables/{{ mapping.id }}', {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({source_table: sourceTable || null})
+    })
+    .then(r => r.json())
+    .then(data => {
+        showStatus('Mapping saved!');
+        setTimeout(() => location.reload(), 1000);
+    })
+    .catch(e => showStatus('Error: ' + e.message, true));
+}
+
+function autoMapColumns() {
+    const btn = document.querySelector('button[onclick="autoMapColumns()"]');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="animate-spin">⟳</span> Mapping...';
+    
+    fetch('/api/mappings/tables/{{ mapping.id }}/auto-map-columns', {method: 'POST'})
+        .then(r => r.json())
+        .then(data => {
+            if (data.error) {
+                showStatus(data.error, true);
+            } else {
+                showStatus(`Auto-mapped ${data.mapped} columns`);
+                setTimeout(() => location.reload(), 1000);
+            }
+        })
+        .catch(e => showStatus('Error: ' + e.message, true))
+        .finally(() => {
+            btn.disabled = false;
+            btn.innerHTML = 'Auto-Map Columns';
+        });
+}
+
+function updateColumnMapping(colId, field, value) {
+    const data = {};
+    data[field] = value;
+    
+    fetch(`/api/mappings/columns/${colId}`, {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(data)
+    })
+    .then(r => r.json())
+    .then(data => {
+        // Silent update
+    })
+    .catch(e => console.error(e));
+}
+
+function toggleColumnSkip(colId, skip) {
+    fetch(`/api/mappings/columns/${colId}`, {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({skip: skip})
+    })
+    .then(r => r.json())
+    .then(() => location.reload())
+    .catch(e => showStatus('Error: ' + e.message, true));
+}
+</script>
+{% endblock %}
