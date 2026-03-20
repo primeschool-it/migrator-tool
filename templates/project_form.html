@@ -1,197 +1,213 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <title>{% if project %}Edit Project{% else %}New Project{% endif %}</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-</head>
-<body>
-    <div class="container mt-5">
-        <h1 class="mb-1">
-            {% if project %}Edit Migration Project{% else %}New Migration Project{% endif %}
-        </h1>
-        <p class="text-muted mb-4">Define project details and per-project database configuration.</p>
+{% extends "base.html" %}
 
-                {# Flash messages for validation errors/success #}
-                {% with messages = get_flashed_messages(with_categories=true) %}
-                    {% if messages %}
-                        {% for category, message in messages %}
-                            <div class="alert alert-{{ 'danger' if category in ['error','danger'] else category }}">
-                                    {{ message|safe }}
-                            </div>
-                        {% endfor %}
-                    {% endif %}
-                {% endwith %}
+{% block title %}{{ "Edit" if project else "New" }} Project - Odoo Migrator{% endblock %}
 
-        {# Determine current versions for selects: prefer form_data, fall back to project #}
-        {% set current_source = '' %}
-        {% if form_data is defined and form_data.get('source_version') %}
-            {% set current_source = form_data.get('source_version') %}
-        {% elif project and project.source_version %}
-            {% set current_source = project.source_version %}
-        {% endif %}
-
-        {% set current_target = '' %}
-        {% if form_data is defined and form_data.get('target_version') %}
-            {% set current_target = form_data.get('target_version') %}
-        {% elif project and project.target_version %}
-            {% set current_target = project.target_version %}
-        {% endif %}
-
-        <form method="post" class="row g-3">
-            <div class="col-lg-8">
-                <div class="bg-light rounded p-3 mb-3">
-                    <h5 class="mb-3">Project Info</h5>
-                    <div class="mb-3">
-                        <label for="name" class="form-label">Name</label>
-                        <input type="text" class="form-control" id="name" name="name"
-                               value="{% if form_data is defined and form_data.get('name') %}{{ form_data.get('name') }}{% elif project %}{{ project.name }}{% endif %}">
-                    </div>
-                    <div class="mb-3">
-                        <label for="description" class="form-label">Description</label>
-                           <textarea class="form-control" id="description" name="description" rows="2">{% if form_data is defined and form_data.get('description') %}{{ form_data.get('description') }}{% elif project and project.description %}{{ project.description }}{% endif %}</textarea>
-                    </div>
-                    <div class="row">
-                        <div class="col-md-6 mb-3">
-                            <label for="source_version" class="form-label">Source Version</label>
-                            <select class="form-select" id="source_version" name="source_version" required>
-                                <option value="" disabled {% if not current_source %}selected{% endif %}>Select source version</option>
-                                {% for v in ['8.0','9.0','10.0','11.0','12.0','13.0','14.0','15.0','16.0','17.0','18.0','19.0','20.0'] %}
-                                    <option value="{{ v }}" {% if current_source == v %}selected{% endif %}>{{ v }}</option>
-                                {% endfor %}
-                            </select>
-                        </div>
-                        <div class="col-md-6 mb-3">
-                            <label for="target_version" class="form-label">Target Version</label>
-                            <select class="form-select" id="target_version" name="target_version" required>
-                                <option value="" disabled {% if not current_target %}selected{% endif %}>Select target version</option>
-                                {% for v in ['8.0','9.0','10.0','11.0','12.0','13.0','14.0','15.0','16.0','17.0','18.0','19.0','20.0'] %}
-                                    <option value="{{ v }}" {% if current_target == v %}selected{% endif %}>{{ v }}</option>
-                                {% endfor %}
-                            </select>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="bg-light rounded p-3 mb-3">
-                    <h5 class="mb-3">Source &amp; Target Databases</h5>
-                    <div class="row">
-                        <div class="col-md-6">
-                            <h6>Source</h6>
-                            <div class="mb-2">
-                        <label for="source_host" class="form-label">Host</label>
-                        <input type="text" class="form-control" id="source_host" name="source_host"
-                               value="{% if form_data is defined and form_data.get('source_host') %}{{ form_data.get('source_host') }}{% elif project and project.source_host %}{{ project.source_host }}{% else %}localhost{% endif %}" required>
-                    </div>
-                    <div class="mb-2">
-                        <label for="source_port" class="form-label">Port</label>
-                        <input type="number" class="form-control" id="source_port" name="source_port"
-                               value="{% if form_data is defined and form_data.get('source_port') %}{{ form_data.get('source_port') }}{% elif project and project.source_port %}{{ project.source_port }}{% else %}5432{% endif %}" required>
-                    </div>
-                    <div class="mb-2">
-                        <label for="source_db" class="form-label">Database</label>
-                        <input type="text" class="form-control" id="source_db" name="source_db"
-                               value="{% if form_data is defined and form_data.get('source_db') %}{{ form_data.get('source_db') }}{% elif project and project.source_db %}{{ project.source_db }}{% endif %}" required>
-                    </div>
-                    <div class="mb-2">
-                        <label for="source_user" class="form-label">User</label>
-                        <input type="text" class="form-control" id="source_user" name="source_user"
-                               value="{% if form_data is defined and form_data.get('source_user') %}{{ form_data.get('source_user') }}{% elif project and project.source_user %}{{ project.source_user }}{% endif %}" required>
-                    </div>
-                    <div class="mb-2">
-                        <label for="source_password" class="form-label">Password</label>
-                        <input type="password" class="form-control" id="source_password" name="source_password"
-                               value="{% if form_data is defined and form_data.get('source_password') %}{{ form_data.get('source_password') }}{% elif project and project.source_password %}{{ project.source_password }}{% endif %}">
-                            </div>
-                        </div>
-                        <div class="col-md-6">
-                            <h6>Target</h6>
-                            <div class="mb-2">
-                        <label for="target_host" class="form-label">Host</label>
-                        <input type="text" class="form-control" id="target_host" name="target_host"
-                               value="{% if form_data is defined and form_data.get('target_host') %}{{ form_data.get('target_host') }}{% elif project and project.target_host %}{{ project.target_host }}{% else %}localhost{% endif %}" required>
-                    </div>
-                    <div class="mb-2">
-                        <label for="target_port" class="form-label">Port</label>
-                        <input type="number" class="form-control" id="target_port" name="target_port"
-                               value="{% if form_data is defined and form_data.get('target_port') %}{{ form_data.get('target_port') }}{% elif project and project.target_port %}{{ project.target_port }}{% else %}5432{% endif %}" required>
-                    </div>
-                    <div class="mb-2">
-                        <label for="target_db" class="form-label">Database</label>
-                        <input type="text" class="form-control" id="target_db" name="target_db"
-                               value="{% if form_data is defined and form_data.get('target_db') %}{{ form_data.get('target_db') }}{% elif project and project.target_db %}{{ project.target_db }}{% endif %}" required>
-                    </div>
-                    <div class="mb-2">
-                        <label for="target_user" class="form-label">User</label>
-                        <input type="text" class="form-control" id="target_user" name="target_user"
-                               value="{% if form_data is defined and form_data.get('target_user') %}{{ form_data.get('target_user') }}{% elif project and project.target_user %}{{ project.target_user }}{% endif %}" required>
-                    </div>
-                    <div class="mb-2">
-                        <label for="target_password" class="form-label">Password</label>
-                        <input type="password" class="form-control" id="target_password" name="target_password"
-                               value="{% if form_data is defined and form_data.get('target_password') %}{{ form_data.get('target_password') }}{% elif project and project.target_password %}{{ project.target_password }}{% endif %}">
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="bg-light rounded p-3 mb-3">
-                    <div class="row">
-                        <div class="col-md-6">
-                            <h5>Template Database</h5>
-                            <div class="mb-2">
-                        <label for="template_host" class="form-label">Host</label>
-                        <input type="text" class="form-control" id="template_host" name="template_host"
-                               value="{% if form_data is defined and form_data.get('template_host') %}{{ form_data.get('template_host') }}{% elif project and project.template_host %}{{ project.template_host }}{% else %}localhost{% endif %}" required>
-                    </div>
-                    <div class="mb-2">
-                        <label for="template_port" class="form-label">Port</label>
-                        <input type="number" class="form-control" id="template_port" name="template_port"
-                               value="{% if form_data is defined and form_data.get('template_port') %}{{ form_data.get('template_port') }}{% elif project and project.template_port %}{{ project.template_port }}{% else %}5432{% endif %}" required>
-                            <div class="mb-2">
-                                <label for="template_db" class="form-label">Database</label>
-                                <input type="text" class="form-control" id="template_db" name="template_db"
-                                               value="{% if form_data is defined and form_data.get('template_db') %}{{ form_data.get('template_db') }}{% elif project and project.template_db %}{{ project.template_db }}{% endif %}" required>
-                            </div>
-                            <div class="mb-2">
-                                <label for="template_user" class="form-label">User</label>
-                                <input type="text" class="form-control" id="template_user" name="template_user"
-                                               value="{% if form_data is defined and form_data.get('template_user') %}{{ form_data.get('template_user') }}{% elif project and project.template_user %}{{ project.template_user }}{% endif %}" required>
-                            </div>
-                            <div class="mb-2">
-                                <label for="template_password" class="form-label">Password</label>
-                                <input type="password" class="form-control" id="template_password" name="template_password"
-                                               value="{% if form_data is defined and form_data.get('template_password') %}{{ form_data.get('template_password') }}{% elif project and project.template_password %}{{ project.template_password }}{% endif %}">
-                            </div>
-                        </div>
-                        <div class="col-md-6">
-                            <h5>Postgres Superuser</h5>
-                            <div class="mb-2">
-                                <label for="pg_superuser" class="form-label">Username</label>
-                                <input type="text" class="form-control" id="pg_superuser" name="pg_superuser"
-                                               value="{% if form_data is defined and form_data.get('pg_superuser') %}{{ form_data.get('pg_superuser') }}{% elif project and project.pg_superuser %}{{ project.pg_superuser }}{% endif %}" required>
-                            </div>
-                            <div class="mb-2">
-                                <label for="pg_superpass" class="form-label">Password</label>
-                                <input type="password" class="form-control" id="pg_superpass" name="pg_superpass"
-                                               value="{% if form_data is defined and form_data.get('pg_superpass') %}{{ form_data.get('pg_superpass') }}{% elif project and project.pg_superpass %}{{ project.pg_superpass }}{% endif %}">
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="col-lg-4">
-                <div class="bg-light rounded p-3 mb-3">
-                    <h5 class="mb-3">Actions</h5>
-                    <p class="text-muted small mb-3">Save this project to begin scanning, mapping and migrating data using the per-project configuration.</p>
-                    <button type="submit" class="btn btn-primary w-100 mb-2">
-                        {% if project %}Update Project{% else %}Create Project{% endif %}
-                    </button>
-                    <a href="{{ url_for('index.index') }}" class="btn btn-outline-secondary w-100">Cancel</a>
-                </div>
-            </div>
-        </form>
+{% block content %}
+<div class="p-8 max-w-4xl">
+    <div class="mb-8">
+        <h1 class="text-3xl font-bold text-slate-900">{{ "Edit" if project else "Create" }} Migration Project</h1>
+        <p class="mt-2 text-slate-600">Configure source, target, and template databases</p>
     </div>
-</body>
-</html>
+
+    <form class="space-y-6" 
+          method="post"
+          action="/projects/create">
+        
+        <!-- Project Info -->
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
+            <h2 class="text-lg font-semibold mb-4 flex items-center gap-2">
+                <span class="w-8 h-8 rounded-lg bg-indigo-100 text-indigo-600 flex items-center justify-center text-sm">1</span>
+                Project Information
+            </h2>
+            <div class="grid grid-cols-2 gap-4">
+                <div class="col-span-2">
+                    <label class="block text-sm font-medium text-slate-700 mb-1">Project Name</label>
+                    <input type="text" name="name" required value="{{ project.name if project else '' }}"
+                           class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
+                </div>
+                <div class="col-span-2">
+                    <label class="block text-sm font-medium text-slate-700 mb-1">Description</label>
+                    <textarea name="description" rows="2"
+                              class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">{{ project.description if project else '' }}</textarea>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-slate-700 mb-1">Source Version</label>
+                    <select name="source_version" required
+                            class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
+                        {% for v in ['12.0', '13.0', '14.0', '15.0', '16.0', '17.0', '18.0'] %}
+                        <option value="{{ v }}" {{ 'selected' if project and project.source_version == v }}>{{ v }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-slate-700 mb-1">Target Version</label>
+                    <select name="target_version" required
+                            class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
+                        {% for v in ['12.0', '13.0', '14.0', '15.0', '16.0', '17.0', '18.0'] %}
+                        <option value="{{ v }}" {{ 'selected' if project and project.target_version == v }}>{{ v }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+            </div>
+        </div>
+
+        <!-- Databases -->
+        <div class="grid grid-cols-2 gap-6">
+            <!-- Source -->
+            <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 border-l-4 border-l-green-500">
+                <h2 class="text-lg font-semibold mb-4 text-green-700 flex items-center gap-2">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 10l7-7m0 0l7 7m-7-7v18"/>
+                    </svg>
+                    Source Database
+                </h2>
+                <div class="space-y-4">
+                    <div class="grid grid-cols-3 gap-2">
+                        <div class="col-span-2">
+                            <label class="block text-sm font-medium text-slate-700 mb-1">Host</label>
+                            <input type="text" name="source_host" value="{{ project.source_host if project else 'localhost' }}"
+                                   class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-green-500">
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-slate-700 mb-1">Port</label>
+                            <input type="number" name="source_port" value="{{ project.source_port if project else 5432 }}"
+                                   class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-green-500">
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-700 mb-1">Database</label>
+                        <input type="text" name="source_db" value="{{ project.source_db if project else '' }}" required
+                               class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-green-500">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-700 mb-1">Username</label>
+                        <input type="text" name="source_user" value="{{ project.source_user if project else '' }}" required
+                               class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-green-500">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-700 mb-1">Password</label>
+                        <input type="password" name="source_password" value="{{ project.source_password if project else '' }}"
+                               class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-green-500">
+                    </div>
+                </div>
+            </div>
+
+            <!-- Target -->
+            <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 border-l-4 border-l-amber-500">
+                <h2 class="text-lg font-semibold mb-4 text-amber-700 flex items-center gap-2">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 14l-7 7m0 0l-7-7m7 7V3"/>
+                    </svg>
+                    Target Database
+                </h2>
+                <div class="space-y-4">
+                    <div class="grid grid-cols-3 gap-2">
+                        <div class="col-span-2">
+                            <label class="block text-sm font-medium text-slate-700 mb-1">Host</label>
+                            <input type="text" name="target_host" value="{{ project.target_host if project else 'localhost' }}"
+                                   class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-amber-500">
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-slate-700 mb-1">Port</label>
+                            <input type="number" name="target_port" value="{{ project.target_port if project else 5432 }}"
+                                   class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-amber-500">
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-700 mb-1">Database</label>
+                        <input type="text" name="target_db" value="{{ project.target_db if project else '' }}" required
+                               class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-amber-500">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-700 mb-1">Username</label>
+                        <input type="text" name="target_user" value="{{ project.target_user if project else '' }}" required
+                               class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-amber-500">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-700 mb-1">Password</label>
+                        <input type="password" name="target_password" value="{{ project.target_password if project else '' }}"
+                               class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-amber-500">
+                    </div>
+                </div>
+            </div>
+
+            <!-- Template -->
+            <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 border-l-4 border-l-blue-500">
+                <h2 class="text-lg font-semibold mb-4 text-blue-700 flex items-center gap-2">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2"/>
+                    </svg>
+                    Template Database
+                </h2>
+                <div class="space-y-4">
+                    <div class="grid grid-cols-3 gap-2">
+                        <div class="col-span-2">
+                            <label class="block text-sm font-medium text-slate-700 mb-1">Host</label>
+                            <input type="text" name="template_host" value="{{ project.template_host if project else 'localhost' }}"
+                                   class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-slate-700 mb-1">Port</label>
+                            <input type="number" name="template_port" value="{{ project.template_port if project else 5432 }}"
+                                   class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-700 mb-1">Database</label>
+                        <input type="text" name="template_db" value="{{ project.template_db if project else '' }}" required
+                               class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-700 mb-1">Username</label>
+                        <input type="text" name="template_user" value="{{ project.template_user if project else '' }}" required
+                               class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-700 mb-1">Password</label>
+                        <input type="password" name="template_password" value="{{ project.template_password if project else '' }}"
+                               class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500">
+                    </div>
+                </div>
+            </div>
+
+            <!-- Admin -->
+            <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 border-l-4 border-l-purple-500">
+                <h2 class="text-lg font-semibold mb-4 text-purple-700 flex items-center gap-2">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/>
+                    </svg>
+                    Postgres Admin
+                </h2>
+                <div class="space-y-4">
+                    <div>
+                        <label class="block text-sm font-medium text-slate-700 mb-1">Superuser</label>
+                        <input type="text" name="pg_superuser" value="{{ project.pg_superuser if project else 'postgres' }}" required
+                               class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-purple-500">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-700 mb-1">Password</label>
+                        <input type="password" name="pg_superpass" value="{{ project.pg_superpass if project else '' }}" required
+                               class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-purple-500">
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Actions -->
+        <div class="flex items-center justify-between pt-4">
+            <a href="/projects" class="text-slate-600 hover:text-slate-900">Cancel</a>
+            <button type="submit" class="px-6 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 flex items-center gap-2">
+                <span class="htmx-indicator">
+                    <svg class="animate-spin h-5 w-5" viewBox="0 0 24 24">
+                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" fill="none"/>
+                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"/>
+                    </svg>
+                </span>
+                {{ "Update" if project else "Create" }} Project
+            </button>
+        </div>
+
+        <div id="form-result"></div>
+    </form>
+</div>
+{% endblock %}

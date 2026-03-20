@@ -1,85 +1,43 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <title>Migration Tool</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-</head>
-<body>
-    <div class="container mt-5">
-        <h1>Migration Projects</h1>
-        {% with messages = get_flashed_messages(with_categories=true) %}
-        {% if messages %}
-        <div class="mb-3">
-            {% for category, message in messages %}
-            <div class="alert alert-{{ 'danger' if category in ['error','danger'] else 'success' if category=='success' else 'info' }}">
-                {{ message|safe }}
-            </div>
-            {% endfor %}
-        </div>
-        {% endif %}
-        {% endwith %}
-        {% if session.get('source_tables') %}
-        <div class="alert alert-success mb-3">
-            Databases scanned successfully! Found {{ session.source_tables|length }} source tables and {{ session.target_tables|length }} target tables.
-        </div>
-        {% endif %}
-        <a href="{{ url_for('setup.setup') }}" class="btn btn-secondary mb-3">Setup Databases</a>
-        <a href="{{ url_for('project.new_project') }}" class="btn btn-primary mb-3">New Project</a>
-        {% if session.get('source_tables') %}
-        <div class="row mb-4">
-            <div class="col-md-6">
-                <h3>Source Tables ({{ session.source_tables|length }})</h3>
-                <div class="list-group">
-                    {% for table in session.source_tables[:10] %}
-                    <div class="list-group-item">{{ table }}</div>
-                    {% endfor %}
-                    {% if session.source_tables|length > 10 %}
-                    <div class="list-group-item text-muted">... and {{ session.source_tables|length - 10 }} more</div>
-                    {% endif %}
-                </div>
-            </div>
-            <div class="col-md-6">
-                <h3>Target Tables ({{ session.target_tables|length }})</h3>
-                <div class="list-group">
-                    {% for table in session.target_tables[:10] %}
-                    <div class="list-group-item">{{ table }}</div>
-                    {% endfor %}
-                    {% if session.target_tables|length > 10 %}
-                    <div class="list-group-item text-muted">... and {{ session.target_tables|length - 10 }} more</div>
-                    {% endif %}
-                </div>
-            </div>
-        </div>
-        {% endif %}
-        <table class="table">
-            <thead>
-                <tr>
-                    <th>Name</th>
-                    <th>Source Version</th>
-                    <th>Target Version</th>
-                    <th>Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for project in projects %}
-                <tr>
-                    <td>{{ project.name }}</td>
-                    <td>{{ project.source_version }}</td>
-                    <td>{{ project.target_version }}</td>
-                    <td>
-                        <a href="{{ url_for('project.project_detail', project_id=project.id) }}" class="btn btn-sm btn-info">View</a>
-                        <form method="post"
-                              action="{{ url_for('project.delete_project', project_id=project.id) }}"
-                              style="display:inline;"
-                              onsubmit="return confirm('Delete this project and all its mappings? This cannot be undone.');">
-                            <button type="submit" class="btn btn-sm btn-danger">Delete</button>
-                        </form>
-                    </td>
-                </tr>
-                {% endfor %}
-            </tbody>
-        </table>
+{% extends "base.html" %}
+
+{% block content %}
+<div class="p-8">
+    <div class="mb-8">
+        <h1 class="text-3xl font-bold text-slate-900">Dashboard</h1>
+        <p class="mt-2 text-slate-600">Manage your Odoo database migrations</p>
     </div>
-</body>
-</html>
+
+    <!-- Stats -->
+    <div class="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
+        <div class="bg-white rounded-xl shadow-sm p-6 border border-slate-200">
+            <div class="flex items-center justify-between">
+                <div>
+                    <p class="text-sm font-medium text-slate-600">Total Projects</p>
+                    <p class="text-2xl font-bold text-slate-900" hx-get="/api/projects/count" hx-trigger="load">-</p>
+                </div>
+                <div class="p-3 bg-indigo-100 rounded-lg">
+                    <svg class="w-6 h-6 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/>
+                    </svg>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Quick Actions -->
+    <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
+        <h2 class="text-lg font-semibold mb-4">Quick Actions</h2>
+        <div class="flex gap-4">
+            <a href="/projects/new" class="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/>
+                </svg>
+                Create New Project
+            </a>
+            <a href="/projects" class="inline-flex items-center gap-2 px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50">
+                View All Projects
+            </a>
+        </div>
+    </div>
+</div>
+{% endblock %}

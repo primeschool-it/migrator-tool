@@ -1,0 +1,277 @@
+{% extends "base.html" %}
+
+{% block title %}Tables - {{ project.name }} - Odoo Migrator{% endblock %}
+
+{% block content %}
+<div class="p-8">
+    <!-- Header -->
+    <div class="flex items-center gap-4 mb-8">
+        <a href="/projects/{{ project.id }}" class="text-slate-500 hover:text-slate-700">
+            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/>
+            </svg>
+        </a>
+        <div>
+            <h1 class="text-3xl font-bold text-slate-900">Table Mapping</h1>
+            <p class="text-slate-600">{{ project.name }} - {{ project.source_version }} → {{ project.target_version }}</p>
+        </div>
+    </div>
+
+    <!-- Actions -->
+    <div class="flex flex-wrap gap-3 mb-6">
+        <button onclick="loadBothDatabases()" class="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 flex items-center gap-2">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/>
+            </svg>
+            Map Sync Tables
+        </button>
+        <button onclick="autoMapAll()" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 flex items-center gap-2">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/>
+            </svg>
+            Auto-Map Matching Tables
+        </button>
+    </div>
+
+    <!-- Status -->
+    <div id="status-message"></div>
+
+    <!-- Statistics -->
+    {% if stats %}
+    <div class="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
+        <div class="bg-white rounded-lg p-4 border border-slate-200">
+            <div class="text-2xl font-bold text-slate-900">{{ stats.total_source }}</div>
+            <div class="text-sm text-slate-500">Source Tables</div>
+        </div>
+        <div class="bg-white rounded-lg p-4 border border-slate-200">
+            <div class="text-2xl font-bold text-slate-900">{{ stats.total_target }}</div>
+            <div class="text-sm text-slate-500">Target Tables</div>
+        </div>
+        <div class="bg-white rounded-lg p-4 border border-slate-200">
+            <div class="text-2xl font-bold text-green-600">{{ stats.matched }}</div>
+            <div class="text-sm text-slate-500">Matched (Same Name)</div>
+        </div>
+        <div class="bg-white rounded-lg p-4 border border-slate-200">
+            <div class="text-2xl font-bold text-amber-600">{{ stats.unmatched_target }}</div>
+            <div class="text-sm text-slate-500">Need Mapping</div>
+        </div>
+    </div>
+    {% endif %}
+
+    <!-- Filter Tabs -->
+    {% if mappings %}
+    <div class="flex gap-2 mb-4 border-b border-slate-200">
+        <button onclick="filterTables('all')" class="px-4 py-2 text-sm font-medium text-indigo-600 border-b-2 border-indigo-600" id="tab-all">
+            All ({{ mappings|length }})
+        </button>
+        <button onclick="filterTables('matched')" class="px-4 py-2 text-sm font-medium text-slate-500 hover:text-slate-700" id="tab-matched">
+            Matched
+        </button>
+        <button onclick="filterTables('unmapped')" class="px-4 py-2 text-sm font-medium text-slate-500 hover:text-slate-700" id="tab-unmapped">
+            Unmapped
+        </button>
+        <button onclick="filterTables('skipped')" class="px-4 py-2 text-sm font-medium text-slate-500 hover:text-slate-700" id="tab-skipped">
+            Skipped
+        </button>
+    </div>
+    {% endif %}
+
+    <!-- Tables List -->
+    <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+        <div class="px-6 py-4 border-b border-slate-200 bg-slate-50">
+            <div class="grid grid-cols-12 gap-4 text-sm font-medium text-slate-500">
+                <div class="col-span-4">Source Table ({{ project.source_version }})</div>
+                <div class="col-span-1 text-center">→</div>
+                <div class="col-span-4">Target Table ({{ project.target_version }})</div>
+                <div class="col-span-2">Status</div>
+                <div class="col-span-1">Actions</div>
+            </div>
+        </div>
+        
+        <div id="tables-list" class="divide-y divide-slate-200">
+            {% for mapping in mappings %}
+            <div class="table-row p-4 hover:bg-slate-50 transition-colors {% if mapping.skip %}opacity-50 skipped{% elif mapping.source_table %}matched{% else %}unmapped{% endif %}" data-status="{% if mapping.skip %}skipped{% elif mapping.source_table %}matched{% else %}unmapped{% endif %}">
+                <div class="grid grid-cols-12 gap-4 items-center">
+                    <!-- Source -->
+                    <div class="col-span-4">
+                        {% if mapping.source_table %}
+                        <div class="flex items-center gap-2">
+                            <span class="w-2 h-2 rounded-full bg-green-500"></span>
+                            <span class="font-medium text-slate-900">{{ mapping.source_table }}</span>
+                        </div>
+                        {% else %}
+                        <div class="flex items-center gap-2">
+                            <span class="w-2 h-2 rounded-full bg-amber-500"></span>
+                            <span class="text-amber-600 italic">No source mapped</span>
+                        </div>
+                        {% endif %}
+                    </div>
+                    
+                    <!-- Arrow -->
+                    <div class="col-span-1 text-center text-slate-400">→</div>
+                    
+                    <!-- Target -->
+                    <div class="col-span-4">
+                        <div class="flex items-center gap-2">
+                            <span class="w-2 h-2 rounded-full {% if mapping.skip %}bg-slate-300{% else %}bg-blue-500{% endif %}"></span>
+                            <span class="font-medium {% if mapping.skip %}text-slate-500{% else %}text-slate-900{% endif %}">{{ mapping.target_table }}</span>
+                        </div>
+                    </div>
+                    
+                    <!-- Status -->
+                    <div class="col-span-2">
+                        {% if mapping.skip %}
+                        <span class="px-2 py-1 bg-slate-100 text-slate-600 text-xs rounded-full">Skipped</span>
+                        {% elif mapping.source_table %}
+                        <span class="px-2 py-1 bg-green-100 text-green-700 text-xs rounded-full">{{ mapping.column_mappings|length }} columns</span>
+                        {% else %}
+                        <span class="px-2 py-1 bg-amber-100 text-amber-700 text-xs rounded-full">Needs Mapping</span>
+                        {% endif %}
+                    </div>
+                    
+                    <!-- Actions -->
+                    <div class="col-span-1 flex gap-1">
+                        <a href="/projects/{{ project.id }}/tables/{{ mapping.id }}/edit" class="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded" title="Edit Mapping">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/>
+                            </svg>
+                        </a>
+                        <button onclick="toggleSkip({{ mapping.id }}, {{ 'false' if mapping.skip else 'true' }})" class="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded" title="{% if mapping.skip %}Enable{% else %}Skip{% endif %}">
+                            {% if mapping.skip %}
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/>
+                            </svg>
+                            {% else %}
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/>
+                            </svg>
+                            {% endif %}
+                        </button>
+                    </div>
+                </div>
+            </div>
+            {% else %}
+            <div class="p-12 text-center" id="empty-state">
+                <svg class="w-12 h-12 text-slate-300 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/>
+                </svg>
+                <p class="text-slate-500">No table mappings yet</p>
+                <p class="text-sm text-slate-400 mt-1">Click "Load Both Databases" to compare and map tables</p>
+                
+                <div class="mt-4 p-4 bg-blue-50 border border-blue-200 rounded-lg text-left max-w-lg mx-auto">
+                    <div class="flex items-start gap-3">
+                        <svg class="w-5 h-5 text-blue-600 mt-0.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                        </svg>
+                        <div class="text-sm text-blue-800">
+                            <p class="font-medium mb-1">How it works:</p>
+                            <ol class="list-decimal ml-4 space-y-1">
+                                <li>Loads all tables from both databases</li>
+                                <li>Auto-matches tables with same names</li>
+                                <li>You manually map remaining tables</li>
+                                <li>Then auto-map columns for each table</li>
+                            </ol>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+</div>
+
+<script>
+let currentFilter = 'all';
+
+function showStatus(message, isError = false) {
+    const el = document.getElementById('status-message');
+    const bgClass = isError ? 'bg-red-50 text-red-700 border-red-200' : 'bg-green-50 text-green-700 border-green-200';
+    el.innerHTML = `<div class="p-4 ${bgClass} border rounded-lg mb-6">${message}</div>`;
+    setTimeout(() => el.innerHTML = '', 5000);
+}
+
+function loadBothDatabases() {
+    const btn = document.querySelector('button[onclick="loadBothDatabases()"]');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="animate-spin">⟳</span> Loading...';
+    
+    fetch('/api/projects/{{ project.id }}/tables/load-both', { method: 'POST' })
+        .then(r => r.json())
+        .then(data => {
+            if (data.error) {
+                showStatus('Error: ' + data.error, true);
+            } else {
+                showStatus(`Loaded ${data.mappings_created} mappings from ${data.total_source} source and ${data.total_target} target tables`);
+                setTimeout(() => location.reload(), 1000);
+            }
+        })
+        .catch(e => showStatus('Error: ' + e.message, true))
+        .finally(() => {
+            btn.disabled = false;
+            btn.innerHTML = `<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/>
+            </svg> Load Both Databases`;
+        });
+}
+
+function autoMapAll() {
+    const btn = document.querySelector('button[onclick="autoMapAll()"]');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="animate-spin">⟳</span> Mapping...';
+    
+    fetch('/api/projects/{{ project.id }}/tables/auto-map', { method: 'POST' })
+        .then(r => r.json())
+        .then(data => {
+            if (data.error) {
+                showStatus(data.error, true);
+            } else {
+                showStatus(`Auto-mapped columns for ${data.mapped} tables`);
+                setTimeout(() => location.reload(), 1000);
+            }
+        })
+        .catch(e => showStatus(e.message, true))
+        .finally(() => {
+            btn.disabled = false;
+            btn.innerHTML = `<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/>
+            </svg> Auto-Map Matching Tables`;
+        });
+}
+
+function filterTables(filter) {
+    currentFilter = filter;
+    
+    // Update tab styles
+    ['all', 'matched', 'unmapped', 'skipped'].forEach(t => {
+        const tab = document.getElementById('tab-' + t);
+        if (t === filter) {
+            tab.className = 'px-4 py-2 text-sm font-medium text-indigo-600 border-b-2 border-indigo-600';
+        } else {
+            tab.className = 'px-4 py-2 text-sm font-medium text-slate-500 hover:text-slate-700';
+        }
+    });
+    
+    // Filter rows
+    document.querySelectorAll('.table-row').forEach(row => {
+        if (filter === 'all' || row.dataset.status === filter) {
+            row.style.display = '';
+        } else {
+            row.style.display = 'none';
+        }
+    });
+}
+
+function toggleSkip(mappingId, skip) {
+    fetch(`/api/mappings/tables/${mappingId}`, {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({skip: skip})
+    })
+    .then(r => r.json())
+    .then(() => location.reload())
+    .catch(e => showStatus(e.message, true));
+}
+
+// Filter and toggle functions remain unchanged
+</script>
+{% endblock %}
