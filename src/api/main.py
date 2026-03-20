@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.config import get_settings
 from src.core.logging import configure_logging
 from src.db.session import init_db, get_db
-from src.api.routes import projects, mappings, migrations, migrate_all
+from src.api.routes import projects, mappings, migrations, migrate_all, export_import
 from src.schemas.project import ProjectCreate
 from src.repositories.project import ProjectRepository
 
@@ -35,6 +35,24 @@ def create_app() -> FastAPI:
         version=settings.app_version,
         debug=settings.debug,
         lifespan=lifespan,
+        description="""
+        Odoo Database Migration Tool API
+        
+        ## Features
+        
+        * **Project Management**: Create, edit, delete migration projects
+        * **Table Mapping**: Map source tables to target tables
+        * **Column Mapping**: Map individual columns with transformations
+        * **Migration Execution**: Run full or partial migrations
+        * **Progress Tracking**: Real-time progress for long operations
+        * **Dry Run**: Preview migrations without writing data
+        
+        ## Authentication
+        
+        Currently no authentication required. Run locally or add your own auth.
+        """,
+        docs_url="/docs",
+        redoc_url="/redoc",
     )
     
     # Templates
@@ -49,6 +67,7 @@ def create_app() -> FastAPI:
     app.include_router(mappings.router, prefix="/api/mappings", tags=["mappings"])
     app.include_router(migrations.router, prefix="/api/migrations", tags=["migrations"])
     app.include_router(migrate_all.router, prefix="/api", tags=["migrate"])
+    app.include_router(export_import.router, prefix="/api", tags=["export-import"])
     
     # Web UI routes
     @app.get("/", response_class=HTMLResponse)

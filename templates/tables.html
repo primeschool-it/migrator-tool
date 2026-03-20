@@ -45,6 +45,20 @@
             </svg>
             Migrate All
         </button>
+        <div class="border-l border-slate-300 mx-2"></div>
+        <a href="/api/projects/{{ project.id }}/export" download class="px-4 py-2 bg-slate-100 text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-200 flex items-center gap-2">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
+            </svg>
+            Export
+        </a>
+        <label class="px-4 py-2 bg-slate-100 text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-200 flex items-center gap-2 cursor-pointer">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/>
+            </svg>
+            Import
+            <input type="file" id="import-file" accept=".json" class="hidden" onchange="importMappings(this)">
+        </label>
     </div>
 
     <!-- Migration Progress Modal -->
@@ -576,5 +590,44 @@ function closeMigrationModal() {
         clearInterval(migrationPollInterval);
     }
     location.reload();
+}
+</script>
+
+<script>
+function importMappings(input) {
+    const file = input.files[0];
+    if (!file) return;
+    
+    if (!confirm('This will overwrite existing mappings. Continue?')) {
+        input.value = '';
+        return;
+    }
+    
+    const reader = new FileReader();
+    reader.onload = function(e) {
+        try {
+            const data = JSON.parse(e.target.result);
+            
+            fetch('/api/projects/{{ project.id }}/import', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(data)
+            })
+            .then(r => r.json())
+            .then(result => {
+                if (result.error) {
+                    showStatus('Error: ' + result.error, true);
+                } else {
+                    showStatus(`Imported ${result.imported} mappings successfully!`);
+                    setTimeout(() => location.reload(), 1000);
+                }
+            })
+            .catch(e => showStatus('Error: ' + e.message, true));
+        } catch (e) {
+            showStatus('Invalid JSON file', true);
+        }
+    };
+    reader.readAsText(file);
+    input.value = '';
 }
 </script>
