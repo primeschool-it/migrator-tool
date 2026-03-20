@@ -1,64 +1,102 @@
-# Database Migration Mapping Tool
+# Odoo Database Migration Tool
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![Flask](https://img.shields.io/badge/framework-Flask-green.svg)](https://flask.palletsprojects.com/)
+[![FastAPI](https://img.shields.io/badge/framework-FastAPI-green.svg)](https://fastapi.tiangolo.com/)
 [![PostgreSQL](https://img.shields.io/badge/database-PostgreSQL-blue.svg)](https://www.postgresql.org/)
 
-> Simple and efficient database migration mapping tool for PostgreSQL databases with dynamic schema discovery and interactive mapping interface.
+> High-performance database migration tool for PostgreSQL databases, specifically designed for Odoo version upgrades. Built with FastAPI, async SQLAlchemy, and modern Python.
 
 ## 🎯 Overview
 
-This tool provides a straightforward solution for mapping database migrations between PostgreSQL databases, designed for migration scenarios like Odoo version upgrades. It offers a web interface for interactive table and column mapping.
+This tool provides a complete solution for migrating PostgreSQL databases between versions, with a focus on Odoo upgrades (e.g., v12 to v16). It features a modern web interface for interactive table/column mapping, real-time progress tracking, and high-performance data migration using Polars.
 
 ### ✨ Key Features
 
-- **🔄 Dynamic Schema Discovery**: Automatically scans and discovers tables/columns from source and target databases
-- **🗺️ Interactive Mapping**: Web-based UI for mapping tables and columns between databases
-- **💾 Persistent Storage**: All mappings stored in PostgreSQL database
-- **🔒 Secure**: Input validation and secure password storage
-- **⚡ Simple Setup**: Minimal dependencies and easy configuration
+- **🚀 FastAPI Backend**: Modern async Python framework for high performance
+- **🔄 Async Database Operations**: SQLAlchemy 2.0 with asyncpg for concurrent operations
+- **🗺️ Visual Table Mapping**: Target-first workflow - see v16 structure, map v12 data
+- **⚡ High-Performance Migration**: Uses Polars for fast data processing
+- **📊 Real-time Progress**: Live progress tracking for long operations
+- **🔒 Secure Password Storage**: PostgreSQL credentials stored securely
+- **🎨 Modern UI**: HTMX + Tailwind CSS for interactive experience
+- **📱 Responsive Design**: Works on desktop and mobile
+- **🔧 Bulk Operations**: Skip/enable multiple tables at once
 
 ## 🏗️ Architecture
 
 ```
 migrator-tool/
-├── src/                     # Application source code
-│   ├── api/                # API routes and views
-│   ├── models/             # SQLAlchemy models
-│   ├── services/           # Database services
-│   ├── utils/              # Utilities and validators
-│   ├── app.py              # Flask application factory
-│   └── config.py           # Configuration
-├── templates/              # HTML templates
-├── app.py                  # Application entry point
-└── requirements.txt        # Python dependencies
+├── src/                      # Application source code
+│   ├── api/                 # FastAPI routes and main app
+│   │   ├── main.py          # Application factory
+│   │   └── routes/          # API endpoints
+│   │       ├── projects.py  # Project CRUD
+│   │       ├── mappings.py  # Table/column mapping
+│   │       └── migrations.py # Migration execution
+│   ├── core/                # Core utilities
+│   │   ├── config.py        # Settings management
+│   │   ├── logging.py       # Logging configuration
+│   │   └── progress.py      # Progress tracking
+│   ├── db/                  # Database layer
+│   │   ├── base.py          # SQLAlchemy base
+│   │   └── session.py       # Async session management
+│   ├── models/              # SQLAlchemy models
+│   │   ├── project.py       # Project model
+│   │   └── mapping.py       # Table/column mapping models
+│   ├── repositories/        # Repository pattern
+│   │   └── project.py       # Project repository
+│   ├── schemas/             # Pydantic schemas
+│   │   ├── project.py       # Project schemas
+│   │   └── mapping.py       # Mapping schemas
+│   ├── services/            # Business logic
+│   │   ├── database.py      # Database operations
+│   │   └── migration.py     # Migration engine
+│   └── web/                 # Web interface (if any)
+├── templates/               # Jinja2 HTML templates
+│   ├── base.html           # Base layout
+│   ├── index.html          # Dashboard
+│   ├── projects.html       # Project list
+│   ├── project_detail.html # Project view
+│   ├── project_edit.html   # Edit project
+│   ├── project_form.html   # Create project
+│   ├── tables.html         # Table mapping
+│   ├── table_mapping_edit.html # Edit table mapping
+│   ├── 404.html            # Error page
+│   └── partials/           # Reusable components
+├── defaults_library/        # Default transformations
+├── run.py                   # Simple run script
+├── run.sh                   # Shell run script
+├── requirements.txt         # Python dependencies
+└── .env                     # Environment variables
 ```
 
 ### 🔧 Technology Stack
 
-- **Backend**: Flask 2.0.3
-- **ORM**: SQLAlchemy 1.4.46
-- **Database**: PostgreSQL (psycopg2-binary)
-- **Configuration**: python-dotenv
-- **Utilities**: click
+- **Backend**: FastAPI 0.109+, async SQLAlchemy 2.0
+- **Database**: PostgreSQL with asyncpg driver
+- **ORM**: SQLAlchemy 2.0 with async support
+- **Data Processing**: Polars for high-performance migrations
+- **Frontend**: HTMX + Tailwind CSS
+- **Configuration**: Pydantic Settings
+- **Server**: Uvicorn with auto-reload
 
 ## 🚀 Quick Start
 
 ### Prerequisites
 
 - Python 3.10+
-- PostgreSQL database for storing mappings
-- Source and target PostgreSQL databases to map
+- PostgreSQL 12+ running locally or remotely
+- Source and target PostgreSQL databases to migrate
 
-### Setup
+### Installation
 
 1. **Clone the repository**:
 ```bash
-git clone <repository-url>
+git clone https://github.com/primeschool-it/migrator-tool.git
 cd migrator-tool
 ```
 
-2. **Create virtual environment**:
+2. **Create virtual environment** (recommended):
 ```bash
 python -m venv venv
 source venv/bin/activate  # On Windows: venv\Scripts\activate
@@ -73,56 +111,135 @@ pip install -r requirements.txt
 
 Create `.env` file:
 ```env
-FLASK_ENV=development
-DATABASE_URL=postgresql://username:password@localhost:5432/migration_mappings
-SECRET_KEY=your-secret-key-here
+DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:5432/postgres
+DEBUG=true
 ```
 
-5. **Initialize database**:
+### Running the Application
+
+**Option 1: Using the run script (Recommended)**
 ```bash
-python -c "from src.app import create_app; from src.models import db; app = create_app(); app.app_context().push(); db.create_all()"
+# Basic run
+./run.py
+
+# With auto-reload for development
+./run.py --reload
+
+# Custom port
+./run.py --port 8080
+
+# Debug mode
+./run.py --debug --reload
 ```
 
-6. **Run the application**:
+**Option 2: Using shell script**
 ```bash
-python app.py
+./run.sh
 ```
 
-Access the web interface at `http://localhost:5000`
+**Option 3: Direct Uvicorn**
+```bash
+uvicorn src.api.main:app --host 0.0.0.0 --port 5000 --reload
+```
 
-## 💻 Usage
+Access the web interface at **http://localhost:5000**
 
-### Web Interface
+## 💻 Usage Guide
 
-1. **Setup Database Connections**
-   - Navigate to the Setup page
-   - Configure source database connection (host, port, database, user, password)
-   - Configure target database connection
-   - Test connections to verify connectivity
+### 1. Create a Migration Project
 
-2. **Create Migration Project**
-   - Click "New Project" from the home page
-   - Enter project details (name, description)
-   - The tool scans both databases for tables
+1. Go to **http://localhost:5000/projects**
+2. Click **"New Project"**
+3. Fill in the form:
+   - **Project Name**: e.g., "Odoo v12 to v16 Migration"
+   - **Source**: v12 database connection details
+   - **Target**: v16 database connection details
+   - **Template**: Template database for v16 structure
+   - **Admin**: PostgreSQL superuser credentials
+4. Click **"Create Project"**
 
-3. **Map Tables**
-   - View the project detail page
-   - Click "Map All Tables" to map all tables at once
-   - Or map tables individually
+### 2. Test Connections
 
-4. **Map Columns**
-   - For each table mapping, map columns from source to target
-   - Mappings are automatically saved to the database
+On the project detail page:
+1. Click **"Test Connections"** button
+2. Verify all three databases are accessible:
+   - ✅ Source (v12)
+   - ✅ Target (v16)
+   - ✅ Template
 
-### Database Models
+### 3. Prepare Target Database
 
-The tool uses the following data model:
+1. Click **"Prepare Database"** button
+2. Watch real-time progress:
+   - Recreating database from template
+   - Setting up foreign keys with CASCADE
+   - Creating legacy ID columns
+3. Wait for completion
 
-- **MigrationProject**: Top-level project container
-- **DatabaseConfig**: Stores source and target database connection details
-- **SourceTable/TargetTable**: Catalog of available tables
-- **MigrationTableMap**: Maps source tables to target tables
-- **MigrationColumnMap**: Maps individual columns between tables
+### 4. Map Tables (Target-First Workflow)
+
+Go to **"Map Tables"** page:
+
+1. Click **"Map Sync Tables"** to load both databases
+2. View the comparison:
+   - **Target Tables**: 367 tables from v16
+   - **With Source**: 242 tables have matching names
+   - **Need Mapping**: 125 tables need manual mapping
+3. Use filter tabs:
+   - **All**: View all tables
+   - **With Source**: Tables with automatic mapping
+   - **Need Mapping**: Target tables without source
+   - **Skipped**: Tables you've chosen to skip
+
+### 5. Edit Table Mappings
+
+Click the **pencil icon** on any table:
+
+```
+Target Table (16.0) ← Destination: account_move
+Source Table (12.0) ← Origin: [account_invoice ▼]
+```
+
+1. Select source table from dropdown
+2. Click **"Auto-Map Columns"** to match by name
+3. Review column mappings:
+   - Target column ← Source column
+   - Set default values for columns with no source
+   - Skip columns you don't want to migrate
+4. Click **"Save Mapping"**
+
+### 6. Bulk Skip Tables
+
+To skip multiple tables at once:
+1. Check the checkboxes next to tables
+2. Or click **"Select All"**
+3. Click **"Skip Selected"** button
+
+### 7. Execute Migration
+
+After mapping is complete, use the migration engine to execute the actual data transfer. (See Migration Service documentation)
+
+## 📊 Database Models
+
+### Project
+- Stores database connection details
+- Source, target, and template database configs
+- PostgreSQL superuser credentials
+
+### TableMapping
+- Maps source tables to target tables
+- Tracks skip status
+- Links to column mappings
+
+### ColumnMapping
+- Maps individual columns
+- Supports default values
+- Tracks skip status per column
+
+### MigrationLog
+- Tracks migration execution history
+- Records success/failure status
+- Stores row counts and timing
 
 ## 🔧 Configuration
 
@@ -130,177 +247,110 @@ The tool uses the following data model:
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `FLASK_ENV` | Application environment | `production` |
-| `DATABASE_URL` | PostgreSQL connection string | Required |
-| `SECRET_KEY` | Flask session secret | Required |
+| `DATABASE_URL` | PostgreSQL connection for app | `postgresql+asyncpg://postgres:postgres@localhost:5432/postgres` |
+| `DEBUG` | Enable debug mode | `false` |
+| `APP_NAME` | Application name | `Odoo Migrator` |
+| `APP_VERSION` | Application version | `2.0.0` |
 
 ### Database URL Format
 
 ```
-postgresql://username:password@host:port/database
+postgresql+asyncpg://username:password@host:port/database
 ```
 
-## 📁 Project Structure
+## 🛠️ Development
 
-```
-src/
-├── api/
-│   ├── routes.py           # Blueprint registration
-│   └── views/              # Route handlers
-│       ├── index.py        # Home page
-│       ├── setup.py        # Database configuration
-│       ├── project.py      # Project management
-│       ├── table.py        # Table mapping
-│       └── column.py       # Column mapping
-├── models/
-│   └── __init__.py         # SQLAlchemy models
-├── services/
-│   ├── database_service.py # Database operations
-│   └── migration_service.py # Migration logic
-├── utils/
-│   ├── validators.py       # Input validation
-│   └── decorators.py       # Custom decorators
-├── app.py                  # Flask app factory
-└── config.py               # Configuration
+### Running in Development Mode
+
+```bash
+# With auto-reload and debug
+./run.py --reload --debug
+
+# Or with uvicorn directly
+uvicorn src.api.main:app --reload --log-level debug
 ```
 
-## 🤝 Contributing
+### Project Structure Notes
 
-Contributions are welcome! This is a simplified tool focused on core migration mapping functionality.
+- **Repository Pattern**: All database operations go through repositories
+- **Service Layer**: Business logic in services (database, migration)
+- **Async Everything**: Full async/await support for performance
+- **Type Hints**: Fully typed with Pydantic models
+
+## 🚨 Troubleshooting
+
+### Common Issues
+
+**"Module not found" errors:**
+```bash
+# Ensure you're in the project directory
+cd /home/ubuntu/migrator-tool
+
+# Reinstall dependencies
+pip install -r requirements.txt
+```
+
+**Database connection fails:**
+- Verify PostgreSQL is running: `sudo systemctl status postgresql`
+- Check credentials in `.env` file
+- Ensure databases exist: `psql -l`
+
+**Port already in use:**
+```bash
+# Kill existing process
+fuser -k 5000/tcp
+
+# Or use different port
+./run.py --port 8080
+```
+
+**Permission denied on run scripts:**
+```bash
+chmod +x run.py run.sh
+```
+
+## 📝 Migration Workflow for Odoo
+
+### Typical Odoo v12 → v16 Migration
+
+1. **Prepare v16 Template**
+   - Install Odoo 16 with your modules
+   - Create template database with structure
+   - This becomes your "Template" database
+
+2. **Create Project**
+   - Source: v12 production database
+   - Target: Will be recreated from template
+   - Template: v16 structure database
+
+3. **Prepare Database**
+   - Recreates target from template
+   - Sets up foreign keys with CASCADE
+   - Adds x_legacy_id columns for ID tracking
+
+4. **Map Tables**
+   - Use "Map Sync Tables" to auto-match
+   - Manually map renamed tables (e.g., account_invoice → account_move)
+   - Skip tables that don't need migration
+
+5. **Execute Migration**
+   - Run migration service
+   - Monitor progress
+   - Verify data integrity
 
 ## 📄 License
 
 This project is available for use under standard open-source terms.
 
-## 🛠️ Troubleshooting
+## 🙏 Acknowledgments
 
-### Common Issues
-
-**Database connection fails:**
-- Verify PostgreSQL is running
-- Check connection credentials in `.env`
-- Ensure database exists
-
-**Import errors:**
-- Verify virtual environment is activated
-- Reinstall dependencies: `pip install -r requirements.txt`
-
-**Session errors:**
-- Check SECRET_KEY is set in `.env`
-- Clear browser cookies
-
-
-## 📝 Development Notes
-
-This tool was simplified for ease of use and maintenance. It focuses on core migration mapping functionality without the overhead of complex deployment infrastructure or testing frameworks.
-1. Fork the repository
-2. Create a feature branch
-3. Write tests for new functionality
-4. Ensure all tests pass
-5. Submit a pull request
-
-### Development Setup
-
-```bash
-# Install development dependencies
-pip install -r requirements-dev.txt
-
-# Run pre-commit checks
-black src tests
-flake8 src tests
-mypy src
-pytest
-```
-
-## 📄 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## 🆘 Support
-
-- **Issues**: [GitHub Issues](https://github.com/your-org/migrator-tool/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/your-org/migrator-tool/discussions)
-- **Documentation**: [Project Wiki](https://github.com/your-org/migrator-tool/wiki)
+Built with:
+- [FastAPI](https://fastapi.tiangolo.com/) - Modern web framework
+- [SQLAlchemy](https://www.sqlalchemy.org/) - Database toolkit
+- [Polars](https://pola.rs/) - Fast DataFrame library
+- [HTMX](https://htmx.org/) - Modern HTML interactions
+- [Tailwind CSS](https://tailwindcss.com/) - Utility-first CSS
 
 ---
 
-**Made with ❤️ for the database migration community**
-
-Built-in transformations include:
-
-- Data type conversions (boolean to enum, etc.)
-- String manipulations (title case, etc.)
-- Custom transformations can be added to the registry
-
-## Odoo-Specific Features
-
-- Handles table/column renames between versions
-- Manages Odoo-specific required fields (create_uid, company_id, active)
-- Supports foreign key ID remapping
-- Skips system tables that shouldn't be migrated
-
-## Development
-
-The tool follows a declarative mapping approach - mappings describe what to migrate, while Python code performs the actual migration logic.
-
-### Key Principles
-
-- Declarative over imperative
-- Explicit SQL over dynamic code
-- Validation in UI, execution in Python
-- Metadata stored separately from migration logic
-
-4. Configure environment variables (optional):
-   - `DATABASE_URL`: PostgreSQL connection for mappings
-   - `SOURCE_DB_URL`: Source database for migration
-   - `DEST_DB_URL`: Target database for migration
-   - `SECRET_KEY`: Flask secret key
-   - `DEBUG`: Enable debug mode
-
-5. Run the application:
-   ```bash
-   python app.py
-   ```
-
-## Usage
-
-1. Access the web UI at `http://localhost:5000`
-2. Create a new migration project
-3. Map tables and columns between source and target databases
-4. Select transformations for data conversion
-5. Execute the migration using the Python engine
-
-## Transformations
-
-Transformations are predefined functions referenced by symbolic codes:
-
-- `boolean_to_enum`: Convert boolean to enum
-- `string.title`: Title case string
-- Custom transformations can be added to the registry
-
-## Odoo Migration Notes
-
-- Handles table/column renames between versions
-- Supports skipping tables
-- Manages default values for required fields
-- Handles foreign key remapping
-
-## Development
-
-### Rules for Contributors
-
-- Keep mappings declarative, not executable
-- Store logic in Python, not in database fields
-- Use explicit SQL over dynamic code
-- Validate mappings in the UI
-- Separate concerns: UI edits, Python executes
-
-### Design Philosophy
-
-- Declarative over imperative
-- Explicit over clever
-- Reproducible over magical
-
-## License
-
-[Add license information]
+**Made for the Odoo migration community** 🚀
