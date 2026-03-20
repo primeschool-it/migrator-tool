@@ -61,6 +61,35 @@
         </label>
     </div>
 
+    <!-- Backup Warning Modal -->
+    <div id="backup-modal" class="hidden fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center">
+        <div class="bg-white rounded-xl shadow-xl max-w-md w-full mx-4 p-6">
+            <div class="flex items-center gap-3 mb-4 text-amber-600">
+                <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
+                </svg>
+                <h3 class="text-xl font-bold">Backup Required</h3>
+            </div>
+            <p class="text-slate-600 mb-4">
+                Migration will modify your <strong>target database</strong>. Make sure you have a backup before proceeding.
+            </p>
+            <div class="bg-slate-50 p-3 rounded-lg mb-4 text-sm text-slate-600">
+                <p class="font-medium mb-1">Recommended backup command:</p>
+                <code class="block bg-slate-100 p-2 rounded text-xs font-mono">
+                    pg_dump -h localhost -U {{ project.target_user }} {{ project.target_db }} > backup_{{ project.target_db }}_$(date +%Y%m%d).sql
+                </code>
+            </div>
+            <label class="flex items-center gap-2 mb-6">
+                <input type="checkbox" id="backup-confirm" class="w-4 h-4 text-green-600 rounded">
+                <span class="text-sm text-slate-700">I have backed up my target database</span>
+            </label>
+            <div class="flex gap-3 justify-end">
+                <button onclick="closeBackupModal()" class="px-4 py-2 text-slate-600 hover:text-slate-800">Cancel</button>
+                <button onclick="confirmMigration()" id="confirm-migrate-btn" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50" disabled>Continue</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Migration Progress Modal -->
     <div id="migration-modal" class="hidden fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center">
         <div class="bg-white rounded-xl shadow-xl max-w-2xl w-full mx-4 p-6">
@@ -542,9 +571,21 @@ let migrationOperationId = null;
 let migrationPollInterval = null;
 
 function runMigration() {
-    if (!confirm('WARNING: This will write data to your target database. Make sure you have a backup!\n\nContinue with migration?')) {
-        return;
-    }
+    document.getElementById('backup-modal').classList.remove('hidden');
+    document.getElementById('backup-confirm').checked = false;
+    document.getElementById('confirm-migrate-btn').disabled = true;
+}
+
+function closeBackupModal() {
+    document.getElementById('backup-modal').classList.add('hidden');
+}
+
+document.getElementById('backup-confirm')?.addEventListener('change', function() {
+    document.getElementById('confirm-migrate-btn').disabled = !this.checked;
+});
+
+function confirmMigration() {
+    closeBackupModal();
     startMigration(false);
 }
 
