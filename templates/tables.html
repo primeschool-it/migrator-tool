@@ -221,6 +221,16 @@
             </div>
         </div>
         
+        <!-- Pagination Info -->
+        <div class="px-6 py-3 bg-slate-50 border-b border-slate-200 flex justify-between items-center">
+            <span class="text-sm text-slate-600">Showing <span id="showing-start">1</span>-<span id="showing-end">{{ mappings|length }}</span> of {{ mappings|length }} tables</span>
+            <div class="flex gap-2">
+                <button onclick="changePage(-1)" id="prev-page" class="px-3 py-1 text-sm border border-slate-300 rounded hover:bg-slate-100 disabled:opacity-50" disabled>← Prev</button>
+                <span id="page-info" class="px-3 py-1 text-sm text-slate-600">Page 1</span>
+                <button onclick="changePage(1)" id="next-page" class="px-3 py-1 text-sm border border-slate-300 rounded hover:bg-slate-100 disabled:opacity-50">Next →</button>
+            </div>
+        </div>
+        
         <div id="tables-list" class="divide-y divide-slate-200">
             {% for mapping in mappings %}
             <div class="table-row p-4 hover:bg-slate-50 transition-colors {% if mapping.skip %}opacity-50 skipped{% elif mapping.source_table %}matched{% else %}unmapped{% endif %}" 
@@ -630,4 +640,73 @@ function importMappings(input) {
     reader.readAsText(file);
     input.value = '';
 }
+</script>
+
+<script>
+// Pagination
+let currentPage = 1;
+const itemsPerPage = 50;
+let filteredRows = [];
+
+function initPagination() {
+    filteredRows = Array.from(document.querySelectorAll('.table-row'));
+    updatePagination();
+}
+
+function updatePagination() {
+    const totalItems = filteredRows.length;
+    const totalPages = Math.ceil(totalItems / itemsPerPage);
+    const start = (currentPage - 1) * itemsPerPage;
+    const end = Math.min(start + itemsPerPage, totalItems);
+    
+    // Hide all rows first
+    filteredRows.forEach(row => row.style.display = 'none');
+    
+    // Show only current page rows
+    for (let i = start; i < end; i++) {
+        if (filteredRows[i]) {
+            filteredRows[i].style.display = '';
+        }
+    }
+    
+    // Update info
+    document.getElementById('showing-start').textContent = totalItems > 0 ? start + 1 : 0;
+    document.getElementById('showing-end').textContent = end;
+    document.getElementById('page-info').textContent = `Page ${currentPage} of ${totalPages || 1}`;
+    
+    // Update buttons
+    document.getElementById('prev-page').disabled = currentPage <= 1;
+    document.getElementById('next-page').disabled = currentPage >= totalPages;
+}
+
+function changePage(delta) {
+    currentPage += delta;
+    if (currentPage < 1) currentPage = 1;
+    updatePagination();
+    window.scrollTo(0, 0);
+}
+
+// Override search to work with pagination
+const originalSearchTables = searchTables;
+searchTables = function() {
+    const searchTerm = document.getElementById('table-search').value.toLowerCase();
+    
+    if (searchTerm === '') {
+        filteredRows = Array.from(document.querySelectorAll('.table-row'));
+    } else {
+        filteredRows = Array.from(document.querySelectorAll('.table-row')).filter(row => {
+            const targetTable = row.querySelector('.target-table-name');
+            const sourceTable = row.querySelector('.source-table-name');
+            const targetText = targetTable ? targetTable.textContent.toLowerCase() : '';
+            const sourceText = sourceTable ? sourceTable.textContent.toLowerCase() : '';
+            return targetText.includes(searchTerm) || sourceText.includes(searchTerm);
+        });
+    }
+    
+    currentPage = 1;
+    updatePagination();
+};
+
+// Initialize on load
+initPagination();
 </script>
