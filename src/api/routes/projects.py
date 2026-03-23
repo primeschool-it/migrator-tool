@@ -297,12 +297,12 @@ async def load_source_tables(
         return {"error": str(e)}
 
 
-@router.post("/{project_id}/tables/auto-map")
-async def auto_map_tables(
+@router.post("/{project_id}/tables/load-both")
+async def load_both_databases(
     project_id: int,
     db: AsyncSession = Depends(get_db)
 ):
-    """Auto-map columns for all tables."""
+    """Add new tables and columns from database (never delete existing mappings)."""
     from src.models.mapping import TableMapping, ColumnMapping
     from src.services.database import DatabaseService
     from sqlalchemy import select
@@ -313,90 +313,224 @@ async def auto_map_tables(
         raise HTTPException(status_code=404, detail="Project not found")
     
     try:
-        # Get all table mappings
-        result = await db.execute(
-            select(TableMapping).where(TableMapping.project_id == project_id)
-        )
-        mappings = result.scalars().all()
-        
-        if not mappings:
-            return {"error": "No table mappings found. Load tables first."}
-        
-        # Build connection strings
-        source_conn = (
-            f"postgresql://{project.source_user}:{project.source_password}"
-            f"@{project.source_host}:{project.source_port}/{project.source_db}"
-        )
+        # Connect to target database
         target_conn = (
             f"postgresql://{project.target_user}:{project.target_password}"
             f"@{project.target_host}:{project.target_port}/{project.target_db}"
         )
         
-        # Connect to databases
-        source_db = DatabaseService(source_conn)
         target_db = DatabaseService(target_conn)
         
         try:
-            await source_db.connect()
             await target_db.connect()
         except Exception as e:
-            return {"error": f"Cannot connect to database: {str(e)}"}
+            return {"error": f"Cannot connect to target database: {str(e)}"}
         
-        mapped_count = 0
+        # Test connection first
+        connected, error = await target_db.test_connection()
+        if not connected:
+            await target_db.disconnect()
+            return {"error": f"Database connection failed: {error}"}
         
-        for mapping in mappings:
+        # Get current tables and m2m relation tables from target database
+        target_tables = await target_db.get_tables()
+        m2m_tables = await target_db.get_m2m_relation_tables()
+        current_table_set = set(target_tables)
+        
+        if not target_tables:
+            await target_db.disconnect()
+            return {"mappings_created": 0, "total_tables": 0, "message": "No tables found in target database"}
+        
+        # Get existing mappings from our database
+        result = await db.execute(
+            select(TableMapping).where(TableMapping.project_id == project_id)
+        )
+        existing_mappings = {m.target_table: m for m in result.scalars().all()}
+        existing_table_set = set(existing_mappings.keys())
+        
+        # Only add NEW tables (don't remove deleted ones)
+        tables_to_add = current_table_set - existing_table_set
+        # Update existing tables (add new columns only)
+        tables_to_update = current_table_set & existing_table_set
+        
+        created = 0
+        columns_added = 0
+        
+        # 1. Add new tables
+        for table_name in tables_to_add:
+            try:
+                columns = await target_db.get_columns(table_name)
+            except Exception:
+                columns = []
+            
+            # Detect if this is an m2m table (from Odoo's ir_model_fields)
+            is_m2m = table_name in m2m_tables
+            
+            mapping = TableMapping(
+                project_id=project_id,
+                source_table=None,
+                target_table=table_name,
+                skip=False,
+                is_m2m=is_m2m
+            )
+            db.add(mapping)
+            await db.flush()
+            created += 1
+            
+            # Add all columns
+            for col in columns:
+                col_mapping = ColumnMapping(
+                    table_mapping_id=mapping.id,
+                    target_column=col["column_name"],
+                    source_column=None,
+                    default_value=None,
+                    skip=True
+                )
+                db.add(col_mapping)
+        
+        # 2. Update existing tables (add new columns, update m2m flag)
+        for table_name in tables_to_update:
+            mapping = existing_mappings[table_name]
+            
+            # Update m2m flag from Odoo metadata
+            mapping.is_m2m = table_name in m2m_tables
+            
+            try:
+                columns = await target_db.get_columns(table_name)
+            except Exception:
+                columns = []
+            
+            current_col_names = {col["column_name"] for col in columns}
+            
+            # Get existing columns
+            result = await db.execute(
+                select(ColumnMapping.target_column).where(
+                    ColumnMapping.table_mapping_id == mapping.id
+                )
+            )
+            existing_col_names = {row[0] for row in result}
+            
+            # Add only NEW columns (don't remove deleted ones)
+            cols_to_add = current_col_names - existing_col_names
+            for col_name in cols_to_add:
+                col_mapping = ColumnMapping(
+                    table_mapping_id=mapping.id,
+                    target_column=col_name,
+                    source_column=None,
+                    default_value=None,
+                    skip=True
+                )
+                db.add(col_mapping)
+                columns_added += 1
+        
+        await target_db.disconnect()
+        await db.commit()
+        
+        return {
+            "mappings_created": created,
+            "columns_added": columns_added,
+            "total_tables": len(target_tables)
+        }
+        
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@router.post("/{project_id}/tables/auto-map")
+async def auto_map_tables(
+    project_id: int,
+    db: AsyncSession = Depends(get_db)
+):
+    """Auto-match source tables by name and update stored mappings."""
+    from src.models.mapping import TableMapping, ColumnMapping
+    from src.services.database import DatabaseService
+    from sqlalchemy import select
+    
+    repo = ProjectRepository(db)
+    project = await repo.get_by_id(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    
+    try:
+        # Connect to source database to get available source tables
+        source_conn = (
+            f"postgresql://{project.source_user}:{project.source_password}"
+            f"@{project.source_host}:{project.source_port}/{project.source_db}"
+        )
+        
+        source_db = DatabaseService(source_conn)
+        
+        try:
+            await source_db.connect()
+        except Exception as e:
+            return {"error": f"Cannot connect to source database: {str(e)}"}
+        
+        # Get source tables for name matching
+        source_tables = await source_db.get_tables()
+        source_table_names = {t for t in source_tables}
+        
+        # Get all table mappings that need source matching (no source_table yet)
+        result = await db.execute(
+            select(TableMapping).where(
+                TableMapping.project_id == project_id,
+                TableMapping.source_table.is_(None),
+                TableMapping.skip == False
+            )
+        )
+        unmapped = result.scalars().all()
+        
+        # Auto-match source tables by name and update database
+        tables_matched = 0
+        for mapping in unmapped:
+            if mapping.target_table in source_table_names:
+                mapping.source_table = mapping.target_table
+                tables_matched += 1
+        
+        # Now auto-map columns for matched tables
+        # Get source columns for each matched source table
+        result = await db.execute(
+            select(TableMapping).where(
+                TableMapping.project_id == project_id,
+                TableMapping.source_table.isnot(None)
+            )
+        )
+        matched_mappings = result.scalars().all()
+        
+        columns_mapped = 0
+        
+        for mapping in matched_mappings:
             if mapping.skip:
                 continue
-                
-            # Get source and target columns
+            
             try:
+                # Get source columns
                 source_cols = await source_db.get_columns(mapping.source_table)
-                target_cols = await target_db.get_columns(mapping.target_table)
-                
                 source_names = {c["column_name"] for c in source_cols}
                 
-                # Get existing column mappings
-                existing_result = await db.execute(
-                    select(ColumnMapping.target_column).where(
+                # Get existing column mappings for this table
+                result = await db.execute(
+                    select(ColumnMapping).where(
                         ColumnMapping.table_mapping_id == mapping.id
                     )
                 )
-                existing = {row[0] for row in existing_result}
+                col_mappings = result.scalars().all()
                 
-                # Create column mappings
-                for tcol in target_cols:
-                    target_name = tcol["column_name"]
-                    if target_name in existing:
-                        continue
-                    
-                    if target_name in source_names:
-                        # Direct match
-                        col_map = ColumnMapping(
-                            table_mapping_id=mapping.id,
-                            source_column=target_name,
-                            target_column=target_name,
-                            skip=False
-                        )
-                    else:
-                        # No match - will use default or skip
-                        col_map = ColumnMapping(
-                            table_mapping_id=mapping.id,
-                            source_column=None,
-                            target_column=target_name,
-                            skip=True
-                        )
-                    db.add(col_map)
+                # Update column mappings - match by name
+                for col_map in col_mappings:
+                    if col_map.target_column in source_names:
+                        col_map.source_column = col_map.target_column
+                        col_map.skip = False
+                    # else: keep as-is (skip=True, no source)
                 
-                mapped_count += 1
-            except Exception as e:
+                columns_mapped += 1
+            except Exception:
                 # Skip tables that can't be mapped
                 continue
         
         await source_db.disconnect()
-        await target_db.disconnect()
         await db.commit()
         
-        return {"mapped": mapped_count}
+        return {"tables_matched": tables_matched, "columns_mapped": columns_mapped}
         
     except Exception as e:
         return {"error": str(e)}

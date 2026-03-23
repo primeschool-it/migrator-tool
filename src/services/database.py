@@ -79,6 +79,19 @@ class DatabaseService:
             )
             return [dict(row) for row in rows]
     
+    async def get_m2m_relation_tables(self) -> set:
+        """Get set of many-to-many relation table names from Odoo metadata."""
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT DISTINCT relation_table 
+                FROM ir_model_fields 
+                WHERE ttype = 'many2many' 
+                AND relation_table IS NOT NULL
+                """
+            )
+            return {row["relation_table"] for row in rows if row["relation_table"]}
+    
     async def get_row_count(self, table: str) -> int:
         """Get row count for a table."""
         async with self.pool.acquire() as conn:

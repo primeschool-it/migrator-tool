@@ -243,10 +243,11 @@ def create_app() -> FastAPI:
         project_id: int,
         db: AsyncSession = Depends(get_db)
     ):
-        """Table mapping page."""
+        """Table mapping page - reads from stored database mappings."""
         from src.repositories.project import ProjectRepository
-        from sqlalchemy import select
-        from src.models.mapping import TableMapping
+        from sqlalchemy import select, func
+        from src.models.mapping import TableMapping, ColumnMapping
+        from src.services.database import DatabaseService
         
         repo = ProjectRepository(db)
         project = await repo.get_by_id(project_id)
@@ -257,19 +258,55 @@ def create_app() -> FastAPI:
                 status_code=404
             )
         
-        # Get table mappings
+        # Get all table mappings with their columns from database
         result = await db.execute(
-            select(TableMapping).where(TableMapping.project_id == project_id)
+            select(TableMapping)
+            .where(TableMapping.project_id == project_id)
+            .order_by(TableMapping.target_table)
         )
         mappings = result.scalars().all()
         
-        # Calculate stats
+        # Get actual database table counts
+        source_db_count = 0
+        target_db_count = 0
+        try:
+            source_conn = (
+                f"postgresql://{project.source_user}:{project.source_password}"
+                f"@{project.source_host}:{project.source_port}/{project.source_db}"
+            )
+            source_db_service = DatabaseService(source_conn)
+            await source_db_service.connect()
+            source_tables = await source_db_service.get_tables()
+            source_db_count = len(source_tables)
+            await source_db_service.disconnect()
+        except Exception:
+            pass
+        
+        try:
+            target_conn = (
+                f"postgresql://{project.target_user}:{project.target_password}"
+                f"@{project.target_host}:{project.target_port}/{project.target_db}"
+            )
+            target_db_service = DatabaseService(target_conn)
+            await target_db_service.connect()
+            target_tables_live = await target_db_service.get_tables()
+            target_db_count = len(target_tables_live)
+            await target_db_service.disconnect()
+        except Exception:
+            pass
+        
+        # Calculate stats - exclude M2M from regular counts
+        regular_mappings = [m for m in mappings if not m.is_m2m]
+        m2m_mappings = [m for m in mappings if m.is_m2m]
+        
         stats = {
-            "total_source": len([m for m in mappings if m.source_table]),
-            "total_target": len(mappings),
-            "matched": len([m for m in mappings if m.source_table]),
-            "unmatched_target": len([m for m in mappings if not m.source_table and not m.skip]),
-            "skipped": len([m for m in mappings if m.skip])
+            "total_source": source_db_count,   # Actual source DB table count (all tables)
+            "total_target": target_db_count,   # Actual target DB table count (all tables)
+            "regular_count": len(regular_mappings),  # Non-M2M tables
+            "matched": len([m for m in regular_mappings if m.source_table]),
+            "unmatched_target": len([m for m in regular_mappings if not m.source_table and not m.skip]),
+            "m2m_count": len(m2m_mappings),    # M2M tables only
+            "skipped": len([m for m in regular_mappings if m.skip])
         }
         
         return templates.TemplateResponse(
@@ -342,6 +379,21 @@ def create_app() -> FastAPI:
             except:
                 pass
         
+        # Get target columns
+        target_columns = []
+        try:
+            conn_string = (
+                f"postgresql://{project.target_user}:{project.target_password}"
+                f"@{project.target_host}:{project.target_port}/{project.target_db}"
+            )
+            target_db = DatabaseService(conn_string)
+            await target_db.connect()
+            cols = await target_db.get_columns(mapping.target_table)
+            target_columns = [c["column_name"] for c in cols]
+            await target_db.disconnect()
+        except:
+            pass
+        
         return templates.TemplateResponse(
             "table_mapping_edit.html",
             {
@@ -350,7 +402,8 @@ def create_app() -> FastAPI:
                 "mapping": mapping,
                 "column_mappings": column_mappings,
                 "source_tables": source_tables,
-                "source_columns": source_columns
+                "source_columns": source_columns,
+                "target_columns": target_columns
             }
         )
     

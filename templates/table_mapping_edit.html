@@ -38,7 +38,8 @@
                     Source Table ({{ project.source_version }}) ← Origin
                 </label>
                 <select name="source_table" id="source_table" 
-                        class="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500">
+                        class="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                        onchange="onSourceTableChange()">
                     <option value="">-- No Source (Leave Empty) --</option>
                     {% for table in source_tables %}
                     <option value="{{ table }}" {% if mapping.source_table == table %}selected{% endif %}>
@@ -57,12 +58,258 @@
             <button onclick="autoMapColumns()" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50">
                 Auto-Map Columns
             </button>
+            {% if mapping.source_table %}
+            {% if 'x_legacy_id' not in target_columns %}
+            <div class="w-full mt-2 p-3 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-800">
+                <strong>Tip:</strong> Add <code>x_legacy_id</code> column to target table to track source IDs:
+                <br><code>ALTER TABLE {{ mapping.target_table }} ADD COLUMN x_legacy_id INTEGER;</code>
+            </div>
+            {% endif %}
+            <button onclick="runMigration()" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 flex items-center gap-2">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/>
+                </svg>
+                Migrate Data
+            </button>
+            <button onclick="runMigration(true)" class="px-4 py-2 bg-amber-100 text-amber-700 border border-amber-300 rounded-lg hover:bg-amber-200">
+                Dry Run
+            </button>
+            {% endif %}
             <a href="/projects/{{ project.id }}/tables" class="px-4 py-2 text-slate-700 hover:text-slate-900">
                 Cancel
             </a>
         </div>
         
         <div id="table-status"></div>
+    </div>
+
+    <!-- ID Matching Criteria -->
+    {% if mapping.source_table %}
+    <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-6">
+        <div class="flex items-center justify-between mb-4">
+            <div>
+                <h2 class="text-lg font-semibold text-slate-900">ID Matching Criteria</h2>
+                <p class="text-sm text-slate-500">Define how to match existing target records with source records</p>
+            </div>
+            <div class="flex gap-2">
+                <button onclick="checkLibraryForRule()" class="px-3 py-1.5 bg-indigo-100 text-indigo-700 text-sm rounded-lg hover:bg-indigo-200 flex items-center gap-1">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/>
+                    </svg>
+                    Check Library
+                </button>
+                {% if mapping.id_mapping %}
+                <span class="px-3 py-1 bg-green-100 text-green-700 text-sm rounded-full">
+                    {{ mapping.id_mapping|length }} matches stored
+                </span>
+                {% endif %}
+            </div>
+        </div>
+        
+        <!-- Library Suggestion -->
+        <div id="library-suggestion" class="hidden mb-4"></div>
+        
+        <div class="bg-amber-50 border border-amber-200 rounded-lg p-4 mb-4">
+            <div class="flex items-start gap-3">
+                <svg class="w-5 h-5 text-amber-600 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                </svg>
+                <div class="text-sm text-amber-800">
+                    <p class="font-medium">When to use matching criteria:</p>
+                    <ul class="list-disc list-inside mt-1 space-y-1">
+                        <li>Target table already has data (e.g., admin user in res_users)</li>
+                        <li>You want to avoid duplicates during migration</li>
+                        <li>Examples: res_users → match by login, account_journal → match by code+company_id</li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Quick Presets -->
+        <div class="mb-4">
+            <label class="block text-sm font-medium text-slate-700 mb-2">Quick Select Presets</label>
+            <div class="flex flex-wrap gap-2">
+                <button onclick="applyPreset(['id'])" class="px-3 py-1.5 bg-slate-100 text-slate-700 text-sm rounded-lg hover:bg-slate-200 border border-slate-300">
+                    Use ID
+                </button>
+                <button onclick="applyPreset(['login'])" class="px-3 py-1.5 bg-slate-100 text-slate-700 text-sm rounded-lg hover:bg-slate-200 border border-slate-300">
+                    Use Login
+                </button>
+                <button onclick="applyPreset(['email'])" class="px-3 py-1.5 bg-slate-100 text-slate-700 text-sm rounded-lg hover:bg-slate-200 border border-slate-300">
+                    Use Email
+                </button>
+                <button onclick="applyPreset(['code', 'company_id'])" class="px-3 py-1.5 bg-slate-100 text-slate-700 text-sm rounded-lg hover:bg-slate-200 border border-slate-300">
+                    Use Code + Company
+                </button>
+                <button onclick="applyPreset(['name'])" class="px-3 py-1.5 bg-slate-100 text-slate-700 text-sm rounded-lg hover:bg-slate-200 border border-slate-300">
+                    Use Name
+                </button>
+                <button onclick="applyPreset(['default_code'])" class="px-3 py-1.5 bg-slate-100 text-slate-700 text-sm rounded-lg hover:bg-slate-200 border border-slate-300">
+                    Use SKU
+                </button>
+            </div>
+        </div>
+
+        <!-- Column Selector -->
+        <div class="mb-4">
+            <label class="block text-sm font-medium text-slate-700 mb-2">
+                Matching Criteria
+                <span class="text-xs text-slate-500 font-normal ml-1">(columns must exist in both tables)</span>
+            </label>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <!-- Available Columns -->
+                <div class="border border-slate-200 rounded-lg p-3">
+                    <div class="text-xs font-medium text-slate-500 uppercase mb-2">Available Columns</div>
+                    <div class="space-y-1 max-h-48 overflow-y-auto" id="available-cols">
+                        {% for col in target_columns %}
+                        {% if col in source_columns %}
+                        <button onclick="addCriterion('{{ col }}')" 
+                                class="w-full text-left px-3 py-2 text-sm rounded-lg hover:bg-indigo-50 hover:text-indigo-700 transition-colors flex justify-between items-center group">
+                            <span>{{ col }}</span>
+                            <span class="text-indigo-600 opacity-0 group-hover:opacity-100">+ Add</span>
+                        </button>
+                        {% endif %}
+                        {% endfor %}
+                    </div>
+                </div>
+                
+                <!-- Selected Criteria -->
+                <div class="border border-indigo-200 bg-indigo-50 rounded-lg p-3">
+                    <div class="text-xs font-medium text-indigo-600 uppercase mb-2">Selected Criteria</div>
+                    <div id="selected-criteria" class="space-y-2 min-h-[100px]">
+                        <p class="text-sm text-slate-400 italic" id="no-criteria-msg">Click columns from left to add criteria</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Current Selection Display -->
+        <div id="current-selection-display" class="hidden mb-4 p-3 bg-slate-50 rounded-lg">
+            <span class="text-sm text-slate-600">Match records where:</span>
+            <code id="match-formula" class="ml-2 text-sm font-mono text-indigo-700"></code>
+        </div>
+        
+        <div class="flex gap-3">
+            <button onclick="previewWithAutoSave()" class="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 flex items-center gap-2">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
+                </svg>
+                Preview Matches
+            </button>
+            {% if mapping.id_mapping %}
+            <button onclick="clearIdMapping()" class="px-4 py-2 text-red-600 hover:bg-red-50 rounded-lg">
+                Clear Stored Matches
+            </button>
+            {% endif %}
+        </div>
+        
+        <div id="matching-preview"></div>
+        
+        <!-- Interactive Matcher Button -->
+        <div class="mt-4 pt-4 border-t border-slate-200">
+            <button onclick="openInteractiveMatcher()" class="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 flex items-center gap-2">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/>
+                </svg>
+                Open Interactive Matcher
+            </button>
+            <p class="text-sm text-slate-500 mt-2">
+                Manually review, correct, and adjust matches in a side-by-side view
+            </p>
+        </div>
+    </div>
+    {% endif %}
+
+    <!-- Interactive Matcher Modal -->
+    <div id="interactive-matcher" class="fixed inset-0 bg-black bg-opacity-50 hidden z-50">
+        <div class="absolute inset-4 bg-white rounded-xl shadow-2xl flex flex-col">
+            <!-- Header -->
+            <div class="px-6 py-4 border-b border-slate-200 flex justify-between items-center bg-slate-50 rounded-t-xl">
+                <div>
+                    <h3 class="text-lg font-semibold text-slate-900">Interactive Record Matcher</h3>
+                    <p class="text-sm text-slate-500">Drag and drop or click to match records between databases</p>
+                </div>
+                <div class="flex items-center gap-4">
+                    <div class="text-sm">
+                        <span class="text-green-600 font-medium" id="manual-match-count">0</span> matched
+                        <span class="text-slate-400 mx-2">|</span>
+                        <span class="text-amber-600 font-medium" id="manual-unmatched-count">0</span> unmatched
+                    </div>
+                    <button onclick="closeInteractiveMatcher()" class="p-2 text-slate-400 hover:text-slate-600">
+                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+            
+            <!-- Search/Filter -->
+            <div class="px-6 py-3 border-b border-slate-200 flex gap-4">
+                <input type="text" id="matcher-search" placeholder="Search records..." 
+                       class="flex-1 px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                       oninput="filterMatcherRecords(this.value)">
+                <select id="matcher-filter" class="px-4 py-2 border border-slate-300 rounded-lg" onchange="filterMatcherStatus(this.value)">
+                    <option value="all">All Records</option>
+                    <option value="matched">Matched Only</option>
+                    <option value="unmatched">Unmatched Only</option>
+                </select>
+            </div>
+            
+            <!-- Content -->
+            <div class="flex-1 flex overflow-hidden">
+                <!-- Target Side (v16) -->
+                <div class="flex-1 border-r border-slate-200 flex flex-col">
+                    <div class="px-4 py-2 bg-blue-50 border-b border-blue-200">
+                        <div class="font-medium text-blue-900">Target (v16): {{ mapping.target_table }}</div>
+                        <div class="text-sm text-blue-700" id="target-record-count">Loading...</div>
+                    </div>
+                    <div id="target-records-list" class="flex-1 overflow-y-auto p-2 space-y-1">
+                        <!-- Records populated by JS -->
+                    </div>
+                </div>
+                
+                <!-- Middle - Actions -->
+                <div class="w-16 bg-slate-50 flex flex-col items-center justify-center gap-2 border-x border-slate-200">
+                    <button onclick="autoMatchVisible()" title="Auto-match visible records" class="p-2 bg-white rounded-lg shadow hover:bg-indigo-50 text-indigo-600">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/>
+                        </svg>
+                    </button>
+                    <button onclick="unmatchAllVisible()" title="Unmatch all visible" class="p-2 bg-white rounded-lg shadow hover:bg-red-50 text-red-600">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+                        </svg>
+                    </button>
+                </div>
+                
+                <!-- Source Side (v12) -->
+                <div class="flex-1 flex flex-col">
+                    <div class="px-4 py-2 bg-green-50 border-b border-green-200">
+                        <div class="font-medium text-green-900">Source (v12): {{ mapping.source_table or 'Not selected' }}</div>
+                        <div class="text-sm text-green-700" id="source-record-count">Loading...</div>
+                    </div>
+                    <div id="source-records-list" class="flex-1 overflow-y-auto p-2 space-y-1">
+                        <!-- Records populated by JS -->
+                    </div>
+                </div>
+            </div>
+            
+            <!-- Footer -->
+            <div class="px-6 py-4 border-t border-slate-200 bg-slate-50 rounded-b-xl flex justify-between items-center">
+                <div class="text-sm text-slate-500">
+                    <span class="font-medium">Tip:</span> Click a record on the left, then click a record on the right to match them
+                </div>
+                <div class="flex gap-3">
+                    <button onclick="closeInteractiveMatcher()" class="px-4 py-2 text-slate-600 hover:text-slate-900">
+                        Cancel
+                    </button>
+                    <button onclick="saveManualMatches()" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700">
+                        Save Matches
+                    </button>
+                </div>
+            </div>
+        </div>
     </div>
 
     <!-- Column Mappings -->
@@ -223,5 +470,815 @@ function toggleColumnSkip(colId, skip) {
     .then(() => location.reload())
     .catch(e => showStatus('Error: ' + e.message, true));
 }
+
+function onSourceTableChange() {
+    // Will reload the page to get new source columns
+    const sourceTable = document.getElementById('source_table').value;
+    if (sourceTable) {
+        // Auto-save and reload
+        saveTableMapping();
+    }
+}
+
+// Store selected criteria in memory
+let selectedCriteria = [];
+
+// Initialize from existing matching_columns
+{% if mapping.matching_columns %}
+selectedCriteria = {{ mapping.matching_columns | tojson }};
+{% endif %}
+
+function renderSelectedCriteria() {
+    const container = document.getElementById('selected-criteria');
+    const display = document.getElementById('current-selection-display');
+    const formula = document.getElementById('match-formula');
+    const noMsg = document.getElementById('no-criteria-msg');
+    
+    if (selectedCriteria.length === 0) {
+        container.innerHTML = '<p class="text-sm text-slate-400 italic" id="no-criteria-msg">Click columns from left to add criteria</p>';
+        display.classList.add('hidden');
+        return;
+    }
+    
+    // Hide no message
+    if (noMsg) noMsg.style.display = 'none';
+    
+    // Render selected items
+    let html = '';
+    selectedCriteria.forEach((col, index) => {
+        html += `
+            <div class="flex items-center gap-2 bg-white px-3 py-2 rounded-lg border border-indigo-200 shadow-sm">
+                <span class="w-6 h-6 flex items-center justify-center bg-indigo-100 text-indigo-700 text-xs font-bold rounded">${index + 1}</span>
+                <span class="flex-1 text-sm font-medium text-slate-700">${col}</span>
+                <button onclick="removeCriterion(${index})" class="text-slate-400 hover:text-red-600 p-1">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+                    </svg>
+                </button>
+            </div>
+        `;
+    });
+    
+    container.innerHTML = html;
+    
+    // Update display
+    display.classList.remove('hidden');
+    formula.textContent = selectedCriteria.join(' + ');
+}
+
+function addCriterion(col) {
+    if (!selectedCriteria.includes(col)) {
+        selectedCriteria.push(col);
+        renderSelectedCriteria();
+    }
+}
+
+function removeCriterion(index) {
+    selectedCriteria.splice(index, 1);
+    renderSelectedCriteria();
+}
+
+function applyPreset(cols) {
+    // Filter to only include columns that exist in both tables
+    const availableCols = [];
+    {% for col in target_columns %}
+    {% if col in source_columns %}
+    availableCols.push('{{ col }}');
+    {% endif %}
+    {% endfor %}
+    
+    selectedCriteria = cols.filter(col => availableCols.includes(col));
+    renderSelectedCriteria();
+    
+    if (selectedCriteria.length === 0) {
+        showStatus('None of the preset columns exist in both tables', true);
+    } else if (selectedCriteria.length < cols.length) {
+        showStatus(`Applied partial preset: ${selectedCriteria.join(', ')}`);
+    }
+}
+
+function getSelectedMatchColumns() {
+    console.log('Selected criteria:', selectedCriteria);
+    return selectedCriteria;
+}
+
+// Initialize on load
+document.addEventListener('DOMContentLoaded', function() {
+    renderSelectedCriteria();
+});
+
+// ============== INTERACTIVE MATCHER ==============
+let matcherData = {
+    targetRecords: [],
+    sourceRecords: [],
+    matches: {},  // target_id -> source_id
+    selectedTarget: null,
+    selectedSource: null
+};
+
+async function openInteractiveMatcher() {
+    const cols = getSelectedMatchColumns();
+    if (cols.length === 0) {
+        showStatus('Please select matching criteria first', true);
+        return;
+    }
+    
+    // Auto-save criteria first
+    await fetch('/api/mappings/tables/{{ mapping.id }}/matching-criteria', {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+            matching_columns: cols
+        })
+    });
+    
+    document.getElementById('interactive-matcher').classList.remove('hidden');
+    loadMatcherData();
+}
+
+function closeInteractiveMatcher() {
+    document.getElementById('interactive-matcher').classList.add('hidden');
+}
+
+async function loadMatcherData() {
+    const cols = getSelectedMatchColumns();
+    
+    // Show loading
+    document.getElementById('target-records-list').innerHTML = '<div class="p-4 text-center text-slate-500">Loading...</div>';
+    document.getElementById('source-records-list').innerHTML = '<div class="p-4 text-center text-slate-500">Loading...</div>';
+    
+    try {
+        const response = await fetch('/api/mappings/tables/{{ mapping.id }}/preview-matching', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({columns: cols})
+        });
+        
+        const data = await response.json();
+        
+        if (data.error) {
+            showStatus(data.error, true);
+            closeInteractiveMatcher();
+            return;
+        }
+        
+        // Build matches map
+        matcherData.matches = {};
+        data.matches.forEach(m => {
+            matcherData.matches[m.target_id] = m.source_id;
+        });
+        
+        // Build target records list
+        matcherData.targetRecords = data.matches.map(m => ({
+            id: m.target_id,
+            values: m.target_values,
+            matched: true,
+            source_id: m.source_id
+        }));
+        
+        // Add unmatched target records
+        // (We need to fetch these separately or include them in the API response)
+        
+        // Build source records list
+        matcherData.sourceRecords = [
+            // Matched sources first
+            ...data.matches.map(m => ({
+                id: m.source_id,
+                values: m.source_values,
+                matched: true,
+                target_id: m.target_id
+            })),
+            // Then unmatched sources
+            ...(data.unmatched_source || []).map(r => ({
+                id: r.id,
+                values: r.values,
+                matched: false,
+                target_id: null
+            }))
+        ];
+        
+        renderMatcher();
+        updateMatcherCounts();
+        
+    } catch (e) {
+        showStatus('Error loading data: ' + e.message, true);
+    }
+}
+
+function renderMatcher() {
+    const targetList = document.getElementById('target-records-list');
+    const sourceList = document.getElementById('source-records-list');
+    const cols = getSelectedMatchColumns();
+    
+    // Render target records
+    targetList.innerHTML = matcherData.targetRecords.map(record => {
+        const isMatched = record.matched || matcherData.matches[record.id];
+        const matchSourceId = matcherData.matches[record.id];
+        const isSelected = matcherData.selectedTarget === record.id;
+        
+        return `
+            <div class="record-card p-3 rounded-lg border cursor-pointer transition-all ${
+                isSelected ? 'bg-indigo-100 border-indigo-500 ring-2 ring-indigo-200' : 
+                isMatched ? 'bg-green-50 border-green-200' : 'bg-white border-slate-200 hover:border-indigo-300'
+            }" onclick="selectTargetRecord(${record.id})" data-target-id="${record.id}">
+                <div class="flex items-center gap-2">
+                    <span class="font-mono text-xs text-slate-500">#${record.id}</span>
+                    ${isMatched ? `<span class="text-xs bg-green-100 text-green-700 px-1.5 py-0.5 rounded">→ #${matchSourceId}</span>` : ''}
+                </div>
+                <div class="mt-1 text-sm">
+                    ${cols.map(col => `<span class="inline-block mr-3"><span class="text-slate-400 text-xs">${col}:</span> ${record.values?.[col] || '-'}</span>`).join('')}
+                </div>
+            </div>
+        `;
+    }).join('');
+    
+    // Render source records
+    sourceList.innerHTML = matcherData.sourceRecords.map(record => {
+        const isMatched = record.matched;
+        const isSelected = matcherData.selectedSource === record.id;
+        
+        return `
+            <div class="record-card p-3 rounded-lg border cursor-pointer transition-all ${
+                isSelected ? 'bg-green-100 border-green-500 ring-2 ring-green-200' : 
+                isMatched ? 'bg-blue-50 border-blue-200 opacity-60' : 'bg-white border-slate-200 hover:border-green-300'
+            }" onclick="selectSourceRecord(${record.id})" data-source-id="${record.id}">
+                <div class="flex items-center gap-2">
+                    <span class="font-mono text-xs text-slate-500">#${record.id}</span>
+                    ${isMatched ? `<span class="text-xs bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded">Matched</span>` : '<span class="text-xs bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded">Available</span>'}
+                </div>
+                <div class="mt-1 text-sm">
+                    ${cols.map(col => `<span class="inline-block mr-3"><span class="text-slate-400 text-xs">${col}:</span> ${record.values?.[col] || '-'}</span>`).join('')}
+                </div>
+            </div>
+        `;
+    }).join('');
+    
+    document.getElementById('target-record-count').textContent = `${matcherData.targetRecords.length} records`;
+    document.getElementById('source-record-count').textContent = `${matcherData.sourceRecords.length} records`;
+}
+
+function selectTargetRecord(id) {
+    matcherData.selectedTarget = matcherData.selectedTarget === id ? null : id;
+    
+    // If we have both selected, create the match
+    if (matcherData.selectedTarget && matcherData.selectedSource) {
+        createMatch(matcherData.selectedTarget, matcherData.selectedSource);
+        matcherData.selectedTarget = null;
+        matcherData.selectedSource = null;
+    }
+    
+    renderMatcher();
+}
+
+function selectSourceRecord(id) {
+    matcherData.selectedSource = matcherData.selectedSource === id ? null : id;
+    
+    // If we have both selected, create the match
+    if (matcherData.selectedTarget && matcherData.selectedSource) {
+        createMatch(matcherData.selectedTarget, matcherData.selectedSource);
+        matcherData.selectedTarget = null;
+        matcherData.selectedSource = null;
+    }
+    
+    renderMatcher();
+}
+
+function createMatch(targetId, sourceId) {
+    // Remove any existing match for this target
+    const oldSourceId = matcherData.matches[targetId];
+    if (oldSourceId) {
+        const oldSource = matcherData.sourceRecords.find(r => r.id === oldSourceId);
+        if (oldSource) {
+            oldSource.matched = false;
+            oldSource.target_id = null;
+        }
+    }
+    
+    // Create new match
+    matcherData.matches[targetId] = sourceId;
+    
+    // Update source record
+    const sourceRecord = matcherData.sourceRecords.find(r => r.id === sourceId);
+    if (sourceRecord) {
+        sourceRecord.matched = true;
+        sourceRecord.target_id = targetId;
+    }
+    
+    // Update target record
+    const targetRecord = matcherData.targetRecords.find(r => r.id === targetId);
+    if (targetRecord) {
+        targetRecord.matched = true;
+        targetRecord.source_id = sourceId;
+    }
+    
+    updateMatcherCounts();
+}
+
+function unmatchRecord(targetId) {
+    const sourceId = matcherData.matches[targetId];
+    if (sourceId) {
+        delete matcherData.matches[targetId];
+        
+        const sourceRecord = matcherData.sourceRecords.find(r => r.id === sourceId);
+        if (sourceRecord) {
+            sourceRecord.matched = false;
+            sourceRecord.target_id = null;
+        }
+        
+        const targetRecord = matcherData.targetRecords.find(r => r.id === targetId);
+        if (targetRecord) {
+            targetRecord.matched = false;
+            targetRecord.source_id = null;
+        }
+    }
+    
+    renderMatcher();
+    updateMatcherCounts();
+}
+
+function updateMatcherCounts() {
+    const matchCount = Object.keys(matcherData.matches).length;
+    const unmatchedCount = matcherData.targetRecords.length - matchCount;
+    
+    document.getElementById('manual-match-count').textContent = matchCount;
+    document.getElementById('manual-unmatched-count').textContent = unmatchedCount;
+}
+
+function filterMatcherRecords(search) {
+    const term = search.toLowerCase();
+    const cols = getSelectedMatchColumns();
+    
+    document.querySelectorAll('.record-card').forEach(card => {
+        const text = card.textContent.toLowerCase();
+        card.style.display = text.includes(term) ? '' : 'none';
+    });
+}
+
+function filterMatcherStatus(status) {
+    document.querySelectorAll('.record-card').forEach(card => {
+        if (status === 'all') {
+            card.style.display = '';
+        } else if (status === 'matched') {
+            const isMatched = card.classList.contains('bg-green-50') || card.classList.contains('bg-blue-50') || card.querySelector('.bg-green-100, .bg-blue-100');
+            card.style.display = isMatched ? '' : 'none';
+        } else if (status === 'unmatched') {
+            const isUnmatched = card.classList.contains('bg-white');
+            card.style.display = isUnmatched ? '' : 'none';
+        }
+    });
+}
+
+async async function saveManualMatches() {
+    try {
+        const response = await fetch('/api/mappings/tables/{{ mapping.id }}/store-matches', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                columns: getSelectedMatchColumns(),
+                id_mapping: matcherData.matches  // Send the manual matches
+            })
+        });
+        
+        const data = await response.json();
+        
+        if (data.error) {
+            showStatus(data.error, true);
+        } else {
+            showStatus(`Saved ${data.stored} matches!`);
+            closeInteractiveMatcher();
+            setTimeout(() => location.reload(), 1500);
+        }
+    } catch (e) {
+        showStatus('Error saving: ' + e.message, true);
+    }
+}
+
+async function runMigration(dryRun = false) {
+    if (!confirm(dryRun ? 'Run dry run migration?' : 'WARNING: This will modify data in the target database. Continue?')) {
+        return;
+    }
+    
+    const btn = document.querySelector('button[onclick="runMigration()"]');
+    const originalText = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="animate-spin">⟳</span> Migrating...';
+    
+    try {
+        const response = await fetch(`/api/mappings/tables/{{ mapping.id }}/migrate?dry_run=${dryRun}`, {
+            method: 'POST'
+        });
+        
+        const data = await response.json();
+        
+        if (data.error) {
+            showStatus(data.error, true);
+        } else {
+            const mode = dryRun ? 'DRY RUN' : 'MIGRATION';
+            const msg = `${mode} Complete! Inserted: ${data.inserted}, Updated: ${data.updated}, Skipped: ${data.skipped} (${data.elapsed_seconds}s)`;
+            showStatus(msg);
+            
+            if (data.errors && data.errors.length > 0) {
+                console.error('Migration errors:', data.errors);
+            }
+        }
+    } catch (e) {
+        showStatus('Migration error: ' + e.message, true);
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = originalText;
+    }
+}
+
+function previewWithAutoSave() {
+    const cols = getSelectedMatchColumns();
+    
+    if (cols.length === 0) {
+        showStatus('Please select at least one column', true);
+        return;
+    }
+    
+    const btn = document.querySelector('button[onclick="previewWithAutoSave()"]');
+    btn.disabled = true;
+    btn.innerHTML = '<span class="animate-spin">⟳</span> Saving & Analyzing...';
+    
+    // First save the criteria
+    fetch('/api/mappings/tables/{{ mapping.id }}/matching-criteria', {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+            matching_columns: cols
+        })
+    })
+    .then(() => {
+        // Then do the preview
+        return fetch('/api/mappings/tables/{{ mapping.id }}/preview-matching', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                columns: cols
+            })
+        });
+    })
+    .then(r => {
+        console.log('Response status:', r.status);
+        return r.json();
+    })
+    .then(data => {
+        console.log('Response data:', data);
+        if (data.error) {
+            showStatus(data.error, true);
+        } else {
+            displayMatchingPreview(data);
+        }
+    })
+    .catch(e => {
+        console.error('Fetch error:', e);
+        showStatus('Error: ' + e.message, true);
+    })
+    .finally(() => {
+        btn.disabled = false;
+        btn.innerHTML = `
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
+            </svg>
+            Preview Matches
+        `;
+    });
+}
+
+function displayMatchingPreview(data) {
+    console.log('Displaying preview with data:', data);
+    const container = document.getElementById('matching-preview');
+    
+    // Make sure container is visible
+    container.classList.remove('hidden');
+    
+    if (data.error) {
+        container.innerHTML = `
+            <div class="mt-4 p-4 bg-red-50 border border-red-200 rounded-lg text-red-700">
+                <strong>Error:</strong> ${escapeHtml(data.error)}
+            </div>
+        `;
+        return;
+    }
+    
+    const cols = data.columns || [];
+    
+    if (cols.length === 0) {
+        container.innerHTML = `
+            <div class="mt-4 p-4 bg-amber-50 border border-amber-200 rounded-lg text-amber-700">
+                No columns returned from server.
+            </div>
+        `;
+        return;
+    }
+    
+    let html = `
+        <div class="mt-6 border border-slate-200 rounded-lg overflow-hidden">
+            <div class="px-4 py-3 bg-slate-50 border-b border-slate-200 flex justify-between items-center">
+                <h3 class="font-semibold text-slate-900">Match Preview</h3>
+                <div class="flex gap-4 text-sm">
+                    <span class="text-green-600" title="Records existing in both databases">✓ Matched: ${data.matched_count}</span>
+                    <span class="text-amber-600" title="Records in Source (v12) to be INSERTED into Target">→ To Insert: ${data.unmatched_source_count}</span>
+                    <span class="text-blue-600" title="Records only in Target (v16), no source match">○ Target Only: ${data.unmatched_target_count}</span>
+                </div>
+            </div>
+            
+            <div class="p-4 max-h-96 overflow-auto">
+                <table class="w-full text-sm">
+                    <thead class="bg-slate-50">
+                        <tr>
+                            <th class="px-3 py-2 text-left">Status</th>
+                            <th class="px-3 py-2 text-left">Target (v16) ID</th>
+                            ${cols.map(col => `<th class="px-3 py-2 text-left">${col}</th>`).join('')}
+                            <th class="px-3 py-2 text-left">←</th>
+                            <th class="px-3 py-2 text-left">Source (v12) ID</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-200">
+    `;
+    
+    // Show matched rows
+    const matches = data.matches || [];
+    const unmatchedSource = data.unmatched_source || [];
+    
+    console.log('Matches:', matches);
+    console.log('Columns:', cols);
+    
+    matches.slice(0, 50).forEach(match => {
+        // Backend sends target_values and source_values separately
+        const targetValues = match.target_values || {};
+        const sourceValues = match.source_values || {};
+        
+        html += `
+            <tr class="bg-green-50">
+                <td class="px-3 py-2"><span class="text-green-600 font-medium">✓ Matched</span></td>
+                <td class="px-3 py-2 font-mono">${match.target_id || '?'}</td>
+                ${cols.map(col => `<td class="px-3 py-2">${targetValues[col] !== undefined ? targetValues[col] : '-'}</td>`).join('')}
+                <td class="px-3 py-2 text-slate-400">←</td>
+                <td class="px-3 py-2 font-mono">${match.source_id || '?'}</td>
+            </tr>
+        `;
+    });
+    
+    // Show unmatched source rows (to be inserted)
+    unmatchedSource.slice(0, 20).forEach(row => {
+        html += `
+            <tr class="bg-amber-50">
+                <td class="px-3 py-2"><span class="text-amber-600 font-medium">→ Insert</span></td>
+                <td class="px-3 py-2 text-slate-400">-</td>
+                ${cols.map(() => `<td class="px-3 py-2 text-slate-400">-</td>`).join('')}
+                <td class="px-3 py-2 text-slate-400">←</td>
+                <td class="px-3 py-2 font-mono">${row.id}</td>
+            </tr>
+        `;
+    });
+    
+    html += `
+                    </tbody>
+                </table>
+                ${matches.length > 50 ? `<p class="text-sm text-slate-500 mt-2 text-center">... and ${matches.length - 50} more matches</p>` : ''}
+            </div>
+            
+            <div class="px-4 py-3 bg-slate-50 border-t border-slate-200 flex gap-3">
+                <button onclick="storeIdMapping()" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700">
+                    Store These Matches
+                </button>
+                <button onclick="document.getElementById('matching-preview').innerHTML=''" class="px-4 py-2 text-slate-600 hover:text-slate-900">
+                    Close Preview
+                </button>
+            </div>
+        </div>
+    `;
+    
+    container.innerHTML = html;
+}
+
+function saveMatchingCriteria() {
+    const cols = getSelectedMatchColumns();
+    
+    fetch('/api/mappings/tables/{{ mapping.id }}/matching-criteria', {
+        method: 'PATCH',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+            matching_columns: cols
+        })
+    })
+    .then(r => r.json())
+    .then(data => {
+        showStatus('Matching criteria saved!');
+    })
+    .catch(e => showStatus('Error: ' + e.message, true));
+}
+
+function storeIdMapping() {
+    const cols = getSelectedMatchColumns();
+    
+    fetch('/api/mappings/tables/{{ mapping.id }}/store-matches', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+            columns: cols
+        })
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.error) {
+            showStatus(data.error, true);
+        } else {
+            showStatus(`Stored ${data.stored} ID mappings!`);
+            setTimeout(() => location.reload(), 1500);
+        }
+    })
+    .catch(e => showStatus('Error: ' + e.message, true));
+}
+
+function clearIdMapping() {
+    if (!confirm('Are you sure? This will clear all stored ID mappings for this table.')) {
+        return;
+    }
+    
+    fetch('/api/mappings/tables/{{ mapping.id }}/clear-matches', {
+        method: 'POST'
+    })
+    .then(r => r.json())
+    .then(data => {
+        showStatus('ID mappings cleared!');
+        setTimeout(() => location.reload(), 1500);
+    })
+    .catch(e => showStatus('Error: ' + e.message, true));
+}
+
+function checkLibraryForRule() {
+    fetch('/api/mappings/tables/{{ mapping.id }}/suggest-rule')
+        .then(r => r.json())
+        .then(data => {
+            displayLibrarySuggestion(data);
+        })
+        .catch(e => showStatus('Error: ' + e.message, true));
+}
+
+let currentSuggestion = null;
+
+function displayLibrarySuggestion(data) {
+    const container = document.getElementById('library-suggestion');
+    
+    if (data.found) {
+        // Rule found in library
+        container.innerHTML = `
+            <div class="bg-green-50 border border-green-200 rounded-lg p-4">
+                <div class="flex items-start justify-between">
+                    <div>
+                        <h3 class="font-semibold text-green-900">✓ Rule Found in Library</h3>
+                        <p class="text-sm text-green-800 mt-1">${escapeHtml(data.rule.description)}</p>
+                        <div class="mt-2 text-sm text-green-700">
+                            <span class="font-medium">Match on columns:</span> ${data.rule.columns.join(', ')}
+                        </div>
+                    </div>
+                    <button onclick="applyLibraryRule()" class="px-3 py-1.5 bg-green-600 text-white text-sm rounded-lg hover:bg-green-700">
+                        Apply Rule
+                    </button>
+                </div>
+            </div>
+        `;
+        currentSuggestion = data.rule;
+    } else if (data.suggestion) {
+        // Auto-suggestion - store in variable, don't stringify in HTML
+        currentSuggestion = data.suggestion;
+        container.innerHTML = `
+            <div class="bg-amber-50 border border-amber-200 rounded-lg p-4">
+                <div class="flex items-start justify-between">
+                    <div>
+                        <h3 class="font-semibold text-amber-900">💡 Suggested Rule</h3>
+                        <p class="text-sm text-amber-800 mt-1">${escapeHtml(data.suggestion.description)}</p>
+                        <div class="mt-2 text-sm text-amber-700">
+                            <span class="font-medium">Match on columns:</span> ${data.suggestion.columns.join(', ')}
+                        </div>
+                    </div>
+                    <div class="flex gap-2">
+                        <button onclick="applyCurrentSuggestion()" class="px-3 py-1.5 bg-amber-600 text-white text-sm rounded-lg hover:bg-amber-700">
+                            Try This
+                        </button>
+                        <button onclick="showSaveCurrentRuleForm()" class="px-3 py-1.5 bg-white text-amber-700 border border-amber-300 text-sm rounded-lg hover:bg-amber-50">
+                            Save to Library
+                        </button>
+                    </div>
+                </div>
+            </div>
+        `;
+    } else {
+        // No suggestion
+        container.innerHTML = `
+            <div class="bg-slate-50 border border-slate-200 rounded-lg p-4">
+                <p class="text-slate-600">No matching rule found in library.</p>
+                <p class="text-sm text-slate-500 mt-1">Select columns manually below to create a custom rule.</p>
+            </div>
+        `;
+        currentSuggestion = null;
+    }
+    
+    container.classList.remove('hidden');
+}
+
+function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+}
+
+function applyLibraryRule() {
+    fetch('/api/mappings/tables/{{ mapping.id }}/apply-rule', {
+        method: 'POST'
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.applied) {
+            showStatus('Rule applied! Columns selected.');
+            // Set criteria
+            selectedCriteria = data.rule.columns || [];
+            renderSelectedCriteria();
+        } else {
+            showStatus(data.error, true);
+        }
+    })
+    .catch(e => showStatus('Error: ' + e.message, true));
+}
+
+function applyCurrentSuggestion() {
+    if (!currentSuggestion) return;
+    
+    // Set criteria from suggestion
+    selectedCriteria = currentSuggestion.columns || [];
+    renderSelectedCriteria();
+    showStatus('Suggestion applied! Click Preview to test.');
+}
+
+function showSaveCurrentRuleForm() {
+    if (!currentSuggestion) return;
+    
+    const container = document.getElementById('library-suggestion');
+    
+    container.innerHTML = `
+        <div class="bg-blue-50 border border-blue-200 rounded-lg p-4">
+            <h3 class="font-semibold text-blue-900 mb-3">Save Rule to Library</h3>
+            <div class="space-y-3">
+                <div>
+                    <label class="block text-sm font-medium text-blue-800 mb-1">Table Pattern</label>
+                    <input type="text" id="rule-pattern" value="{{ mapping.target_table }}" 
+                           class="w-full px-3 py-2 border border-blue-300 rounded-lg text-sm">
+                    <p class="text-xs text-blue-600 mt-1">Use * for wildcard (e.g., account_*)</p>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-blue-800 mb-1">Description</label>
+                    <input type="text" id="rule-description" value="${escapeHtml(currentSuggestion.description)}" 
+                           class="w-full px-3 py-2 border border-blue-300 rounded-lg text-sm">
+                </div>
+                <div class="flex gap-2 pt-2">
+                    <button onclick="saveRuleToLibrary()" class="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">
+                        Save Rule
+                    </button>
+                    <button onclick="document.getElementById('library-suggestion').classList.add('hidden')" class="px-4 py-2 text-blue-700 hover:bg-blue-100 rounded-lg">
+                        Cancel
+                    </button>
+                </div>
+            </div>
+        </div>
+    `;
+}
+
+function saveRuleToLibrary() {
+    const cols = getSelectedMatchColumns();
+    const pattern = document.getElementById('rule-pattern').value;
+    const description = document.getElementById('rule-description').value;
+    
+    if (!pattern || cols.length === 0) {
+        showStatus('Please select criteria and provide a pattern', true);
+        return;
+    }
+    
+    fetch('/api/mappings/matching-rules', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+            table_pattern: pattern,
+            columns: cols,
+            description: description
+        })
+    })
+    .then(r => r.json())
+    .then(data => {
+        showStatus('Rule saved to library!');
+        document.getElementById('library-suggestion').classList.add('hidden');
+    })
+    .catch(e => showStatus('Error: ' + e.message, true));
+}
+
+// Auto-check library on page load if no matching criteria set
+{% if not mapping.matching_columns %}
+document.addEventListener('DOMContentLoaded', function() {
+    checkLibraryForRule();
+});
+{% endif %}
 </script>
 {% endblock %}

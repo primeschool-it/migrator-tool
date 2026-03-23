@@ -20,9 +20,12 @@ class TableMapping(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"))
     
-    source_table: Mapped[str] = mapped_column(String(255))
+    source_table: Mapped[Optional[str]] = mapped_column(String(255), default=None, nullable=True)
     target_table: Mapped[str] = mapped_column(String(255))
     skip: Mapped[bool] = mapped_column(Boolean, default=False)
+    
+    # Table type detection
+    is_m2m: Mapped[bool] = mapped_column(Boolean, default=False)  # Many-to-many linking table
     
     # Matching columns for ID mapping
     matching_columns: Mapped[Optional[List[str]]] = mapped_column(JSON, default=None)

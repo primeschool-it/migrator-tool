@@ -21,9 +21,9 @@
     <div class="flex flex-wrap gap-3 mb-6">
         <button onclick="loadBothDatabases()" class="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 flex items-center gap-2">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/>
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
             </svg>
-            Map Sync Tables
+            Refresh from Database
         </button>
         <button onclick="autoMapAll()" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 flex items-center gap-2">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -55,40 +55,61 @@
     <!-- Statistics -->
     {% if stats %}
     <div class="grid grid-cols-1 md:grid-cols-5 gap-4 mb-6">
+        <!-- Database counts (all tables including M2M) -->
         <div class="bg-white rounded-lg p-4 border border-slate-200">
-            <div class="text-2xl font-bold text-slate-900">{{ stats.total_target }}</div>
-            <div class="text-sm text-slate-500">Target Tables</div>
+            <div class="text-2xl font-bold text-blue-600">{{ stats.total_source }}</div>
+            <div class="text-sm text-slate-500">Source DB ({{ project.source_version }})</div>
         </div>
         <div class="bg-white rounded-lg p-4 border border-slate-200">
+            <div class="text-2xl font-bold text-indigo-600">{{ stats.total_target }}</div>
+            <div class="text-sm text-slate-500">Target DB ({{ project.target_version }})</div>
+        </div>
+        <!-- Regular tables mapping progress (excluding M2M) -->
+        <div class="bg-white rounded-lg p-4 border border-slate-200">
             <div class="text-2xl font-bold text-green-600">{{ stats.matched }}</div>
-            <div class="text-sm text-slate-500">With Source</div>
+            <div class="text-sm text-slate-500">Mapped (excl. M2M)</div>
         </div>
         <div class="bg-white rounded-lg p-4 border border-slate-200">
             <div class="text-2xl font-bold text-amber-600">{{ stats.unmatched_target }}</div>
-            <div class="text-sm text-slate-500">Need Mapping</div>
+            <div class="text-sm text-slate-500">Unmapped (excl. M2M)</div>
         </div>
         <div class="bg-white rounded-lg p-4 border border-slate-200">
             <div class="text-2xl font-bold text-slate-400">{{ stats.skipped }}</div>
             <div class="text-sm text-slate-500">Skipped</div>
         </div>
-        <div class="bg-white rounded-lg p-4 border border-slate-200">
-            <div class="text-2xl font-bold text-blue-600">{{ stats.total_source }}</div>
-            <div class="text-sm text-slate-500">Source Tables</div>
-        </div>
     </div>
     {% endif %}
 
-    <!-- Filter Tabs -->
+    <!-- Search and Filter -->
     {% if mappings %}
+    <div class="flex flex-col sm:flex-row gap-4 mb-4">
+        <!-- Search Box -->
+        <div class="relative flex-1">
+            <svg class="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+            </svg>
+            <input type="text" 
+                   id="table-search" 
+                   placeholder="Search tables..." 
+                   oninput="searchTables(this.value)"
+                   class="w-full pl-10 pr-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
+        </div>
+        <div id="search-results" class="text-sm text-slate-500 self-center"></div>
+    </div>
+
+    <!-- Filter Tabs -->
     <div class="flex gap-2 mb-4 border-b border-slate-200">
         <button onclick="filterTables('all')" class="px-4 py-2 text-sm font-medium text-indigo-600 border-b-2 border-indigo-600" id="tab-all">
-            All ({{ mappings|length }})
+            All ({{ stats.regular_count }})
         </button>
         <button onclick="filterTables('matched')" class="px-4 py-2 text-sm font-medium text-slate-500 hover:text-slate-700" id="tab-matched">
-            With Source
+            Mapped
         </button>
         <button onclick="filterTables('unmapped')" class="px-4 py-2 text-sm font-medium text-slate-500 hover:text-slate-700" id="tab-unmapped">
-            Need Mapping
+            Unmapped
+        </button>
+        <button onclick="filterTables('m2m')" class="px-4 py-2 text-sm font-medium text-purple-600 hover:text-purple-700" id="tab-m2m">
+            M2M ({{ stats.m2m_count }})
         </button>
         <button onclick="filterTables('skipped')" class="px-4 py-2 text-sm font-medium text-slate-500 hover:text-slate-700" id="tab-skipped">
             Skipped
@@ -111,21 +132,40 @@
         
         <div id="tables-list" class="divide-y divide-slate-200">
             {% for mapping in mappings %}
-            <div class="table-row p-4 hover:bg-slate-50 transition-colors {% if mapping.skip %}opacity-50 skipped{% elif mapping.source_table %}matched{% else %}unmapped{% endif %}" 
-                 data-status="{% if mapping.skip %}skipped{% elif mapping.source_table %}matched{% else %}unmapped{% endif %}"
+            {%- if mapping.is_m2m -%}
+            <div class="table-row p-4 hover:bg-slate-50 transition-colors m2m" 
+                 data-status="m2m"
                  data-id="{{ mapping.id }}">
+            {%- elif mapping.skip -%}
+            <div class="table-row p-4 hover:bg-slate-50 transition-colors skipped" 
+                 data-status="skipped"
+                 data-id="{{ mapping.id }}">
+            {%- elif mapping.source_table -%}
+            <div class="table-row p-4 hover:bg-slate-50 transition-colors matched" 
+                 data-status="matched"
+                 data-id="{{ mapping.id }}">
+            {%- else -%}
+            <div class="table-row p-4 hover:bg-slate-50 transition-colors unmapped" 
+                 data-status="unmapped"
+                 data-id="{{ mapping.id }}">
+            {%- endif -%}
                 <div class="grid grid-cols-12 gap-4 items-center">
                     <!-- Checkbox -->
                     <div class="col-span-1">
+                        {% if mapping.id > 0 %}
                         <input type="checkbox" class="row-checkbox w-4 h-4 text-indigo-600 rounded" 
                                value="{{ mapping.id }}" onchange="updateSelection()">
+                        {% endif %}
                     </div>
                     
                     <!-- Target First -->
                     <div class="col-span-4">
                         <div class="flex items-center gap-2">
-                            <span class="w-2 h-2 rounded-full {% if mapping.skip %}bg-slate-300{% else %}bg-blue-500{% endif %}"></span>
+                            <span class="w-2 h-2 rounded-full {% if mapping.skip %}bg-slate-300{% elif mapping.is_m2m %}bg-purple-500{% else %}bg-blue-500{% endif %}"></span>
                             <span class="font-medium {% if mapping.skip %}text-slate-500 line-through{% else %}text-slate-900{% endif %}">{{ mapping.target_table }}</span>
+                            {% if mapping.is_m2m %}
+                            <span class="px-1.5 py-0.5 bg-purple-100 text-purple-700 text-xs rounded" title="Many-to-Many linking table">M2M</span>
+                            {% endif %}
                         </div>
                     </div>
                     
@@ -160,6 +200,7 @@
                     
                     <!-- Actions -->
                     <div class="col-span-1 flex gap-1">
+                        {% if mapping.id > 0 %}
                         <a href="/projects/{{ project.id }}/tables/{{ mapping.id }}/edit" class="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded" title="Edit Mapping">
                             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/>
@@ -178,6 +219,13 @@
                             </svg>
                             {% endif %}
                         </button>
+                        {% else %}
+                        <span class="p-1.5 text-slate-300" title="Not mapped yet">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                            </svg>
+                        </span>
+                        {% endif %}
                     </div>
                 </div>
             </div>
@@ -201,8 +249,20 @@ let selectedIds = new Set();
 function showStatus(message, isError = false) {
     const el = document.getElementById('status-message');
     const bgClass = isError ? 'bg-red-50 text-red-700 border-red-200' : 'bg-green-50 text-green-700 border-green-200';
-    el.innerHTML = `<div class="p-4 ${bgClass} border rounded-lg mb-6">${message}</div>`;
-    setTimeout(() => el.innerHTML = '', 3000);
+    el.innerHTML = `
+        <div class="p-4 ${bgClass} border rounded-lg mb-6 flex items-start justify-between">
+            <span class="break-all">${message}</span>
+            <button onclick="clearStatus()" class="ml-4 text-sm opacity-60 hover:opacity-100">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+                </svg>
+            </button>
+        </div>
+    `;
+}
+
+function clearStatus() {
+    document.getElementById('status-message').innerHTML = '';
 }
 
 function updateSelection() {
@@ -262,7 +322,7 @@ function toggleSkip(mappingId) {
 function loadBothDatabases() {
     const btn = document.querySelector('button[onclick="loadBothDatabases()"]');
     btn.disabled = true;
-    btn.innerHTML = '<span class="animate-spin">⟳</span> Loading...';
+    btn.innerHTML = '<span class="animate-spin">⟳</span> Refreshing...';
     
     fetch('/api/projects/{{ project.id }}/tables/load-both', { method: 'POST' })
         .then(r => r.json())
@@ -270,14 +330,15 @@ function loadBothDatabases() {
             if (data.error) {
                 showStatus('Error: ' + data.error, true);
             } else {
-                showStatus(`Created ${data.mappings_created} mappings`);
+                const msg = `New tables: ${data.mappings_created}, New columns: ${data.columns_added}`;
+                showStatus(msg);
                 setTimeout(() => location.reload(), 1000);
             }
         })
         .catch(e => showStatus('Error: ' + e.message, true))
         .finally(() => {
             btn.disabled = false;
-            btn.innerHTML = 'Map Sync Tables';
+            btn.innerHTML = 'Refresh from Database';
         });
 }
 
@@ -292,7 +353,7 @@ function autoMapAll() {
             if (data.error) {
                 showStatus(data.error, true);
             } else {
-                showStatus(`Auto-mapped ${data.mapped} tables`);
+                showStatus(`Matched ${data.tables_matched} tables, mapped ${data.columns_mapped} tables`);
                 setTimeout(() => location.reload(), 1000);
             }
         })
@@ -303,27 +364,81 @@ function autoMapAll() {
         });
 }
 
-function filterTables(filter) {
-    currentFilter = filter;
+let currentSearch = '';
+
+function searchTables(query) {
+    currentSearch = query.toLowerCase().trim();
+    applyFilters();
+}
+
+function applyFilters() {
+    const rows = document.querySelectorAll('.table-row');
+    let visibleCount = 0;
     
-    // Update tab styles
-    ['all', 'matched', 'unmapped', 'skipped'].forEach(t => {
-        const tab = document.getElementById('tab-' + t);
-        if (t === filter) {
-            tab.className = 'px-4 py-2 text-sm font-medium text-indigo-600 border-b-2 border-indigo-600';
+    rows.forEach(row => {
+        // Get table names from the row
+        const targetTable = row.querySelector('.col-span-4 span.font-medium, .col-span-4 span.italic')?.textContent.toLowerCase() || '';
+        const sourceTableEl = row.querySelectorAll('.col-span-4')[1]?.querySelector('span.font-medium')?.textContent.toLowerCase() || '';
+        
+        // Check status filter
+        let statusMatch = false;
+        if (currentFilter === 'all') {
+            // Show all non-M2M tables
+            statusMatch = row.dataset.status !== 'm2m';
+        } else if (currentFilter === 'm2m') {
+            // Show only M2M tables
+            statusMatch = row.dataset.status === 'm2m';
         } else {
-            tab.className = 'px-4 py-2 text-sm font-medium text-slate-500 hover:text-slate-700';
+            // Show specific status (matched, unmapped, skipped) - exclude M2M
+            statusMatch = row.dataset.status === currentFilter && row.dataset.status !== 'm2m';
         }
-    });
-    
-    // Filter rows
-    document.querySelectorAll('.table-row').forEach(row => {
-        if (filter === 'all' || row.dataset.status === filter) {
+        
+        // Check search filter
+        const searchMatch = !currentSearch || 
+                           targetTable.includes(currentSearch) || 
+                           sourceTableEl.includes(currentSearch);
+        
+        if (statusMatch && searchMatch) {
             row.style.display = '';
+            visibleCount++;
         } else {
             row.style.display = 'none';
         }
     });
+    
+    // Update results count
+    const resultsEl = document.getElementById('search-results');
+    if (resultsEl) {
+        if (currentSearch) {
+            resultsEl.textContent = `Showing ${visibleCount} tables`;
+        } else {
+            resultsEl.textContent = '';
+        }
+    }
+}
+
+function filterTables(filter) {
+    currentFilter = filter;
+    
+    // Update tab styles
+    const tabClasses = {
+        'all': 'px-4 py-2 text-sm font-medium text-indigo-600 border-b-2 border-indigo-600',
+        'matched': 'px-4 py-2 text-sm font-medium text-green-600 border-b-2 border-green-600',
+        'unmapped': 'px-4 py-2 text-sm font-medium text-amber-600 border-b-2 border-amber-600',
+        'm2m': 'px-4 py-2 text-sm font-medium text-purple-600 border-b-2 border-purple-600',
+        'skipped': 'px-4 py-2 text-sm font-medium text-slate-500 border-b-2 border-slate-400'
+    };
+    
+    const defaultClass = 'px-4 py-2 text-sm font-medium text-slate-500 hover:text-slate-700';
+    
+    ['all', 'matched', 'unmapped', 'm2m', 'skipped'].forEach(t => {
+        const tab = document.getElementById('tab-' + t);
+        if (tab) {
+            tab.className = (t === filter) ? tabClasses[t] : defaultClass;
+        }
+    });
+    
+    applyFilters();
 }
 </script>
 {% endblock %}
