@@ -852,10 +852,13 @@ async function runMigration(dryRun = false) {
         return;
     }
     
-    const btn = document.querySelector('button[onclick="runMigration()"]');
+    // Find the button that was clicked
+    const btn = dryRun 
+        ? document.querySelector('button[onclick="runMigration(true)"]')
+        : document.querySelector('button[onclick="runMigration()"]');
     const originalText = btn.innerHTML;
     btn.disabled = true;
-    btn.innerHTML = '<span class="animate-spin">⟳</span> Migrating...';
+    btn.innerHTML = '<span class="animate-spin">⟳</span> ' + (dryRun ? 'Testing...' : 'Migrating...');
     
     try {
         const response = await fetch(`/api/mappings/tables/{{ mapping.id }}/migrate?dry_run=${dryRun}`, {
