@@ -568,27 +568,29 @@ async def migrate_single_table(
                 if has_legacy_id:
                     values['x_legacy_id'] = source_id
                 
-                if target_id and not dry_run:
-                    # UPDATE existing record
-                    set_clause = ', '.join([f'"{k}" = ${i+1}' for i, k in enumerate(values.keys())])
-                    params = list(values.values()) + [target_id]
-                    
-                    await target_db.execute(
-                        f'UPDATE "{mapping.target_table}" SET {set_clause} WHERE id = ${len(params)}',
-                        *params
-                    )
-                    stats['updated'] += 1
-                    
-                elif not target_id and not dry_run:
-                    # INSERT new record
-                    cols = ', '.join([f'"{k}"' for k in values.keys()])
-                    placeholders = ', '.join([f'${i+1}' for i in range(len(values))])
-                    
-                    await target_db.execute(
-                        f'INSERT INTO "{mapping.target_table}" ({cols}) VALUES ({placeholders})',
-                        *values.values()
-                    )
-                    stats['inserted'] += 1
+                if not dry_run:
+                    async with target_db.transaction() as conn:
+                        if target_id:
+                            # UPDATE existing record
+                            set_clause = ', '.join([f'"{k}" = ${i+1}' for i, k in enumerate(values.keys())])
+                            params = list(values.values()) + [target_id]
+                            
+                            await conn.execute(
+                                f'UPDATE "{mapping.target_table}" SET {set_clause} WHERE id = ${len(params)}',
+                                *params
+                            )
+                            stats['updated'] += 1
+                            
+                        else:
+                            # INSERT new record
+                            cols = ', '.join([f'"{k}"' for k in values.keys()])
+                            placeholders = ', '.join([f'${i+1}' for i in range(len(values))])
+                            
+                            await conn.execute(
+                                f'INSERT INTO "{mapping.target_table}" ({cols}) VALUES ({placeholders})',
+                                *values.values()
+                            )
+                            stats['inserted'] += 1
                 else:
                     # Dry run - just count
                     if target_id:
