@@ -59,12 +59,6 @@
                 Auto-Map Columns
             </button>
             {% if mapping.source_table %}
-            {% if 'x_legacy_id' not in target_columns %}
-            <div class="w-full mt-2 p-3 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-800">
-                <strong>Tip:</strong> Add <code>x_legacy_id</code> column to target table to track source IDs:
-                <br><code>ALTER TABLE {{ mapping.target_table }} ADD COLUMN x_legacy_id INTEGER;</code>
-            </div>
-            {% endif %}
             <button onclick="runMigration()" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 flex items-center gap-2">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/>

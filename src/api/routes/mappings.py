@@ -514,10 +514,21 @@ async def migrate_single_table(
             if cm.source_column:
                 source_to_target[cm.source_column] = cm.target_column
         
-        # Check for x_legacy_id column in target
+        # Check for x_legacy_id column in target, create if missing
         target_cols = await target_db.get_columns(mapping.target_table)
         target_col_names = {c['column_name'] for c in target_cols}
         has_legacy_id = 'x_legacy_id' in target_col_names
+        
+        if not has_legacy_id and not dry_run:
+            # Auto-create the x_legacy_id column
+            try:
+                await target_db.execute(
+                    f'ALTER TABLE "{mapping.target_table}" ADD COLUMN x_legacy_id INTEGER'
+                )
+                has_legacy_id = True
+            except Exception as e:
+                # Column might already exist or other error - continue without it
+                pass
         
         # Get source data
         source_cols_str = ', '.join(f'"{c}"' for c in source_to_target.keys())
