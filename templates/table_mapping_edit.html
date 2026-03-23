@@ -827,7 +827,7 @@ function filterMatcherStatus(status) {
     });
 }
 
-async async function saveManualMatches() {
+async function saveManualMatches() {
     try {
         const response = await fetch('/api/mappings/tables/{{ mapping.id }}/store-matches', {
             method: 'POST',
