@@ -396,8 +396,13 @@
 function showStatus(message, isError = false) {
     const el = document.getElementById('table-status');
     const bgClass = isError ? 'bg-red-50 text-red-700 border-red-200' : 'bg-green-50 text-green-700 border-green-200';
-    el.innerHTML = `<div class="mt-4 p-4 ${bgClass} border rounded-lg">${message}</div>`;
-    setTimeout(() => el.innerHTML = '', 3000);
+    const icon = isError ? '❌ ' : '✓ ';
+    el.innerHTML = `<div class="mt-4 p-4 ${bgClass} border rounded-lg">${icon}${message}</div>`;
+    
+    // Don't auto-hide errors, only success messages
+    if (!isError) {
+        setTimeout(() => el.innerHTML = '', 5000);
+    }
 }
 
 function saveTableMapping() {
@@ -836,7 +841,9 @@ async async function saveManualMatches() {
         const data = await response.json();
         
         if (data.error) {
+            console.error('Migration error:', data.error);
             showStatus(data.error, true);
+            alert('Error: ' + data.error);
         } else {
             showStatus(`Saved ${data.stored} matches!`);
             closeInteractiveMatcher();
@@ -848,6 +855,8 @@ async async function saveManualMatches() {
 }
 
 async function runMigration(dryRun = false) {
+    console.log('runMigration called, dryRun:', dryRun);
+    
     if (!confirm(dryRun ? 'Run dry run migration?' : 'WARNING: This will modify data in the target database. Continue?')) {
         return;
     }
@@ -856,9 +865,17 @@ async function runMigration(dryRun = false) {
     const btn = dryRun 
         ? document.querySelector('button[onclick="runMigration(true)"]')
         : document.querySelector('button[onclick="runMigration()"]');
+    
+    if (!btn) {
+        console.error('Button not found!');
+        return;
+    }
+    
     const originalText = btn.innerHTML;
     btn.disabled = true;
     btn.innerHTML = '<span class="animate-spin">⟳</span> ' + (dryRun ? 'Testing...' : 'Migrating...');
+    
+    console.log('Starting migration...');
     
     try {
         const response = await fetch(`/api/mappings/tables/{{ mapping.id }}/migrate?dry_run=${dryRun}`, {
@@ -866,20 +883,24 @@ async function runMigration(dryRun = false) {
         });
         
         const data = await response.json();
+        console.log('Migration response:', data);
         
         if (data.error) {
             showStatus(data.error, true);
         } else {
             const mode = dryRun ? 'DRY RUN' : 'MIGRATION';
-            const msg = `${mode} Complete! Inserted: ${data.inserted}, Updated: ${data.updated}, Skipped: ${data.skipped} (${data.elapsed_seconds}s)`;
+            const msg = `${mode} Complete!<br>Inserted: ${data.inserted}, Updated: ${data.updated}, Skipped: ${data.skipped}<br>Time: ${data.elapsed_seconds}s`;
+            console.log('Showing status:', msg);
             showStatus(msg);
+            alert(`${mode} Complete!\nInserted: ${data.inserted}\nUpdated: ${data.updated}\nSkipped: ${data.skipped}`);
             
             if (data.errors && data.errors.length > 0) {
                 console.error('Migration errors:', data.errors);
             }
         }
     } catch (e) {
-        showStatus('Migration error: ' + e.message, true);
+        console.error('Migration exception:', e);
+        showStatus('Error: ' + e.message + '<br><small>Check browser console for details</small>', true);
     } finally {
         btn.disabled = false;
         btn.innerHTML = originalText;
