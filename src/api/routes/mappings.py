@@ -447,6 +447,7 @@ async def clear_matches(
 async def migrate_single_table(
     mapping_id: int,
     dry_run: bool = False,
+    disable_constraints: bool = False,
     db: AsyncSession = Depends(get_db)
 ):
     """Migrate data for a single table."""
@@ -547,6 +548,33 @@ async def migrate_single_table(
             'errors': []
         }
         
+        # Disable constraints if requested (for circular dependencies)
+        constraints_disabled = False
+        if disable_constraints and not dry_run:
+            try:
+                # Get all FK constraints for this table
+                fk_rows = await target_db.fetch(
+                    """
+                    SELECT conname 
+                    FROM pg_constraint 
+                    WHERE conrelid = (SELECT oid FROM pg_class WHERE relname = $1)
+                    AND contype = 'f'
+                    """,
+                    mapping.target_table
+                )
+                disabled_constraints = [row['conname'] for row in fk_rows]
+                
+                # Disable each constraint
+                for constraint in disabled_constraints:
+                    await target_db.execute(
+                        f'ALTER TABLE "{mapping.target_table}" DISABLE TRIGGER ALL'
+                    )
+                
+                constraints_disabled = True
+                stats['constraints_disabled'] = True
+            except Exception as e:
+                stats['errors'].append(f"Could not disable constraints: {str(e)}")
+        
         # Process each source row
         for row in source_rows:
             try:
@@ -603,6 +631,16 @@ async def migrate_single_table(
                 error_msg = str(e)
                 stats['errors'].append(f"Row {row.get('id')}: {error_msg}")
                 stats['skipped'] += 1
+        
+        # Re-enable constraints if they were disabled
+        if constraints_disabled:
+            try:
+                await target_db.execute(
+                    f'ALTER TABLE "{mapping.target_table}" ENABLE TRIGGER ALL'
+                )
+                stats['constraints_reenabled'] = True
+            except Exception as e:
+                stats['errors'].append(f"Could not re-enable constraints: {str(e)}")
         
         await source_db.disconnect()
         await target_db.disconnect()
