@@ -578,6 +578,17 @@ async def migrate_single_table(
             except Exception as e:
                 stats['warnings'] = stats.get('warnings', []) + [f"Could not get constraints: {str(e)[:80]}"]
         
+        # Get existing target IDs to check for duplicates
+        existing_target_ids = set()
+        if not dry_run:
+            try:
+                target_id_rows = await target_db.fetch(
+                    f'SELECT id FROM "{mapping.target_table}"'
+                )
+                existing_target_ids = {row['id'] for row in target_id_rows}
+            except Exception:
+                pass  # Continue anyway
+        
         # Process each source row
         if not dry_run:
             for row in source_rows:
@@ -591,6 +602,12 @@ async def migrate_single_table(
                             target_id = int(tid)
                             break
                     
+                    # Also check if target record with same ID exists (by x_legacy_id or direct ID match)
+                    if target_id is None:
+                        # Check if record exists by ID directly
+                        if source_id in existing_target_ids:
+                            target_id = source_id
+                    
                     # Build value mapping
                     values = {}
                     for src_col, tgt_col in source_to_target.items():
@@ -601,24 +618,27 @@ async def migrate_single_table(
                         values['x_legacy_id'] = source_id
                     
                     if target_id:
-                        # UPDATE existing record
-                        set_clause = ', '.join([f'"{k}" = ${i+1}' for i, k in enumerate(values.keys())])
-                        params = list(values.values()) + [target_id]
-                        
-                        await target_db.execute(
-                            f'UPDATE "{mapping.target_table}" SET {set_clause} WHERE id = ${len(params)}',
-                            *params
-                        )
+                        # UPDATE existing record (don't update the ID!)
+                        values_without_id = {k: v for k, v in values.items() if k != 'id'}
+                        if values_without_id:
+                            set_clause = ', '.join([f'"{k}" = ${i+1}' for i, k in enumerate(values_without_id.keys())])
+                            params = list(values_without_id.values()) + [target_id]
+                            
+                            await target_db.execute(
+                                f'UPDATE "{mapping.target_table}" SET {set_clause} WHERE id = ${len(params)}',
+                                *params
+                            )
                         stats['updated'] += 1
                         
                     else:
-                        # INSERT new record
-                        cols = ', '.join([f'"{k}"' for k in values.keys()])
-                        placeholders = ', '.join([f'${i+1}' for i in range(len(values))])
+                        # INSERT new record - let DB assign new ID if source ID exists
+                        cols = ', '.join([f'"{k}"' for k in values.keys() if k != 'id'])
+                        placeholders = ', '.join([f'${i+1}' for i in range(len([k for k in values.keys() if k != 'id']))])
+                        insert_values = [v for k, v in values.items() if k != 'id']
                         
                         await target_db.execute(
                             f'INSERT INTO "{mapping.target_table}" ({cols}) VALUES ({placeholders})',
-                            *values.values()
+                            *insert_values
                         )
                         stats['inserted'] += 1
                         
