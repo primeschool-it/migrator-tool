@@ -10,6 +10,7 @@ from src.db.base import Base
 
 if TYPE_CHECKING:
     from src.models.mapping import TableMapping, ColumnMapping
+    from src.models.workflow import MigrationWorkflow
 
 
 class Project(Base):
@@ -71,6 +72,13 @@ class Project(Base):
     table_mappings: Mapped[List["TableMapping"]] = relationship(
         "TableMapping",
         back_populates="project",
+        cascade="all, delete-orphan",
+        lazy="selectin"
+    )
+    workflow: Mapped[Optional["MigrationWorkflow"]] = relationship(
+        "MigrationWorkflow",
+        back_populates="project",
+        uselist=False,
         cascade="all, delete-orphan",
         lazy="selectin"
     )
