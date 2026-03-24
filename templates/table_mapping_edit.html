@@ -59,17 +59,6 @@
                 Auto-Map Columns
             </button>
             {% if mapping.source_table %}
-            <!-- Constraint handling option -->
-            <div class="w-full mb-3">
-                <label class="flex items-center gap-2 p-3 bg-amber-50 border border-amber-200 rounded-lg cursor-pointer hover:bg-amber-100">
-                    <input type="checkbox" id="disable-constraints" class="w-4 h-4 text-amber-600 rounded border-amber-300 focus:ring-amber-500">
-                    <div>
-                        <span class="font-medium text-amber-900">Disable Foreign Key Constraints</span>
-                        <p class="text-sm text-amber-700">Use this for circular dependencies (e.g., res_users ↔ res_partner). Constraints are re-enabled after migration.</p>
-                    </div>
-                </label>
-            </div>
-            
             <button onclick="runMigrationDirect(false)" id="migrate-btn" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 flex items-center gap-2">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/>
@@ -124,9 +113,9 @@
                 Analyzing results...
             </div>
             
-            <!-- Constraints Warning -->
-            <div id="result-constraints" class="hidden mb-3 p-3 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-800">
-                <strong>⚠️ Constraints were temporarily disabled during migration and re-enabled after.</strong>
+            <!-- Constraints Info -->
+            <div id="result-constraints" class="hidden mb-3 p-3 bg-blue-50 border border-blue-200 rounded-lg text-sm text-blue-800">
+                <strong>ℹ️ Foreign key checks were deferred to allow circular dependencies.</strong>
             </div>
             
             <!-- Errors Section -->
@@ -941,10 +930,7 @@ async function runMigrationDirect(dryRun = false) {
     console.log('Starting migration...');
     
     try {
-        // Check if disable constraints is checked
-        const disableConstraints = document.getElementById('disable-constraints')?.checked || false;
-        
-        const response = await fetch(`/api/mappings/tables/{{ mapping.id }}/migrate?dry_run=${dryRun}&disable_constraints=${disableConstraints}`, {
+        const response = await fetch(`/api/mappings/tables/{{ mapping.id }}/migrate?dry_run=${dryRun}`, {
             method: 'POST'
         });
         
@@ -1023,9 +1009,9 @@ function showMigrationResults(data, dryRun, isError) {
         ? 'px-2 py-1 bg-blue-100 text-blue-700 rounded text-xs font-medium'
         : 'px-2 py-1 bg-green-100 text-green-700 rounded text-xs font-medium';
     
-    // Show constraints warning if applicable
+    // Show constraints info if applicable
     const constraintsDiv = document.getElementById('result-constraints');
-    if (data.constraints_disabled) {
+    if (data.constraints_deferred) {
         constraintsDiv.classList.remove('hidden');
     } else {
         constraintsDiv.classList.add('hidden');

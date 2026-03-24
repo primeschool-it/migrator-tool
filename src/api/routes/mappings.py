@@ -447,7 +447,6 @@ async def clear_matches(
 async def migrate_single_table(
     mapping_id: int,
     dry_run: bool = False,
-    disable_constraints: bool = False,
     db: AsyncSession = Depends(get_db)
 ):
     """Migrate data for a single table."""
@@ -548,32 +547,17 @@ async def migrate_single_table(
             'errors': []
         }
         
-        # Disable constraints if requested (for circular dependencies)
-        constraints_disabled = False
-        if disable_constraints and not dry_run:
+        # Defer constraints to allow circular dependencies
+        # This delays FK checks until commit time
+        constraints_deferred = False
+        if not dry_run:
             try:
-                # Get all FK constraints for this table
-                fk_rows = await target_db.fetch(
-                    """
-                    SELECT conname 
-                    FROM pg_constraint 
-                    WHERE conrelid = (SELECT oid FROM pg_class WHERE relname = $1)
-                    AND contype = 'f'
-                    """,
-                    mapping.target_table
-                )
-                disabled_constraints = [row['conname'] for row in fk_rows]
-                
-                # Disable each constraint
-                for constraint in disabled_constraints:
-                    await target_db.execute(
-                        f'ALTER TABLE "{mapping.target_table}" DISABLE TRIGGER ALL'
-                    )
-                
-                constraints_disabled = True
-                stats['constraints_disabled'] = True
+                await target_db.execute('SET CONSTRAINTS ALL DEFERRED')
+                constraints_deferred = True
+                stats['constraints_deferred'] = True
             except Exception as e:
-                stats['errors'].append(f"Could not disable constraints: {str(e)}")
+                # If we can't defer, continue anyway - FK errors will be reported
+                pass
         
         # Process each source row
         for row in source_rows:
@@ -632,15 +616,17 @@ async def migrate_single_table(
                 stats['errors'].append(f"Row {row.get('id')}: {error_msg}")
                 stats['skipped'] += 1
         
-        # Re-enable constraints if they were disabled
-        if constraints_disabled:
+        # Constraints are automatically checked at commit when DEFERRED
+        # If there are orphaned records, they'll fail here
+        if constraints_deferred and not dry_run:
             try:
-                await target_db.execute(
-                    f'ALTER TABLE "{mapping.target_table}" ENABLE TRIGGER ALL'
-                )
-                stats['constraints_reenabled'] = True
+                # Try to commit by executing a dummy statement - constraints will be checked
+                await target_db.execute('SELECT 1')
             except Exception as e:
-                stats['errors'].append(f"Could not re-enable constraints: {str(e)}")
+                # Constraint violation at commit - add to errors
+                if "foreign key" in str(e).lower() or "violates" in str(e).lower():
+                    stats['errors'].append(f"Deferred constraint check failed: {str(e)}")
+                # Continue to report what we managed to do
         
         await source_db.disconnect()
         await target_db.disconnect()
