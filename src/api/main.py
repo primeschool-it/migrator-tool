@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.config import get_settings
 from src.core.logging import configure_logging
 from src.db.session import init_db, get_db
-from src.api.routes import projects, mappings, migrations
+from src.api.routes import projects, mappings, migrations, workflow
 from src.schemas.project import ProjectCreate
 from src.repositories.project import ProjectRepository
 
@@ -48,6 +48,7 @@ def create_app() -> FastAPI:
     app.include_router(projects.router, prefix="/api/projects", tags=["projects"])
     app.include_router(mappings.router, prefix="/api/mappings", tags=["mappings"])
     app.include_router(migrations.router, prefix="/api/migrations", tags=["migrations"])
+    app.include_router(workflow.router, prefix="/api/workflow", tags=["workflow"])
     
     # Web UI routes
     @app.get("/", response_class=HTMLResponse)
@@ -487,6 +488,28 @@ def create_app() -> FastAPI:
                 "source_tables": source_tables,
                 "source_columns": source_columns,
                 "target_columns": target_columns
+            }
+        )
+    
+    @app.get("/projects/{project_id}/wizard", response_class=HTMLResponse)
+    async def migration_wizard_page(
+        request: Request,
+        project_id: int,
+        db: AsyncSession = Depends(get_db)
+    ):
+        """Migration wizard page with step-by-step workflow."""
+        from src.repositories.project import ProjectRepository
+        
+        repo = ProjectRepository(db)
+        project = await repo.get_by_id(project_id)
+        if not project:
+            return templates.TemplateResponse("404.html", {"request": request}, status_code=404)
+        
+        return templates.TemplateResponse(
+            "migration_wizard.html",
+            {
+                "request": request,
+                "project": project
             }
         )
     
