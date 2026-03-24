@@ -39,17 +39,22 @@
                     
                     <div id="stage-setup-content" class="mt-3 hidden">
                         <div class="bg-amber-50 border border-amber-200 p-4 rounded-lg">
-                            <p class="text-amber-800 text-sm">
+                            <p class="text-amber-800 text-sm" id="setup-message">
                                 Target database <strong>{{ project.target_db }}</strong> does not exist.
                             </p>
-                            <div class="mt-3 flex gap-2">
-                                <button onclick="createTargetDatabase()" class="px-3 py-1.5 bg-indigo-600 text-white text-sm rounded hover:bg-indigo-700">
-                                    Create Database
-                                </button>
-                                {% if project.template_db %}
-                                <span class="text-xs text-amber-700 self-center">Using template: {{ project.template_db }}</span>
-                                {% endif %}
-                            </div>
+                            <div class="mt-3 space-y-2">
+                                <label class="flex items-center gap-2 text-sm text-slate-700">
+                                    <input type="checkbox" id="drop-if-exists" class="rounded">
+                                    <span>Drop database if it already exists (WARNING: destructive!)</span>
+                                </label>
+                                <div class="flex gap-2">
+                                    <button onclick="createTargetDatabase()" class="px-3 py-1.5 bg-indigo-600 text-white text-sm rounded hover:bg-indigo-700">
+                                        Create Database
+                                    </button>
+                                    {% if project.template_db %}
+                                    <span class="text-xs text-amber-700 self-center">Using template: {{ project.template_db }}</span>
+                                    {% endif %}
+                                </div>
                         </div>
                     </div>
                     
@@ -314,20 +319,31 @@ function showStage(stageId, state) {
 
 async function createTargetDatabase() {
     const btn = document.querySelector('#stage-setup-content button');
+    const dropIfExists = document.getElementById('drop-if-exists')?.checked || false;
+    
+    if (dropIfExists && !confirm('WARNING: This will DROP the existing database!\n\nAll data will be lost.\n\nAre you sure?')) {
+        return;
+    }
+    
     btn.disabled = true;
-    btn.textContent = 'Creating...';
+    btn.textContent = dropIfExists ? 'Dropping & Creating...' : 'Creating...';
     
     try {
-        const response = await fetch('/api/workflow/projects/{{ project.id }}/create-database?target_db_name={{ project.target_db }}&template_db={{ project.template_db or "" }}', {
-            method: 'POST'
-        });
+        const url = `/api/workflow/projects/{{ project.id }}/create-database?target_db_name={{ project.target_db }}&template_db={{ project.template_db or "" }}&drop_if_exists=${dropIfExists}`;
+        const response = await fetch(url, {method: 'POST'});
         const data = await response.json();
         
         if (data.success) {
-            alert('Database created!');
+            alert(dropIfExists ? 'Database dropped and recreated!' : 'Database created!');
             loadProjectStatus();
         } else {
-            alert('Error: ' + data.error);
+            // Check if it's the "already exists" error
+            if (data.detail && data.detail.includes('already exists')) {
+                document.getElementById('setup-message').innerHTML = 
+                    `Target database <strong>{{ project.target_db }}</strong> already exists.`;
+                document.getElementById('drop-if-exists').parentElement.classList.add('text-red-600', 'font-medium');
+            }
+            alert('Error: ' + (data.detail || data.error));
             btn.disabled = false;
             btn.textContent = 'Create Database';
         }

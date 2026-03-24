@@ -35,6 +35,7 @@ class WorkflowService:
         project_id: int,
         target_db_name: str,
         template_db_name: Optional[str] = None,
+        drop_if_exists: bool = False,
         pg_host: str = "localhost",
         pg_port: int = 5432,
         pg_user: str = "postgres",
@@ -46,6 +47,7 @@ class WorkflowService:
         Args:
             target_db_name: Name for the new database
             template_db_name: Template database (None for empty DB)
+            drop_if_exists: If True, drop existing database before creating
         """
         workflow = await self.get_or_create_workflow(project_id)
         
@@ -66,12 +68,23 @@ class WorkflowService:
             )
             
             if existing:
-                await conn.close()
-                return {
-                    "success": False,
-                    "error": f"Database '{target_db_name}' already exists",
-                    "suggestion": "Use a different name or drop the existing database first"
-                }
+                if drop_if_exists:
+                    # Terminate existing connections and drop
+                    await conn.execute(
+                        f"""
+                        SELECT pg_terminate_backend(pid) 
+                        FROM pg_stat_activity 
+                        WHERE datname = '{target_db_name}'
+                        """
+                    )
+                    await conn.execute(f'DROP DATABASE "{target_db_name}"')
+                else:
+                    await conn.close()
+                    return {
+                        "success": False,
+                        "error": f"Database '{target_db_name}' already exists",
+                        "suggestion": "Use a different name or enable 'drop if exists'"
+                    }
             
             # Create database
             if template_db_name:

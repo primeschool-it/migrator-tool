@@ -30,6 +30,7 @@ async def create_database_step(
     project_id: int,
     target_db_name: str,
     template_db: Optional[str] = None,
+    drop_if_exists: bool = False,
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -38,6 +39,7 @@ async def create_database_step(
     Args:
         target_db_name: Name for the new database
         template_db: Template database name (optional)
+        drop_if_exists: If True, drops existing database before creating
     """
     # Get project for PG credentials
     result = await db.execute(
@@ -52,6 +54,7 @@ async def create_database_step(
         project_id=project_id,
         target_db_name=target_db_name,
         template_db_name=template_db,
+        drop_if_exists=drop_if_exists,
         pg_host=project.target_host,
         pg_port=project.target_port,
         pg_user=project.pg_superuser or project.target_user,
