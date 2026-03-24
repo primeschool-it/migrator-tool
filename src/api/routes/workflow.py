@@ -217,7 +217,7 @@ async def get_wizard_state(
     )
     project = result.scalar_one_or_none()
     
-    # Get eligible tables count
+    # Get eligible tables
     eligible_result = await db.execute(
         select(TableMapping)
         .where(
@@ -226,8 +226,10 @@ async def get_wizard_state(
             TableMapping.source_table != None,
             TableMapping.matching_columns != None
         )
+        .order_by(TableMapping.target_table)
     )
-    eligible_count = len(eligible_result.scalars().all())
+    eligible_tables = eligible_result.scalars().all()
+    eligible_table_names = [t.target_table for t in eligible_tables]
     
     return {
         "workflow": status,
@@ -237,7 +239,8 @@ async def get_wizard_state(
             "source_db": project.source_db,
             "target_db": project.target_db
         },
-        "eligible_tables": eligible_count,
+        "eligible_tables": len(eligible_tables),
+        "eligible_tables_list": eligible_table_names,
         "wizard_steps": [
             {
                 "number": 1,

@@ -17,6 +17,29 @@
         </div>
     </div>
 
+    <!-- Database Setup Banner (if DB doesn't exist) -->
+    <div id="db-setup-banner" class="hidden mb-6 p-4 bg-amber-50 border border-amber-200 rounded-lg">
+        <div class="flex items-start gap-3">
+            <svg class="w-5 h-5 text-amber-600 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
+            </svg>
+            <div class="flex-1">
+                <div class="font-medium text-amber-800">Target Database Not Found</div>
+                <p class="text-sm text-amber-700 mt-1">
+                    Target database '{{ project.target_db }}' does not exist yet.
+                </p>
+                <div class="mt-3 flex gap-3">
+                    <button onclick="createTargetDatabase()" class="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700">
+                        Create Database
+                    </button>
+                    <a href="/projects/{{ project.id }}/edit" class="px-4 py-2 text-indigo-700 hover:bg-indigo-50 rounded-lg">
+                        Change Settings
+                    </a>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- Progress Bar -->
     <div class="mb-8">
         <div class="flex justify-between text-sm text-slate-600 mb-2">
@@ -28,69 +51,44 @@
         </div>
     </div>
 
-    <!-- Steps -->
+    <!-- 3 Steps -->
     <div class="space-y-6" id="wizard-steps">
-        <!-- Step 1: Create Database -->
+        <!-- Step 1: Prepare Database -->
         <div id="step-1" class="bg-white rounded-xl shadow-sm border-2 border-slate-200 p-6 opacity-50">
             <div class="flex items-start gap-4">
-                <div class="flex-shrink-0 w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold">
+                <div class="flex-shrink-0 w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold step-number">
                     1
                 </div>
                 <div class="flex-1">
-                    <h3 class="text-lg font-semibold text-slate-900">Create Database</h3>
-                    <p class="text-slate-600 text-sm mt-1">Create a new target database from a template</p>
+                    <h3 class="text-lg font-semibold text-slate-900">Prepare Database</h3>
+                    <p class="text-slate-600 text-sm mt-1">Shuffle target IDs to match source IDs</p>
                     
                     <div id="step-1-content" class="mt-4 hidden">
                         <div class="bg-slate-50 p-4 rounded-lg">
-                            <!-- Source DB Info (read-only) -->
-                            <div class="mb-4 p-3 bg-blue-50 border border-blue-200 rounded">
-                                <div class="text-sm font-medium text-blue-800 mb-1">Source Database (from project)</div>
-                                <div class="text-sm text-blue-700">
-                                    {{ project.source_db }} @ {{ project.source_host }}:{{ project.source_port }}
+                            <div class="mb-4">
+                                <div class="text-sm font-medium text-slate-700 mb-2">What this does:</div>
+                                <ul class="text-sm text-slate-600 space-y-1 list-disc list-inside">
+                                    <li>Matches records by your criteria (code, company_id, etc.)</li>
+                                    <li>Updates target IDs to match source IDs</li>
+                                    <li>Moves unmatched records to temporary IDs (90M+ range)</li>
+                                </ul>
+                            </div>
+                            
+                            <div id="prep-eligible-tables" class="mb-4">
+                                <p class="text-sm font-medium text-slate-700 mb-2">Tables to prepare:</p>
+                                <div id="eligible-tables-list" class="flex flex-wrap gap-2">
+                                    <!-- Populated by JS -->
                                 </div>
                             </div>
                             
-                            <div class="grid grid-cols-2 gap-4">
-                                <div>
-                                    <label class="block text-sm font-medium text-slate-700 mb-1">
-                                        Target Database Name
-                                        <span class="text-xs text-slate-500 font-normal ml-1">(from project settings)</span>
-                                    </label>
-                                    <input type="text" id="target-db-name" value="{{ project.target_db }}" 
-                                           class="w-full px-3 py-2 border border-slate-300 rounded-lg">
-                                    <p class="text-xs text-slate-500 mt-1">Default: {{ project.target_db }}</p>
-                                </div>
-                                <div>
-                                    <label class="block text-sm font-medium text-slate-700 mb-1">
-                                        Template Database
-                                        <span class="text-xs text-slate-500 font-normal ml-1">(optional)</span>
-                                    </label>
-                                    <input type="text" id="template-db" value="{{ project.template_db or '' }}"
-                                           placeholder="e.g., odoo_16_template"
-                                           class="w-full px-3 py-2 border border-slate-300 rounded-lg">
-                                    <p class="text-xs text-slate-500 mt-1">
-                                        {% if project.template_db %}
-                                        Default from project: {{ project.template_db }}
-                                        {% else %}
-                                        Leave empty for fresh database
-                                        {% endif %}
-                                    </p>
-                                </div>
+                            <div class="flex gap-3">
+                                <button onclick="prepareDatabase(true)" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50">
+                                    Dry Run
+                                </button>
+                                <button onclick="prepareDatabase(false)" class="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700">
+                                    🎯 Prepare Database
+                                </button>
                             </div>
-                            
-                            <!-- Connection Info -->
-                            <div class="mt-4 text-sm text-slate-600">
-                                <div class="flex items-center gap-2">
-                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
-                                    </svg>
-                                    <span>Will connect to: {{ project.target_host }}:{{ project.target_port }} as {{ project.target_user }}</span>
-                                </div>
-                            </div>
-                            
-                            <button onclick="createDatabase()" class="mt-4 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700">
-                                Create Database
-                            </button>
                         </div>
                     </div>
                     
@@ -99,7 +97,7 @@
                             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/>
                             </svg>
-                            <span>Database created successfully</span>
+                            <span>Database prepared successfully</span>
                         </div>
                         <div id="step-1-details" class="mt-2 text-sm text-slate-600"></div>
                     </div>
@@ -107,74 +105,25 @@
             </div>
         </div>
 
-        <!-- Step 2: Prepare Database -->
+        <!-- Step 2: Migrate Data -->
         <div id="step-2" class="bg-white rounded-xl shadow-sm border-2 border-slate-200 p-6 opacity-50">
             <div class="flex items-start gap-4">
-                <div class="flex-shrink-0 w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold">
+                <div class="flex-shrink-0 w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold step-number">
                     2
-                </div>
-                <div class="flex-1">
-                    <h3 class="text-lg font-semibold text-slate-900">Prepare Database</h3>
-                    <p class="text-slate-600 text-sm mt-1">Shuffle IDs to align destination with source</p>
-                    
-                    <div id="step-2-content" class="mt-4 hidden">
-                        <div class="bg-amber-50 border border-amber-200 p-4 rounded-lg">
-                            <div class="flex items-start gap-2">
-                                <svg class="w-5 h-5 text-amber-600 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
-                                </svg>
-                                <div>
-                                    <p class="text-amber-800 font-medium">Warning: This will modify database IDs</p>
-                                    <p class="text-amber-700 text-sm mt-1">Make sure you have a backup before proceeding.</p>
-                                </div>
-                            </div>
-                        </div>
-                        
-                        <div id="prep-eligible-tables" class="mt-4">
-                            <p class="text-sm text-slate-600 mb-2">Tables to be prepared:</p>
-                            <div id="eligible-tables-list" class="flex flex-wrap gap-2">
-                                <!-- Populated by JS -->
-                            </div>
-                        </div>
-                        
-                        <div class="flex gap-3 mt-4">
-                            <button onclick="prepareDatabase(true)" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50">
-                                Dry Run
-                            </button>
-                            <button onclick="prepareDatabase(false)" class="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700">
-                                🎯 Prepare Database
-                            </button>
-                        </div>
-                    </div>
-                    
-                    <div id="step-2-completed" class="mt-4 hidden">
-                        <div class="flex items-center gap-2 text-green-600">
-                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/>
-                            </svg>
-                            <span>Database prepared successfully</span>
-                        </div>
-                        <div id="step-2-details" class="mt-2 text-sm text-slate-600"></div>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <!-- Step 3: Migrate Data -->
-        <div id="step-3" class="bg-white rounded-xl shadow-sm border-2 border-slate-200 p-6 opacity-50">
-            <div class="flex items-start gap-4">
-                <div class="flex-shrink-0 w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold">
-                    3
                 </div>
                 <div class="flex-1">
                     <h3 class="text-lg font-semibold text-slate-900">Migrate Data</h3>
                     <p class="text-slate-600 text-sm mt-1">Transfer data from source to target database</p>
                     
-                    <div id="step-3-content" class="mt-4 hidden">
+                    <div id="step-2-content" class="mt-4 hidden">
                         <div class="bg-slate-50 p-4 rounded-lg">
                             <p class="text-sm text-slate-600 mb-3">
                                 Ready to migrate data. This will transfer all mapped tables.
                             </p>
+                            <div class="mb-3 text-sm text-slate-600">
+                                <strong>Source:</strong> {{ project.source_db }} @ {{ project.source_host }}<br>
+                                <strong>Target:</strong> {{ project.target_db }} @ {{ project.target_host }}
+                            </div>
                             <div class="flex gap-3">
                                 <button onclick="startMigration()" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700">
                                     Start Migration
@@ -183,7 +132,7 @@
                         </div>
                     </div>
                     
-                    <div id="step-3-progress" class="mt-4 hidden">
+                    <div id="step-2-progress" class="mt-4 hidden">
                         <div class="bg-blue-50 p-4 rounded-lg">
                             <p class="text-blue-800 font-medium">Migration in progress...</p>
                             <div class="mt-2 w-full bg-blue-200 rounded-full h-2">
@@ -194,14 +143,49 @@
                         </div>
                     </div>
                     
-                    <div id="step-3-completed" class="mt-4 hidden">
+                    <div id="step-2-completed" class="mt-4 hidden">
                         <div class="flex items-center gap-2 text-green-600">
                             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/>
                             </svg>
                             <span>Migration completed!</span>
                         </div>
-                        <div id="step-3-details" class="mt-2 text-sm text-slate-600"></div>
+                        <div id="step-2-details" class="mt-2 text-sm text-slate-600"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Step 3: Done -->
+        <div id="step-3" class="bg-white rounded-xl shadow-sm border-2 border-slate-200 p-6 opacity-50">
+            <div class="flex items-start gap-4">
+                <div class="flex-shrink-0 w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold step-number">
+                    3
+                </div>
+                <div class="flex-1">
+                    <h3 class="text-lg font-semibold text-slate-900">Migration Complete</h3>
+                    <p class="text-slate-600 text-sm mt-1">All done! Your data has been migrated.</p>
+                    
+                    <div id="step-3-content" class="mt-4 hidden">
+                        <div class="bg-green-50 border border-green-200 p-4 rounded-lg">
+                            <div class="flex items-center gap-2 text-green-700 mb-2">
+                                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                                </svg>
+                                <span class="font-medium">Success!</span>
+                            </div>
+                            <p class="text-sm text-green-700">
+                                Migration completed successfully. You can now use your new database.
+                            </p>
+                            <div class="mt-4 flex gap-3">
+                                <a href="/projects/{{ project.id }}/tables" class="px-4 py-2 bg-white text-green-700 border border-green-300 rounded-lg hover:bg-green-50">
+                                    View Table Status
+                                </a>
+                                <button onclick="resetWorkflow()" class="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg">
+                                    Start New Migration
+                                </button>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -225,6 +209,21 @@ document.addEventListener('DOMContentLoaded', loadWizardState);
 
 async function loadWizardState() {
     try {
+        // First check if target database exists
+        const dbCheck = await fetch('/api/mappings/projects/{{ project.id }}/test-connections');
+        const dbData = await dbCheck.json();
+        
+        if (!dbData.target?.connected) {
+            // Show DB setup banner
+            document.getElementById('db-setup-banner').classList.remove('hidden');
+            document.getElementById('wizard-steps').classList.add('hidden');
+            return;
+        } else {
+            document.getElementById('db-setup-banner').classList.add('hidden');
+            document.getElementById('wizard-steps').classList.remove('hidden');
+        }
+        
+        // Load workflow state
         const response = await fetch('/api/workflow/projects/{{ project.id }}/wizard');
         const data = await response.json();
         
@@ -241,7 +240,10 @@ async function loadWizardState() {
         // Show eligible tables for prep step
         if (data.eligible_tables > 0) {
             document.getElementById('eligible-tables-list').innerHTML = 
-                `<span class="px-2 py-1 bg-indigo-100 text-indigo-700 rounded text-sm">${data.eligible_tables} tables ready</span>`;
+                data.eligible_tables_list?.map(t => 
+                    `<span class="px-2 py-1 bg-indigo-100 text-indigo-700 rounded text-sm">${t}</span>`
+                ).join('') || 
+                `<span class="px-2 py-1 bg-indigo-100 text-indigo-700 rounded text-sm">${data.eligible_tables} tables</span>`;
         }
         
     } catch (e) {
@@ -253,7 +255,7 @@ function updateStep(number, stepData) {
     const stepEl = document.getElementById(`step-${number}`);
     const contentEl = document.getElementById(`step-${number}-content`);
     const completedEl = document.getElementById(`step-${number}-completed`);
-    const numberEl = stepEl.querySelector('.w-10');
+    const numberEl = stepEl.querySelector('.step-number');
     
     // Reset classes
     stepEl.classList.remove('opacity-50', 'border-indigo-500', 'border-green-500');
@@ -264,96 +266,43 @@ function updateStep(number, stepData) {
         stepEl.classList.add('border-green-500');
         numberEl.classList.add('bg-green-100', 'text-green-600');
         numberEl.innerHTML = '✓';
-        contentEl.classList.add('hidden');
-        completedEl.classList.remove('hidden');
-        
-        // Show details
-        const detailsEl = document.getElementById(`step-${number}-details`);
-        if (detailsEl && stepData.details) {
-            // Populate details based on step
-        }
+        contentEl?.classList.add('hidden');
+        completedEl?.classList.remove('hidden');
     } else if (stepData.can_execute) {
         // Ready to execute
         stepEl.classList.add('border-indigo-500');
         numberEl.classList.add('bg-indigo-100', 'text-indigo-600');
-        contentEl.classList.remove('hidden');
-        completedEl.classList.add('hidden');
+        contentEl?.classList.remove('hidden');
+        completedEl?.classList.add('hidden');
     } else {
         // Pending
         stepEl.classList.add('opacity-50');
         numberEl.classList.add('bg-slate-100', 'text-slate-500');
-        contentEl.classList.add('hidden');
-        completedEl.classList.add('hidden');
+        contentEl?.classList.add('hidden');
+        completedEl?.classList.add('hidden');
     }
 }
 
-async function createDatabase() {
-    console.log('createDatabase called');
-    
-    const btn = document.querySelector('#step-1-content button');
-    if (!btn) {
-        console.error('Button not found');
-        alert('Error: Button not found');
-        return;
-    }
-    
+async function createTargetDatabase() {
+    const btn = document.querySelector('#db-setup-banner button');
     const originalText = btn.innerHTML;
     btn.disabled = true;
     btn.innerHTML = 'Creating...';
     
-    const targetDbEl = document.getElementById('target-db-name');
-    const templateDbEl = document.getElementById('template-db');
-    
-    console.log('Target element:', targetDbEl);
-    console.log('Template element:', templateDbEl);
-    
-    if (!targetDbEl) {
-        alert('Error: Target DB input not found');
-        btn.disabled = false;
-        btn.innerHTML = originalText;
-        return;
-    }
-    
-    const targetDb = targetDbEl.value;
-    const templateDb = templateDbEl ? templateDbEl.value : null;
-    
-    console.log('Target DB:', targetDb);
-    console.log('Template DB:', templateDb);
-    
-    if (!targetDb) {
-        alert('Error: Target database name is required');
-        btn.disabled = false;
-        btn.innerHTML = originalText;
-        return;
-    }
-    
     try {
-        const projectId = '{{ project.id }}';
-        console.log('Project ID:', projectId);
-        
-        const url = `/api/workflow/projects/${projectId}/create-database?target_db_name=${encodeURIComponent(targetDb)}${templateDb ? '&template_db=' + encodeURIComponent(templateDb) : ''}`;
-        console.log('Calling:', url);
-        
-        const response = await fetch(url, {
-            method: 'POST',
-            headers: {'Accept': 'application/json'}
+        const response = await fetch('/api/workflow/projects/{{ project.id }}/create-database?target_db_name={{ project.target_db }}&template_db={{ project.template_db or "" }}', {
+            method: 'POST'
         });
-        
-        console.log('Response status:', response.status);
         const data = await response.json();
-        console.log('Response data:', data);
         
-        if (!response.ok) {
-            alert('Error: ' + (data.detail || data.error || 'Server error ' + response.status));
-        } else if (data.success) {
-            alert('✓ Database created successfully!');
+        if (data.success) {
+            alert('Database created!');
             loadWizardState();
         } else {
-            alert('Error: ' + (data.error || 'Unknown error'));
+            alert('Error: ' + data.error);
         }
     } catch (e) {
-        console.error('Exception:', e);
-        alert('Error: ' + (e.message || 'Network error'));
+        alert('Error: ' + e.message);
     } finally {
         btn.disabled = false;
         btn.innerHTML = originalText;
@@ -399,7 +348,6 @@ async function startMigration() {
         
         if (data.success) {
             loadWizardState();
-            // Start polling for progress
             pollMigrationProgress();
         } else {
             alert('Error: ' + data.error);
@@ -410,25 +358,15 @@ async function startMigration() {
 }
 
 async function pollMigrationProgress() {
-    // Poll for progress
     const checkProgress = async () => {
         const response = await fetch('/api/workflow/projects/{{ project.id }}/status');
         const data = await response.json();
         
         if (data.current_step === 'migrating') {
-            // Update progress UI
             document.getElementById('migration-progress-bar').style.width = 
-                (data.progress.completed / data.progress.total * 100) + '%';
+                (data.progress.current / data.progress.total * 100) + '%';
             document.getElementById('migration-progress-text').textContent = 
-                `${data.progress.completed} / ${data.progress.total} tables`;
-            
-            // Show results
-            const resultsEl = document.getElementById('migration-results');
-            if (data.steps.migrating.details.tables_migrated) {
-                resultsEl.innerHTML = data.steps.migrating.details.tables_migrated
-                    .map(t => `<div class="text-sm text-green-600">✓ ${t}</div>`)
-                    .join('');
-            }
+                `${data.progress.current} / ${data.progress.total} tables`;
             
             if (data.current_step !== 'completed') {
                 setTimeout(checkProgress, 2000);
