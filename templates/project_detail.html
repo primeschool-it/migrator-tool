@@ -115,16 +115,33 @@
         </div>
     </div>
 
+    <!-- Migration Progress -->
+    <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-8" id="migration-progress">
+        <div class="flex items-center justify-between mb-4">
+            <h2 class="text-lg font-semibold">Migration Progress</h2>
+            <span id="progress-label" class="text-sm text-slate-600">Loading...</span>
+        </div>
+        <div class="w-full bg-slate-200 rounded-full h-3 mb-4">
+            <div id="progress-bar" class="bg-indigo-600 h-3 rounded-full transition-all duration-500" style="width: 0%"></div>
+        </div>
+        <div class="flex items-center justify-between">
+            <span id="progress-percent" class="text-sm text-slate-600">0%</span>
+            <a href="/projects/{{ project.id }}/wizard" class="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700">
+                Open Migration Wizard →
+            </a>
+        </div>
+    </div>
+
     <!-- Actions -->
     <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-8">
-        <h2 class="text-lg font-semibold mb-4">Migration Actions</h2>
+        <h2 class="text-lg font-semibold mb-4">Quick Actions</h2>
         <div class="flex flex-wrap gap-3">
-            <button onclick="prepareDatabase()" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 flex items-center gap-2">
+            <a href="/projects/{{ project.id }}/wizard" class="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 flex items-center gap-2">
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/>
                 </svg>
-                Prepare Database
-            </button>
+                Migration Wizard
+            </a>
             <a href="/projects/{{ project.id }}/tables" class="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 flex items-center gap-2">
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/>
@@ -149,6 +166,38 @@
 </div>
 
 <script>
+// Load workflow status on page load
+document.addEventListener('DOMContentLoaded', loadWorkflowStatus);
+
+async function loadWorkflowStatus() {
+    try {
+        const response = await fetch('/api/workflow/projects/{{ project.id }}/status');
+        const data = await response.json();
+        
+        // Update progress bar
+        const progressBar = document.getElementById('progress-bar');
+        const progressPercent = document.getElementById('progress-percent');
+        const progressLabel = document.getElementById('progress-label');
+        
+        if (progressBar) {
+            progressBar.style.width = data.progress.percentage + '%';
+            progressPercent.textContent = data.progress.percentage + '%';
+            progressLabel.textContent = data.current_step_label;
+            
+            // Color based on status
+            if (data.current_step === 'completed') {
+                progressBar.classList.remove('bg-indigo-600');
+                progressBar.classList.add('bg-green-600');
+            } else if (data.current_step === 'failed') {
+                progressBar.classList.remove('bg-indigo-600');
+                progressBar.classList.add('bg-red-600');
+            }
+        }
+    } catch (e) {
+        console.error('Failed to load workflow status:', e);
+    }
+}
+
 function confirmDelete() {
     if (confirm('Are you sure you want to delete this project? This cannot be undone.')) {
         fetch('/api/projects/{{ project.id }}', { method: 'DELETE' })
