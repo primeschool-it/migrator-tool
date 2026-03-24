@@ -552,8 +552,12 @@ async def migrate_single_table(
             try:
                 async with target_db.transaction() as conn:
                     # Defer constraints within this transaction
-                    await conn.execute('SET CONSTRAINTS ALL DEFERRED')
-                    stats['constraints_deferred'] = True
+                    try:
+                        await conn.execute('SET CONSTRAINTS ALL DEFERRED')
+                        stats['constraints_deferred'] = True
+                    except Exception as e:
+                        # Could not defer constraints - will report FK errors as they happen
+                        stats['warnings'] = [f"Could not defer constraints: {str(e)[:100]}. FK errors will be reported immediately."]
                     
                     # Process each source row
                     for row in source_rows:
