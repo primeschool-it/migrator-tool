@@ -926,3 +926,124 @@ async def preview_transformation(
         return {"message": "No transformation available for this table"}
     
     return result
+
+
+# FK Remapping endpoints
+
+@router.post("/tables/{table_name}/remap-fks")
+async def remap_foreign_keys(
+    table_name: str,
+    project_id: int,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Remap foreign keys after migrating a parent table.
+    
+    After migrating account_account, call this to update account_id
+    references in account_move_line, etc.
+    """
+    from src.services.fk_remapper import remap_after_migration
+    from src.services.database import DatabaseService
+    
+    # Get project
+    result = await db.execute(
+        select(Project).where(Project.id == project_id)
+    )
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    
+    try:
+        # Connect to target database
+        target_conn = (
+            f"postgresql://{project.target_user}:{project.target_password}"
+            f"@{project.target_host}:{project.target_port}/{project.target_db}"
+        )
+        
+        target_db = DatabaseService(target_conn)
+        await target_db.connect()
+        
+        # Perform FK remapping
+        results = await remap_after_migration(target_db, table_name)
+        
+        await target_db.disconnect()
+        
+        # Calculate totals
+        total_updated = sum(r.get('updated', 0) for r in results.values() if isinstance(r, dict))
+        total_errors = [err for r in results.values() if isinstance(r, dict) for err in r.get('errors', [])]
+        
+        return {
+            "success": True,
+            "parent_table": table_name,
+            "results": results,
+            "total_updated": total_updated,
+            "total_errors": len(total_errors),
+            "errors": total_errors[:10]
+        }
+        
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@router.get("/tables/{table_name}/fk-references")
+async def get_fk_references(
+    table_name: str,
+    project_id: int,
+    db: AsyncSession = Depends(get_db)
+):
+    """Get list of tables that reference this table via foreign keys."""
+    from src.services.database import DatabaseService
+    
+    # Get project
+    result = await db.execute(
+        select(Project).where(Project.id == project_id)
+    )
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    
+    try:
+        # Connect to target database
+        target_conn = (
+            f"postgresql://{project.target_user}:{project.target_password}"
+            f"@{project.target_host}:{project.target_port}/{project.target_db}"
+        )
+        
+        target_db = DatabaseService(target_conn)
+        await target_db.connect()
+        
+        # Find all FKs pointing to this table
+        fk_rows = await target_db.fetch(
+            """
+            SELECT
+                tc.table_name as child_table,
+                kcu.column_name as fk_column,
+                ccu.table_name as parent_table
+            FROM information_schema.table_constraints AS tc
+            JOIN information_schema.key_column_usage AS kcu
+                ON tc.constraint_name = kcu.constraint_name
+            JOIN information_schema.constraint_column_usage AS ccu
+                ON ccu.constraint_name = tc.constraint_name
+            WHERE tc.constraint_type = 'FOREIGN KEY'
+            AND ccu.table_name = $1
+            ORDER BY tc.table_name, kcu.column_name
+            """,
+            table_name
+        )
+        
+        await target_db.disconnect()
+        
+        return {
+            "parent_table": table_name,
+            "referencing_tables": [
+                {
+                    "table": row["child_table"],
+                    "column": row["fk_column"]
+                }
+                for row in fk_rows
+            ],
+            "count": len(fk_rows)
+        }
+        
+    except Exception as e:
+        return {"error": str(e)}
