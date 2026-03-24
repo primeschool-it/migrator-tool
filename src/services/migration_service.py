@@ -14,6 +14,9 @@ class MigrationStats:
     inserted: int = 0
     updated: int = 0
     skipped: int = 0
+    duplicates_detected: int = 0  # Records that matched existing by criteria
+    matched_by_criteria: int = 0  # Records matched by matching_columns
+    match_lookup_size: int = 0    # Size of target match lookup
     errors: List[str] = field(default_factory=list)
     transformations_applied: List[str] = field(default_factory=list)
 
@@ -103,18 +106,28 @@ class MigrationService:
         # Method 3: By matching columns (e.g., code + company_id)
         # Build lookup: tuple(match_values) -> target_id
         match_lookup = {}
+        
+        # Build reverse mapping: target_col -> source_col
+        target_to_source = {tgt: src for src, tgt in column_mapping.items()}
+        
         if matching_columns:
+            # Build lookup from target records
             for row in target_rows:
                 try:
                     match_key = tuple(row.get(col) for col in matching_columns)
                     # Only add if all match columns have values
                     if all(v is not None for v in match_key):
-                        match_lookup[match_key] = row['id']
-                except:
+                        # Normalize key types (convert to string for comparison)
+                        normalized_key = tuple(str(v) if v is not None else None for v in match_key)
+                        match_lookup[normalized_key] = row['id']
+                except Exception as e:
                     pass
+            
+            stats.match_lookup_size = len(match_lookup)
         
         # Match source records using matching columns
         if matching_columns and match_lookup:
+            matched_by_criteria = 0
             for row in source_df:
                 source_id = row['_source_id']
                 # Skip if already matched by x_legacy_id or id_mapping
@@ -122,21 +135,34 @@ class MigrationService:
                     continue
                 
                 try:
-                    # Build match key from source row
-                    match_key = tuple(row.get(col) for col in matching_columns)
+                    # Build match key from source row using SOURCE column names
+                    source_match_key = []
+                    for target_col in matching_columns:
+                        # Get source column name from mapping
+                        source_col = target_to_source.get(target_col, target_col)
+                        value = row.get(source_col)
+                        source_match_key.append(value)
+                    
+                    match_key = tuple(source_match_key)
                     if all(v is not None for v in match_key):
+                        # Normalize key (convert to string for comparison)
+                        normalized_key = tuple(str(v) if v is not None else None for v in match_key)
                         # Find matching target record
-                        target_id = match_lookup.get(match_key)
+                        target_id = match_lookup.get(normalized_key)
                         if target_id:
                             target_lookup[source_id] = target_id
-                except:
+                            matched_by_criteria += 1
+                except Exception as e:
                     pass
+            
+            stats.matched_by_criteria = matched_by_criteria
         
         stats.target_before_count = len(target_rows)
         
         # 3. Split into insert/update
         to_insert = []  # New records
         to_update = []  # Existing records to update
+        to_skip_duplicate = []  # Records that would violate unique constraint
         
         for row in source_df:
             source_id = row['_source_id']
@@ -150,7 +176,7 @@ class MigrationService:
             values['x_legacy_id'] = source_id
             
             if target_id:
-                # Existing record
+                # Existing record - UPDATE
                 if update_existing:
                     to_update.append({
                         'target_id': target_id,
@@ -158,14 +184,42 @@ class MigrationService:
                         'source_id': source_id
                     })
             else:
-                # New record
-                to_insert.append({
-                    'values': values,
-                    'source_id': source_id
-                })
+                # Check if this would violate unique constraint based on matching columns
+                would_duplicate = False
+                if matching_columns and match_lookup:
+                    try:
+                        match_key = []
+                        for target_col in matching_columns:
+                            source_col = target_to_source.get(target_col, target_col)
+                            value = row.get(source_col)
+                            match_key.append(value)
+                        
+                        if all(v is not None for v in match_key):
+                            normalized_key = tuple(str(v) if v is not None else None for v in match_key)
+                            if normalized_key in match_lookup:
+                                # This record matches an existing target by criteria
+                                # but wasn't linked - use the matched target_id
+                                existing_target_id = match_lookup[normalized_key]
+                                target_lookup[source_id] = existing_target_id
+                                to_update.append({
+                                    'target_id': existing_target_id,
+                                    'values': values,
+                                    'source_id': source_id
+                                })
+                                would_duplicate = True
+                    except:
+                        pass
+                
+                if not would_duplicate:
+                    # New record - INSERT
+                    to_insert.append({
+                        'values': values,
+                        'source_id': source_id
+                    })
         
         stats.to_insert = len(to_insert)
         stats.to_update = len(to_update)
+        stats.duplicates_detected = len(to_skip_duplicate)
         
         if dry_run:
             return stats

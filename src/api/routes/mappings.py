@@ -597,6 +597,9 @@ async def migrate_single_table(
             'inserted': stats.inserted,
             'updated': stats.updated,
             'skipped': stats.skipped,
+            'matched_by_criteria': stats.matched_by_criteria,
+            'match_lookup_size': stats.match_lookup_size,
+            'matching_columns': mapping.matching_columns,
             'errors': stats.errors[:10]
         }
         
