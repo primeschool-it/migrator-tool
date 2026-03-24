@@ -296,20 +296,38 @@ async function createDatabase() {
     const targetDb = document.getElementById('target-db-name').value;
     const templateDb = document.getElementById('template-db').value || null;
     
+    if (!targetDb) {
+        alert('Error: Target database name is required');
+        btn.disabled = false;
+        btn.innerHTML = originalText;
+        return;
+    }
+    
     try {
-        const response = await fetch(`/api/workflow/projects/{{ project.id }}/create-database?target_db_name=${targetDb}&template_db=${templateDb || ''}`, {
-            method: 'POST'
-        });
-        const data = await response.json();
+        const url = `/api/workflow/projects/{{ project.id }}/create-database?target_db_name=${encodeURIComponent(targetDb)}${templateDb ? '&template_db=' + encodeURIComponent(templateDb) : ''}`;
+        console.log('Calling:', url);
         
-        if (data.success) {
-            alert('Database created successfully!');
+        const response = await fetch(url, {
+            method: 'POST',
+            headers: {'Accept': 'application/json'}
+        });
+        
+        console.log('Response status:', response.status);
+        const data = await response.json();
+        console.log('Response data:', data);
+        
+        if (!response.ok) {
+            // HTTP error (404, 500, etc)
+            alert('Error: ' + (data.detail || data.error || 'Server error ' + response.status));
+        } else if (data.success) {
+            alert('✓ Database created successfully!');
             loadWizardState();
         } else {
-            alert('Error: ' + data.error);
+            alert('Error: ' + (data.error || 'Unknown error'));
         }
     } catch (e) {
-        alert('Error: ' + e.message);
+        console.error('Exception:', e);
+        alert('Error: ' + (e.message || 'Network error'));
     } finally {
         btn.disabled = false;
         btn.innerHTML = originalText;
