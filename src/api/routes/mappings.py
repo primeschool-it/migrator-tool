@@ -578,16 +578,27 @@ async def migrate_single_table(
             except Exception as e:
                 stats['warnings'] = stats.get('warnings', []) + [f"Could not get constraints: {str(e)[:80]}"]
         
-        # Get existing target IDs to check for duplicates
-        existing_target_ids = set()
+        # Build a lookup of existing target records by x_legacy_id
+        existing_by_legacy_id = {}
+        existing_by_id = {}
         if not dry_run:
             try:
+                if has_legacy_id:
+                    # Query by x_legacy_id
+                    legacy_rows = await target_db.fetch(
+                        f'SELECT id, x_legacy_id FROM "{mapping.target_table}" WHERE x_legacy_id IS NOT NULL'
+                    )
+                    existing_by_legacy_id = {row['x_legacy_id']: row['id'] for row in legacy_rows}
+                    stats['existing_by_legacy'] = len(existing_by_legacy_id)
+                
+                # Also get all target IDs
                 target_id_rows = await target_db.fetch(
                     f'SELECT id FROM "{mapping.target_table}"'
                 )
-                existing_target_ids = {row['id'] for row in target_id_rows}
-            except Exception:
-                pass  # Continue anyway
+                existing_by_id = {row['id']: row['id'] for row in target_id_rows}
+                stats['existing_total'] = len(existing_by_id)
+            except Exception as e:
+                stats['warnings'] = stats.get('warnings', []) + [f"Could not check existing records: {str(e)[:80]}"]
         
         # Process each source row
         if not dry_run:
@@ -595,34 +606,43 @@ async def migrate_single_table(
                 try:
                     source_id = row['id']
                     
-                    # Check if this source record is already mapped to a target
+                    # Determine target_id using multiple methods (in order of priority):
+                    # 1. Check stored ID mapping (from matching criteria)
+                    # 2. Check x_legacy_id lookup
+                    # 3. Check if target with same ID exists
                     target_id = None
-                    for tid, sid in id_mapping.items():
-                        if sid == source_id:
-                            target_id = int(tid)
-                            break
+                    match_method = None
                     
-                    # Also check if target record with same ID exists (by x_legacy_id or direct ID match)
-                    if target_id is None:
-                        # Check if record exists by ID directly
-                        if source_id in existing_target_ids:
-                            target_id = source_id
+                    # Method 1: Stored ID mapping
+                    if str(source_id) in id_mapping:
+                        target_id = int(id_mapping[str(source_id)])
+                        match_method = 'id_mapping'
                     
-                    # Build value mapping
+                    # Method 2: x_legacy_id lookup
+                    if target_id is None and source_id in existing_by_legacy_id:
+                        target_id = existing_by_legacy_id[source_id]
+                        match_method = 'legacy_id'
+                    
+                    # Method 3: Direct ID match
+                    if target_id is None and source_id in existing_by_id:
+                        target_id = source_id
+                        match_method = 'direct_id'
+                    
+                    # Build value mapping (exclude 'id' column - we handle it separately)
                     values = {}
                     for src_col, tgt_col in source_to_target.items():
-                        values[tgt_col] = row[src_col]
+                        if tgt_col != 'id':  # Never include ID in values
+                            values[tgt_col] = row[src_col]
                     
                     # Add x_legacy_id if column exists
                     if has_legacy_id:
                         values['x_legacy_id'] = source_id
                     
                     if target_id:
-                        # UPDATE existing record (don't update the ID!)
-                        values_without_id = {k: v for k, v in values.items() if k != 'id'}
-                        if values_without_id:
-                            set_clause = ', '.join([f'"{k}" = ${i+1}' for i, k in enumerate(values_without_id.keys())])
-                            params = list(values_without_id.values()) + [target_id]
+                        # UPDATE existing record
+                        if values:
+                            set_clause = ', '.join([f'"{k}" = ${i+1}' for i, k in enumerate(values.keys())])
+                            params = list(values.values()) + [target_id]
                             
                             await target_db.execute(
                                 f'UPDATE "{mapping.target_table}" SET {set_clause} WHERE id = ${len(params)}',
@@ -631,16 +651,16 @@ async def migrate_single_table(
                         stats['updated'] += 1
                         
                     else:
-                        # INSERT new record - let DB assign new ID if source ID exists
-                        cols = ', '.join([f'"{k}"' for k in values.keys() if k != 'id'])
-                        placeholders = ', '.join([f'${i+1}' for i in range(len([k for k in values.keys() if k != 'id']))])
-                        insert_values = [v for k, v in values.items() if k != 'id']
-                        
-                        await target_db.execute(
-                            f'INSERT INTO "{mapping.target_table}" ({cols}) VALUES ({placeholders})',
-                            *insert_values
-                        )
-                        stats['inserted'] += 1
+                        # INSERT new record - DB will auto-assign ID
+                        if values:
+                            cols = ', '.join([f'"{k}"' for k in values.keys()])
+                            placeholders = ', '.join([f'${i+1}' for i in range(len(values))])
+                            
+                            await target_db.execute(
+                                f'INSERT INTO "{mapping.target_table}" ({cols}) VALUES ({placeholders})',
+                                *list(values.values())
+                            )
+                            stats['inserted'] += 1
                         
                 except Exception as e:
                     # Keep the full database error message for clarity
