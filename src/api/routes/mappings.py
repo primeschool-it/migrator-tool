@@ -143,6 +143,184 @@ async def auto_map_table_columns(
         return {"error": str(e)}
 
 
+# ID Shuffle endpoints (Legacy migration approach)
+
+@router.post("/tables/{table_name}/shuffle-ids")
+async def shuffle_table_ids(
+    table_name: str,
+    project_id: int,
+    dry_run: bool = False,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Shuffle destination IDs to make room for source IDs.
+    
+    This implements the legacy migration approach:
+    1. Matched records: Update dest PK to match source PK
+    2. Unmatched records: Move to temp high IDs
+    
+    After shuffle, migration can insert source records at original IDs.
+    """
+    from src.services.id_shuffle import IDShuffler
+    from src.services.database import DatabaseService
+    
+    # Get project
+    result = await db.execute(
+        select(Project).where(Project.id == project_id)
+    )
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    
+    # Get mapping
+    result = await db.execute(
+        select(TableMapping).where(
+            TableMapping.target_table == table_name,
+            TableMapping.project_id == project_id
+        )
+    )
+    mapping = result.scalar_one_or_none()
+    if not mapping:
+        raise HTTPException(status_code=404, detail="Mapping not found")
+    
+    if not mapping.matching_columns:
+        return {"error": "No matching columns configured. Set matching criteria first."}
+    
+    try:
+        # Connect to databases
+        source_conn = (
+            f"postgresql://{project.source_user}:{project.source_password}"
+            f"@{project.source_host}:{project.source_port}/{project.source_db}"
+        )
+        target_conn = (
+            f"postgresql://{project.target_user}:{project.target_password}"
+            f"@{project.target_host}:{project.target_port}/{project.target_db}"
+        )
+        
+        source_db = DatabaseService(source_conn)
+        target_db = DatabaseService(target_conn)
+        
+        await source_db.connect()
+        await target_db.connect()
+        
+        # Build ID mapping from matching criteria
+        shuffler = IDShuffler(target_db)
+        id_mapping = await shuffler.get_id_mapping_from_matching(
+            source_db, target_db,
+            mapping.source_table or table_name,
+            table_name,
+            mapping.matching_columns
+        )
+        
+        # Shuffle IDs
+        result = await shuffler.shuffle_table_ids(table_name, id_mapping, dry_run)
+        
+        await source_db.disconnect()
+        await target_db.disconnect()
+        
+        return {
+            "success": True,
+            "dry_run": dry_run,
+            "table": result.table,
+            "records_aligned": result.aligned,
+            "records_shuffled": result.shuffled,
+            "errors": result.errors
+        }
+        
+    except Exception as e:
+        import traceback
+        return {"error": str(e), "traceback": traceback.format_exc()}
+
+
+@router.post("/projects/{project_id}/prepare-database")
+async def prepare_database(
+    project_id: int,
+    dry_run: bool = False,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Prepare entire database for migration by shuffling IDs for all tables.
+    
+    This is the legacy migration approach - shuffle all IDs before migrating.
+    """
+    from src.services.id_shuffle import prepare_database_for_migration, COMMON_TABLE_CONFIGS
+    from src.services.database import DatabaseService
+    
+    # Get project
+    result = await db.execute(
+        select(Project).where(Project.id == project_id)
+    )
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    
+    try:
+        # Connect to databases
+        source_conn = (
+            f"postgresql://{project.source_user}:{project.source_password}"
+            f"@{project.source_host}:{project.source_port}/{project.source_db}"
+        )
+        target_conn = (
+            f"postgresql://{project.target_user}:{project.target_password}"
+            f"@{project.target_host}:{project.target_port}/{project.target_db}"
+        )
+        
+        source_db = DatabaseService(source_conn)
+        target_db = DatabaseService(target_conn)
+        
+        await source_db.connect()
+        await target_db.connect()
+        
+        # Filter configs to only tables that exist in this project
+        result_mappings = await db.execute(
+            select(TableMapping.target_table, TableMapping.matching_columns)
+            .where(
+                TableMapping.project_id == project_id,
+                TableMapping.matching_columns != None
+            )
+        )
+        mappings = result_mappings.all()
+        
+        # Build configs from actual mappings
+        configs = []
+        for mapping in mappings:
+            if mapping.matching_columns:
+                configs.append({
+                    'table': mapping.target_table,
+                    'matching_columns': mapping.matching_columns
+                })
+        
+        if not configs:
+            return {"error": "No tables with matching criteria configured"}
+        
+        # Shuffle all tables
+        results = await prepare_database_for_migration(
+            source_db, target_db, configs, dry_run
+        )
+        
+        await source_db.disconnect()
+        await target_db.disconnect()
+        
+        return {
+            "success": True,
+            "dry_run": dry_run,
+            "tables_processed": len(results),
+            "results": [
+                {
+                    "table": r.table,
+                    "aligned": r.aligned,
+                    "shuffled": r.shuffled,
+                    "errors": r.errors
+                }
+                for r in results
+            ]
+        }
+        
+    except Exception as e:
+        import traceback
+        return {"error": str(e), "traceback": traceback.format_exc()}
+
+
 class ColumnMappingUpdate(BaseModel):
     source: Optional[str] = None
     default: Optional[str] = None
