@@ -599,7 +599,18 @@ async def migrate_single_table(
                         stats['inserted'] += 1
                         
             except Exception as e:
-                stats['errors'].append(f"Row {row.get('id')}: {str(e)}")
+                error_msg = str(e)
+                # Make error message more user-friendly
+                if "violates unique constraint" in error_msg.lower():
+                    error_msg = f"Row {row.get('id')}: Duplicate value violates unique constraint"
+                elif "violates not-null constraint" in error_msg.lower():
+                    error_msg = f"Row {row.get('id')}: Required field is empty"
+                elif "foreign key constraint" in error_msg.lower():
+                    error_msg = f"Row {row.get('id')}: Related record not found (FK constraint)"
+                else:
+                    error_msg = f"Row {row.get('id')}: {error_msg[:100]}"
+                
+                stats['errors'].append(error_msg)
                 stats['skipped'] += 1
         
         await source_db.disconnect()
