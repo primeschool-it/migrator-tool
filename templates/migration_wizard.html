@@ -288,13 +288,37 @@ function updateStep(number, stepData) {
 }
 
 async function createDatabase() {
+    console.log('createDatabase called');
+    
     const btn = document.querySelector('#step-1-content button');
+    if (!btn) {
+        console.error('Button not found');
+        alert('Error: Button not found');
+        return;
+    }
+    
     const originalText = btn.innerHTML;
     btn.disabled = true;
     btn.innerHTML = 'Creating...';
     
-    const targetDb = document.getElementById('target-db-name').value;
-    const templateDb = document.getElementById('template-db').value || null;
+    const targetDbEl = document.getElementById('target-db-name');
+    const templateDbEl = document.getElementById('template-db');
+    
+    console.log('Target element:', targetDbEl);
+    console.log('Template element:', templateDbEl);
+    
+    if (!targetDbEl) {
+        alert('Error: Target DB input not found');
+        btn.disabled = false;
+        btn.innerHTML = originalText;
+        return;
+    }
+    
+    const targetDb = targetDbEl.value;
+    const templateDb = templateDbEl ? templateDbEl.value : null;
+    
+    console.log('Target DB:', targetDb);
+    console.log('Template DB:', templateDb);
     
     if (!targetDb) {
         alert('Error: Target database name is required');
@@ -304,7 +328,10 @@ async function createDatabase() {
     }
     
     try {
-        const url = `/api/workflow/projects/{{ project.id }}/create-database?target_db_name=${encodeURIComponent(targetDb)}${templateDb ? '&template_db=' + encodeURIComponent(templateDb) : ''}`;
+        const projectId = '{{ project.id }}';
+        console.log('Project ID:', projectId);
+        
+        const url = `/api/workflow/projects/${projectId}/create-database?target_db_name=${encodeURIComponent(targetDb)}${templateDb ? '&template_db=' + encodeURIComponent(templateDb) : ''}`;
         console.log('Calling:', url);
         
         const response = await fetch(url, {
@@ -317,7 +344,6 @@ async function createDatabase() {
         console.log('Response data:', data);
         
         if (!response.ok) {
-            // HTTP error (404, 500, etc)
             alert('Error: ' + (data.detail || data.error || 'Server error ' + response.status));
         } else if (data.success) {
             alert('✓ Database created successfully!');
