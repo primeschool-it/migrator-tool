@@ -56,6 +56,12 @@ class Project(Base):
     pg_superuser: Mapped[str] = mapped_column(String(255))
     pg_superpass: Mapped[str] = mapped_column(String(255))
     
+    # Target Odoo credentials (for fetching defaults)
+    target_odoo_url: Mapped[Optional[str]] = mapped_column(String(255), default=None)
+    target_odoo_db: Mapped[Optional[str]] = mapped_column(String(255), default=None)
+    target_odoo_user: Mapped[Optional[str]] = mapped_column(String(255), default=None)
+    target_odoo_password: Mapped[Optional[str]] = mapped_column(String(255), default=None)
+    
     # Relationships
     table_mappings: Mapped[List["TableMapping"]] = relationship(
         "TableMapping",

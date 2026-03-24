@@ -58,6 +58,9 @@
             <button onclick="autoMapColumns()" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50">
                 Auto-Map Columns
             </button>
+            <button onclick="fetchOdooDefaults()" class="px-4 py-2 bg-purple-100 text-purple-700 border border-purple-300 rounded-lg hover:bg-purple-200" title="Fetch default values from target Odoo">
+                🎯 Fetch Odoo Defaults
+            </button>
             {% if mapping.source_table %}
             <button onclick="runMigrationDirect(false)" id="migrate-btn" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 flex items-center gap-2">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1610,6 +1613,38 @@ document.addEventListener('DOMContentLoaded', function() {
     checkLibraryForRule();
 });
 {% endif %}
+
+// Fetch Odoo defaults for this table
+async function fetchOdooDefaults() {
+    const btn = document.querySelector('button[onclick="fetchOdooDefaults()"]');
+    const originalText = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '⏳ Fetching...';
+    
+    try {
+        const response = await fetch(`/api/mappings/tables/{{ mapping.target_table }}/fetch-odoo-defaults?project_id={{ project.id }}`, {
+            method: 'POST'
+        });
+        
+        const data = await response.json();
+        
+        if (data.error) {
+            showStatus('Error: ' + data.error, true);
+        } else {
+            let message = `✓ Fetched ${data.defaults_found} defaults, applied ${data.defaults_applied}.`;
+            if (data.required_no_default && data.required_no_default.length > 0) {
+                message += ` ⚠️ ${data.required_no_default.length} required fields need mapping: ${data.required_no_default.join(', ')}`;
+            }
+            showStatus(message, data.required_no_default && data.required_no_default.length > 0);
+            setTimeout(() => location.reload(), 2000);
+        }
+    } catch (e) {
+        showStatus('Error fetching defaults: ' + e.message, true);
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = originalText;
+    }
+}
 
 // Fetch and display table record counts
 async function refreshTableCounts() {

@@ -741,3 +741,90 @@ async def apply_matching_rule(
             "description": rule.description
         }
     }
+
+
+@router.post("/tables/{table_name}/fetch-odoo-defaults")
+async def fetch_odoo_defaults(
+    table_name: str,
+    project_id: int,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Fetch default values from target Odoo instance.
+    Returns defaults for fields and warns about required fields without defaults.
+    """
+    from src.services.odoo_defaults import OdooDefaultsService
+    from src.models.project import Project
+    
+    # Get project with Odoo credentials
+    result = await db.execute(
+        select(Project).where(Project.id == project_id)
+    )
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    
+    # Check if Odoo credentials are configured
+    if not project.target_odoo_url:
+        return {
+            "error": "Target Odoo URL not configured. Add Odoo credentials in project settings."
+        }
+    
+    # Get mapping
+    result = await db.execute(
+        select(TableMapping).where(
+            TableMapping.target_table == table_name,
+            TableMapping.project_id == project_id
+        )
+    )
+    mapping = result.scalar_one_or_none()
+    if not mapping:
+        raise HTTPException(status_code=404, detail="Mapping not found")
+    
+    try:
+        # Connect to Odoo
+        odoo = OdooDefaultsService(
+            url=project.target_odoo_url,
+            db=project.target_odoo_db or project.target_db,
+            username=project.target_odoo_user or "admin",
+            password=project.target_odoo_password or ""
+        )
+        
+        # Get model name from table name (Odoo uses . instead of _)
+        model_name = table_name.replace('_', '.')
+        
+        # Fetch defaults
+        defaults = odoo.get_field_defaults(model_name)
+        required_no_default = odoo.get_required_fields_without_defaults(model_name)
+        
+        # Apply defaults to column mappings
+        result = await db.execute(
+            select(ColumnMapping).where(
+                ColumnMapping.table_mapping_id == mapping.id
+            )
+        )
+        col_mappings = result.scalars().all()
+        
+        applied = 0
+        for col in col_mappings:
+            # Convert column name format (account_type -> account_type, same in Odoo)
+            odoo_field = col.target_column
+            
+            if odoo_field in defaults and not col.default_value and not col.source_column:
+                col.default_value = str(defaults[odoo_field])
+                applied += 1
+        
+        await db.commit()
+        
+        return {
+            "success": True,
+            "model": model_name,
+            "defaults_found": len(defaults),
+            "defaults_applied": applied,
+            "defaults": defaults,
+            "required_no_default": required_no_default,
+            "warning": f"{len(required_no_default)} required fields have no defaults - these MUST be mapped!" if required_no_default else None
+        }
+        
+    except Exception as e:
+        return {"error": str(e)}
