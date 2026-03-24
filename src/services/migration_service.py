@@ -99,9 +99,11 @@ class MigrationService:
                 target_lookup[row['x_legacy_id']] = row['id']
         
         # Method 2: By stored id_mapping (from matching criteria UI)
+        # id_mapping is stored as: {target_id: source_id}
+        # We need: target_lookup[source_id] = target_id
         if id_mapping:
-            for src_id, tgt_id in id_mapping.items():
-                target_lookup[int(src_id)] = tgt_id
+            for tgt_id_str, src_id in id_mapping.items():
+                target_lookup[src_id] = int(tgt_id_str)
         
         # Method 3: By matching columns (e.g., code + company_id)
         # Build lookup: tuple(match_values) -> target_id
