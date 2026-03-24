@@ -58,6 +58,10 @@ class ColumnMapping(Base):
     transformation: Mapped[Optional[str]] = mapped_column(String(100), default=None)
     skip: Mapped[bool] = mapped_column(Boolean, default=False)
     
+    # Target column metadata
+    is_nullable: Mapped[Optional[bool]] = mapped_column(Boolean, default=True)
+    data_type: Mapped[Optional[str]] = mapped_column(String(100), default=None)
+    
     # Relationships
     table_mapping: Mapped["TableMapping"] = relationship("TableMapping", back_populates="column_mappings")
     

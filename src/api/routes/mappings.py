@@ -21,15 +21,19 @@ class TableMappingUpdate(BaseModel):
     source_table: Optional[str] = None
     skip: Optional[bool] = None
 
-@router.patch("/tables/{mapping_id}")
+@router.patch("/tables/{table_name}")
 async def update_table_mapping(
-    mapping_id: int,
+    table_name: str,
+    project_id: int,
     data: TableMappingUpdate,
     db: AsyncSession = Depends(get_db)
 ):
     """Update table mapping."""
     result = await db.execute(
-        select(TableMapping).where(TableMapping.id == mapping_id)
+        select(TableMapping).where(
+            TableMapping.target_table == table_name,
+            TableMapping.project_id == project_id
+        )
     )
     mapping = result.scalar_one_or_none()
     if not mapping:
@@ -46,17 +50,21 @@ async def update_table_mapping(
     return {"id": mapping.id, "source_table": mapping.source_table, "target_table": mapping.target_table, "skip": mapping.skip}
 
 
-@router.post("/tables/{mapping_id}/auto-map-columns")
+@router.post("/tables/{table_name}/auto-map-columns")
 async def auto_map_table_columns(
-    mapping_id: int,
+    table_name: str,
+    project_id: int,
     db: AsyncSession = Depends(get_db)
 ):
     """Auto-map columns for a table based on name matching."""
     from src.repositories.project import ProjectRepository
     
-    # Get the mapping
+    # Get the mapping by table name
     result = await db.execute(
-        select(TableMapping).where(TableMapping.id == mapping_id)
+        select(TableMapping).where(
+            TableMapping.target_table == table_name,
+            TableMapping.project_id == project_id
+        )
     )
     mapping = result.scalar_one_or_none()
     if not mapping:
@@ -66,14 +74,9 @@ async def auto_map_table_columns(
         return {"error": "No source table selected"}
     
     # Get project
-    result = await db.execute(
-        select(TableMapping).where(TableMapping.id == mapping_id)
-    )
-    mapping = result.scalar_one()
-    
     from src.models.project import Project
     result = await db.execute(
-        select(Project).where(Project.id == mapping.project_id)
+        select(Project).where(Project.id == project_id)
     )
     project = result.scalar_one()
     
@@ -103,7 +106,7 @@ async def auto_map_table_columns(
         
         # Get existing column mappings
         result = await db.execute(
-            select(ColumnMapping).where(ColumnMapping.table_mapping_id == mapping_id)
+            select(ColumnMapping).where(ColumnMapping.table_mapping_id == mapping.id)
         )
         existing = {c.target_column: c for c in result.scalars()}
         
@@ -115,10 +118,14 @@ async def auto_map_table_columns(
                 col_map = existing[target_name]
             else:
                 col_map = ColumnMapping(
-                    table_mapping_id=mapping_id,
+                    table_mapping_id=mapping.id,
                     target_column=target_name
                 )
                 db.add(col_map)
+            
+            # Store target column metadata
+            col_map.is_nullable = tcol.get("is_nullable", True)
+            col_map.data_type = tcol.get("data_type", "unknown")
             
             # Auto-match by name
             if target_name in source_cols:
@@ -193,15 +200,19 @@ async def update_column_mapping(
 class MatchingCriteriaRequest(BaseModel):
     matching_columns: List[str]
 
-@router.patch("/tables/{mapping_id}/matching-criteria")
+@router.patch("/tables/{table_name}/matching-criteria")
 async def save_matching_criteria(
-    mapping_id: int,
+    table_name: str,
+    project_id: int,
     data: MatchingCriteriaRequest,
     db: AsyncSession = Depends(get_db)
 ):
     """Save matching columns for ID mapping."""
     result = await db.execute(
-        select(TableMapping).where(TableMapping.id == mapping_id)
+        select(TableMapping).where(
+            TableMapping.target_table == table_name,
+            TableMapping.project_id == project_id
+        )
     )
     mapping = result.scalar_one_or_none()
     if not mapping:
@@ -220,9 +231,10 @@ class StoreMatchesRequest(BaseModel):
     columns: List[str]
     id_mapping: Optional[dict] = None  # Manual override
 
-@router.post("/tables/{mapping_id}/preview-matching")
+@router.post("/tables/{table_name}/preview-matching")
 async def preview_matching(
-    mapping_id: int,
+    table_name: str,
+    project_id: int,
     data: PreviewMatchingRequest,
     db: AsyncSession = Depends(get_db)
 ):
@@ -230,9 +242,12 @@ async def preview_matching(
     from src.repositories.project import ProjectRepository
     from src.services.database import DatabaseService
     
-    # Get mapping
+    # Get mapping by table name
     result = await db.execute(
-        select(TableMapping).where(TableMapping.id == mapping_id)
+        select(TableMapping).where(
+            TableMapping.target_table == table_name,
+            TableMapping.project_id == project_id
+        )
     )
     mapping = result.scalar_one_or_none()
     if not mapping:
@@ -331,9 +346,10 @@ async def preview_matching(
         return {"error": str(e)}
 
 
-@router.post("/tables/{mapping_id}/store-matches")
+@router.post("/tables/{table_name}/store-matches")
 async def store_matches(
-    mapping_id: int,
+    table_name: str,
+    project_id: int,
     data: StoreMatchesRequest,
     db: AsyncSession = Depends(get_db)
 ):
@@ -341,9 +357,12 @@ async def store_matches(
     from src.repositories.project import ProjectRepository
     from src.services.database import DatabaseService
     
-    # Get mapping
+    # Get mapping by table name
     result = await db.execute(
-        select(TableMapping).where(TableMapping.id == mapping_id)
+        select(TableMapping).where(
+            TableMapping.target_table == table_name,
+            TableMapping.project_id == project_id
+        )
     )
     mapping = result.scalar_one_or_none()
     if not mapping:
@@ -423,14 +442,18 @@ async def store_matches(
         return {"error": str(e)}
 
 
-@router.post("/tables/{mapping_id}/clear-matches")
+@router.post("/tables/{table_name}/clear-matches")
 async def clear_matches(
-    mapping_id: int,
+    table_name: str,
+    project_id: int,
     db: AsyncSession = Depends(get_db)
 ):
     """Clear stored ID mappings."""
     result = await db.execute(
-        select(TableMapping).where(TableMapping.id == mapping_id)
+        select(TableMapping).where(
+            TableMapping.target_table == table_name,
+            TableMapping.project_id == project_id
+        )
     )
     mapping = result.scalar_one_or_none()
     if not mapping:
@@ -443,21 +466,25 @@ async def clear_matches(
     return {"cleared": True}
 
 
-@router.post("/tables/{mapping_id}/migrate")
+@router.post("/tables/{table_name}/migrate")
 async def migrate_single_table(
-    mapping_id: int,
+    table_name: str,
+    project_id: int,
     dry_run: bool = False,
     db: AsyncSession = Depends(get_db)
 ):
-    """Migrate data for a single table."""
+    """Migrate data for a single table using clean dataframe approach."""
+    from src.services.migration_service import MigrationService, MigrationStats
     from src.repositories.project import ProjectRepository
     from src.services.database import DatabaseService
-    from sqlalchemy import text
     import time
     
-    # Get mapping
+    # Get mapping by table name
     result = await db.execute(
-        select(TableMapping).where(TableMapping.id == mapping_id)
+        select(TableMapping).where(
+            TableMapping.target_table == table_name,
+            TableMapping.project_id == project_id
+        )
     )
     mapping = result.scalar_one_or_none()
     if not mapping:
@@ -497,7 +524,7 @@ async def migrate_single_table(
         # Get column mappings (non-skipped)
         result = await db.execute(
             select(ColumnMapping).where(
-                ColumnMapping.table_mapping_id == mapping_id,
+                ColumnMapping.table_mapping_id == mapping.id,
                 ColumnMapping.skip == False
             )
         )
@@ -514,190 +541,26 @@ async def migrate_single_table(
             if cm.source_column:
                 source_to_target[cm.source_column] = cm.target_column
         
-        # Check for x_legacy_id column in target, create if missing
-        target_cols = await target_db.get_columns(mapping.target_table)
-        target_col_names = {c['column_name'] for c in target_cols}
-        has_legacy_id = 'x_legacy_id' in target_col_names
+        # Ensure x_legacy_id column exists
+        try:
+            await target_db.execute(
+                f'ALTER TABLE "{mapping.target_table}" ADD COLUMN IF NOT EXISTS x_legacy_id INTEGER'
+            )
+        except Exception:
+            pass
         
-        if not has_legacy_id and not dry_run:
-            # Auto-create the x_legacy_id column
-            try:
-                await target_db.execute(
-                    f'ALTER TABLE "{mapping.target_table}" ADD COLUMN x_legacy_id INTEGER'
-                )
-                has_legacy_id = True
-            except Exception as e:
-                # Column might already exist or other error - continue without it
-                pass
-        
-        # Get source data
-        source_cols_str = ', '.join(f'"{c}"' for c in source_to_target.keys())
-        source_rows = await source_db.fetch(
-            f'SELECT id, {source_cols_str} FROM "{mapping.source_table}"'
+        # Run migration using service
+        service = MigrationService()
+        stats = await service.migrate_table(
+            source_db=source_db,
+            target_db=target_db,
+            source_table=mapping.source_table,
+            target_table=mapping.target_table,
+            column_mapping=source_to_target,
+            id_mapping=mapping.id_mapping or {},
+            update_existing=True,  # Always update existing for now
+            dry_run=dry_run
         )
-        
-        # Get ID mapping if exists
-        id_mapping = mapping.id_mapping or {}
-        
-        # Migration stats
-        stats = {
-            'inserted': 0,
-            'updated': 0,
-            'skipped': 0,
-            'errors': []
-        }
-        
-        # Drop FK constraints before migration (for circular dependencies)
-        dropped_constraints = []
-        if not dry_run:
-            try:
-                # Get all FK constraints for this table
-                fk_rows = await target_db.fetch(
-                    """
-                    SELECT conname, pg_get_constraintdef(oid) as def
-                    FROM pg_constraint 
-                    WHERE conrelid = (SELECT oid FROM pg_class WHERE relname = $1)
-                    AND contype = 'f'
-                    """,
-                    mapping.target_table
-                )
-                
-                # Drop each FK constraint
-                for fk in fk_rows:
-                    try:
-                        await target_db.execute(
-                            f'ALTER TABLE "{mapping.target_table}" DROP CONSTRAINT IF EXISTS "{fk["conname"]}"'
-                        )
-                        dropped_constraints.append({'name': fk['conname'], 'def': fk['def']})
-                    except Exception as e:
-                        stats['warnings'] = stats.get('warnings', []) + [f"Could not drop constraint {fk['conname']}: {str(e)[:80]}"]
-                
-                if dropped_constraints:
-                    stats['constraints_dropped'] = len(dropped_constraints)
-                    
-            except Exception as e:
-                stats['warnings'] = stats.get('warnings', []) + [f"Could not get constraints: {str(e)[:80]}"]
-        
-        # Build a lookup of existing target records by x_legacy_id
-        existing_by_legacy_id = {}
-        existing_by_id = {}
-        if not dry_run:
-            try:
-                if has_legacy_id:
-                    # Query by x_legacy_id
-                    legacy_rows = await target_db.fetch(
-                        f'SELECT id, x_legacy_id FROM "{mapping.target_table}" WHERE x_legacy_id IS NOT NULL'
-                    )
-                    existing_by_legacy_id = {row['x_legacy_id']: row['id'] for row in legacy_rows}
-                    stats['existing_by_legacy'] = len(existing_by_legacy_id)
-                
-                # Also get all target IDs
-                target_id_rows = await target_db.fetch(
-                    f'SELECT id FROM "{mapping.target_table}"'
-                )
-                existing_by_id = {row['id']: row['id'] for row in target_id_rows}
-                stats['existing_total'] = len(existing_by_id)
-            except Exception as e:
-                stats['warnings'] = stats.get('warnings', []) + [f"Could not check existing records: {str(e)[:80]}"]
-        
-        # Process each source row
-        if not dry_run:
-            for row in source_rows:
-                try:
-                    source_id = row['id']
-                    
-                    # Determine target_id using multiple methods (in order of priority):
-                    # 1. Check stored ID mapping (from matching criteria)
-                    # 2. Check x_legacy_id lookup
-                    # 3. Check if target with same ID exists
-                    target_id = None
-                    match_method = None
-                    
-                    # Method 1: Stored ID mapping
-                    if str(source_id) in id_mapping:
-                        target_id = int(id_mapping[str(source_id)])
-                        match_method = 'id_mapping'
-                    
-                    # Method 2: x_legacy_id lookup
-                    if target_id is None and source_id in existing_by_legacy_id:
-                        target_id = existing_by_legacy_id[source_id]
-                        match_method = 'legacy_id'
-                    
-                    # Method 3: Direct ID match
-                    if target_id is None and source_id in existing_by_id:
-                        target_id = source_id
-                        match_method = 'direct_id'
-                    
-                    # Build value mapping (exclude 'id' column - we handle it separately)
-                    values = {}
-                    for src_col, tgt_col in source_to_target.items():
-                        if tgt_col != 'id':  # Never include ID in values
-                            values[tgt_col] = row[src_col]
-                    
-                    # Add x_legacy_id if column exists
-                    if has_legacy_id:
-                        values['x_legacy_id'] = source_id
-                    
-                    if target_id:
-                        # UPDATE existing record
-                        if values:
-                            set_clause = ', '.join([f'"{k}" = ${i+1}' for i, k in enumerate(values.keys())])
-                            params = list(values.values()) + [target_id]
-                            
-                            await target_db.execute(
-                                f'UPDATE "{mapping.target_table}" SET {set_clause} WHERE id = ${len(params)}',
-                                *params
-                            )
-                        stats['updated'] += 1
-                        
-                    else:
-                        # INSERT new record - DB will auto-assign ID
-                        if values:
-                            cols = ', '.join([f'"{k}"' for k in values.keys()])
-                            placeholders = ', '.join([f'${i+1}' for i in range(len(values))])
-                            
-                            await target_db.execute(
-                                f'INSERT INTO "{mapping.target_table}" ({cols}) VALUES ({placeholders})',
-                                *list(values.values())
-                            )
-                            stats['inserted'] += 1
-                        
-                except Exception as e:
-                    # Keep the full database error message for clarity
-                    error_msg = str(e)
-                    stats['errors'].append(f"Row {row.get('id')}: {error_msg}")
-                    stats['skipped'] += 1
-        else:
-            # Dry run - just count
-            for row in source_rows:
-                source_id = row['id']
-                target_id = None
-                for tid, sid in id_mapping.items():
-                    if sid == source_id:
-                        target_id = int(tid)
-                        break
-                
-                if target_id:
-                    stats['updated'] += 1
-                else:
-                    stats['inserted'] += 1
-        
-        # Recreate FK constraints after migration
-        if dropped_constraints and not dry_run:
-            recreated = 0
-            failed = []
-            for fk in dropped_constraints:
-                try:
-                    await target_db.execute(
-                        f'ALTER TABLE "{mapping.target_table}" ADD CONSTRAINT "{fk["name"]}" {fk["def"]}'
-                    )
-                    recreated += 1
-                except Exception as e:
-                    failed.append(f"{fk['name']}: {str(e)[:80]}")
-            
-            stats['constraints_recreated'] = recreated
-            if failed:
-                stats['warnings'] = stats.get('warnings', []) + [f"Failed to recreate constraints: {', '.join(failed[:3])}"]
         
         await source_db.disconnect()
         await target_db.disconnect()
@@ -711,10 +574,10 @@ async def migrate_single_table(
             table_name=mapping.target_table,
             started_at=datetime.now(),
             completed_at=datetime.now(),
-            source_rows=len(source_rows),
-            migrated_rows=stats['inserted'] + stats['updated'],
-            status='complete' if not stats['errors'] else 'error',
-            error_message='; '.join(stats['errors'][:5]) if stats['errors'] else None
+            source_rows=stats.source_count,
+            migrated_rows=stats.inserted + stats.updated,
+            status='complete' if not stats.errors else 'error',
+            error_message='; '.join(stats.errors[:5]) if stats.errors else None
         )
         db.add(log)
         await db.commit()
@@ -723,27 +586,36 @@ async def migrate_single_table(
             'success': True,
             'dry_run': dry_run,
             'elapsed_seconds': elapsed,
-            'source_rows': len(source_rows),
-            'inserted': stats['inserted'],
-            'updated': stats['updated'],
-            'skipped': stats['skipped'],
-            'errors': stats['errors'][:10]  # Limit errors in response
+            'source_count': stats.source_count,
+            'target_before': stats.target_before_count,
+            'target_after': stats.target_after_count,
+            'to_insert': stats.to_insert,
+            'to_update': stats.to_update,
+            'inserted': stats.inserted,
+            'updated': stats.updated,
+            'skipped': stats.skipped,
+            'errors': stats.errors[:10]
         }
         
     except Exception as e:
-        return {'error': str(e)}
+        import traceback
+        return {'error': str(e), 'traceback': traceback.format_exc()}
 
 
-@router.get("/tables/{mapping_id}/suggest-rule")
+@router.get("/tables/{table_name}/suggest-rule")
 async def suggest_matching_rule(
-    mapping_id: int,
+    table_name: str,
+    project_id: int,
     db: AsyncSession = Depends(get_db)
 ):
     """Suggest a matching rule from the library for this table."""
     from defaults_library.matching_rules import library
     
     result = await db.execute(
-        select(TableMapping).where(TableMapping.id == mapping_id)
+        select(TableMapping).where(
+            TableMapping.target_table == table_name,
+            TableMapping.project_id == project_id
+        )
     )
     mapping = result.scalar_one_or_none()
     if not mapping:
@@ -767,7 +639,7 @@ async def suggest_matching_rule(
     # Get target columns
     result = await db.execute(
         select(ColumnMapping.target_column).where(
-            ColumnMapping.table_mapping_id == mapping_id
+            ColumnMapping.table_mapping_id == mapping.id
         )
     )
     target_columns = [row[0] for row in result]
@@ -833,16 +705,20 @@ async def list_matching_rules():
     }
 
 
-@router.post("/tables/{mapping_id}/apply-rule")
+@router.post("/tables/{table_name}/apply-rule")
 async def apply_matching_rule(
-    mapping_id: int,
+    table_name: str,
+    project_id: int,
     db: AsyncSession = Depends(get_db)
 ):
     """Apply the best matching rule from library to this table."""
     from defaults_library.matching_rules import library
     
     result = await db.execute(
-        select(TableMapping).where(TableMapping.id == mapping_id)
+        select(TableMapping).where(
+            TableMapping.target_table == table_name,
+            TableMapping.project_id == project_id
+        )
     )
     mapping = result.scalar_one_or_none()
     if not mapping:

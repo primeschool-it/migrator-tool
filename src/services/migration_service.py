@@ -1,0 +1,219 @@
+"""Migration service with clean dataframe-based workflow."""
+
+from typing import List, Dict, Any, Tuple, Optional
+from dataclasses import dataclass
+
+
+@dataclass
+class MigrationStats:
+    source_count: int = 0
+    target_before_count: int = 0
+    target_after_count: int = 0
+    to_insert: int = 0
+    to_update: int = 0
+    inserted: int = 0
+    updated: int = 0
+    skipped: int = 0
+    errors: List[str] = None
+    
+    def __post_init__(self):
+        if self.errors is None:
+            self.errors = []
+
+
+class MigrationService:
+    """Service for migrating data between databases."""
+    
+    async def migrate_table(
+        self,
+        source_db,
+        target_db,
+        source_table: str,
+        target_table: str,
+        column_mapping: Dict[str, str],  # source_col -> target_col
+        id_mapping: Dict[int, int] = None,  # source_id -> target_id
+        update_existing: bool = True,
+        dry_run: bool = False
+    ) -> MigrationStats:
+        """
+        Migrate data using dataframe approach.
+        
+        1. Read source records
+        2. Read destination records  
+        3. Match based on ID/x_legacy_id
+        4. Split into insert/update dataframes
+        5. Drop constraints
+        6. Bulk migrate
+        7. Recreate constraints
+        """
+        stats = MigrationStats()
+        
+        # Get column lists
+        source_cols = list(column_mapping.keys())
+        target_cols = list(column_mapping.values())
+        
+        # 1. Read source records
+        col_list = ", ".join([f'"{c}"' for c in source_cols])
+        source_rows = await source_db.fetch(
+            f'SELECT id, {col_list} FROM "{source_table}"'
+        )
+        source_df = [{**row, '_source_id': row['id']} for row in source_rows]
+        stats.source_count = len(source_df)
+        
+        # 2. Read destination records
+        target_col_list = ", ".join([f'"{c}"' for c in target_cols if c != "id"])
+        target_rows = await target_db.fetch(
+            f'SELECT id, x_legacy_id, {target_col_list} FROM "{target_table}"'
+        )
+        
+        # Build lookup: source_id -> target_id
+        target_lookup = {}
+        for row in target_rows:
+            # By x_legacy_id (migrated from source)
+            if row.get('x_legacy_id'):
+                target_lookup[row['x_legacy_id']] = row['id']
+            # By stored id_mapping
+        
+        # Add stored id_mapping
+        if id_mapping:
+            for src_id, tgt_id in id_mapping.items():
+                target_lookup[int(src_id)] = tgt_id
+        
+        stats.target_before_count = len(target_rows)
+        
+        # 3. Split into insert/update
+        to_insert = []  # New records
+        to_update = []  # Existing records to update
+        
+        for row in source_df:
+            source_id = row['_source_id']
+            target_id = target_lookup.get(source_id)
+            
+            # Build value dict (exclude id, include x_legacy_id)
+            values = {}
+            for src_col, tgt_col in column_mapping.items():
+                if tgt_col != 'id':  # Never map ID column
+                    values[tgt_col] = row[src_col]
+            values['x_legacy_id'] = source_id
+            
+            if target_id:
+                # Existing record
+                if update_existing:
+                    to_update.append({
+                        'target_id': target_id,
+                        'values': values,
+                        'source_id': source_id
+                    })
+            else:
+                # New record
+                to_insert.append({
+                    'values': values,
+                    'source_id': source_id
+                })
+        
+        stats.to_insert = len(to_insert)
+        stats.to_update = len(to_update)
+        
+        if dry_run:
+            return stats
+        
+        # 4. Drop constraints
+        dropped_constraints = await self._drop_constraints(target_db, target_table)
+        
+        try:
+            # 5. Bulk INSERT
+            if to_insert:
+                await self._bulk_insert(target_db, target_table, to_insert)
+                stats.inserted = len(to_insert)
+            
+            # 6. Bulk UPDATE  
+            if to_update and update_existing:
+                await self._bulk_update(target_db, target_table, to_update)
+                stats.updated = len(to_update)
+            
+            # 7. Get final count
+            count_result = await target_db.fetchrow(
+                f'SELECT COUNT(*) as cnt FROM "{target_table}"'
+            )
+            stats.target_after_count = count_result['cnt'] if count_result else 0
+            
+        except Exception as e:
+            stats.errors.append(str(e))
+            raise
+        finally:
+            # 8. Recreate constraints
+            await self._recreate_constraints(target_db, target_table, dropped_constraints)
+        
+        return stats
+    
+    async def _drop_constraints(self, db, table: str) -> List[Dict]:
+        """Drop all FK constraints and return their definitions."""
+        constraints = []
+        try:
+            rows = await db.fetch(
+                """
+                SELECT conname, pg_get_constraintdef(oid) as def
+                FROM pg_constraint 
+                WHERE conrelid = (SELECT oid FROM pg_class WHERE relname = $1)
+                AND contype = 'f'
+                """,
+                table
+            )
+            
+            for row in rows:
+                try:
+                    await db.execute(
+                        f'ALTER TABLE "{table}" DROP CONSTRAINT IF EXISTS "{row["conname"]}"'
+                    )
+                    constraints.append({'name': row['conname'], 'def': row['def']})
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        
+        return constraints
+    
+    async def _recreate_constraints(self, db, table: str, constraints: List[Dict]):
+        """Recreate dropped constraints."""
+        for c in constraints:
+            try:
+                await db.execute(
+                    f'ALTER TABLE "{table}" ADD CONSTRAINT "{c["name"]}" {c["def"]}'
+                )
+            except Exception:
+                pass  # Constraint might fail if data is invalid
+    
+    async def _bulk_insert(self, db, table: str, records: List[Dict]):
+        """Insert multiple records."""
+        if not records:
+            return
+        
+        # Get columns from first record
+        cols = list(records[0]['values'].keys())
+        cols_str = ', '.join(f'"{c}"' for c in cols)
+        placeholders = ', '.join(f'${i+1}' for i in range(len(cols)))
+        
+        for record in records:
+            values = [record['values'][c] for c in cols]
+            await db.execute(
+                f'INSERT INTO "{table}" ({cols_str}) VALUES ({placeholders})',
+                *values
+            )
+    
+    async def _bulk_update(self, db, table: str, records: List[Dict]):
+        """Update multiple records."""
+        if not records:
+            return
+        
+        # Get columns from first record
+        cols = list(records[0]['values'].keys())
+        
+        for record in records:
+            set_clause = ', '.join([f'"{c}" = ${i+1}' for i, c in enumerate(cols)])
+            values = [record['values'][c] for c in cols]
+            values.append(record['target_id'])
+            
+            await db.execute(
+                f'UPDATE "{table}" SET {set_clause} WHERE id = ${len(values)}',
+                *values
+            )

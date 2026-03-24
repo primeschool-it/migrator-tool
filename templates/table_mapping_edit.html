@@ -76,6 +76,42 @@
         
         <div id="table-status"></div>
         
+        <!-- Table Record Counts (visible when source is mapped) -->
+        {% if mapping.source_table %}
+        <div class="mt-4 p-4 bg-slate-50 border border-slate-200 rounded-lg">
+            <div class="flex items-center justify-between mb-2">
+                <h4 class="font-medium text-slate-700">📊 Table Record Counts</h4>
+                <button onclick="refreshTableCounts()" class="text-xs text-indigo-600 hover:text-indigo-800 flex items-center gap-1">
+                    <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+                    </svg>
+                    Refresh
+                </button>
+            </div>
+            <div class="grid grid-cols-4 gap-3">
+                <div class="text-center p-3 bg-white rounded border border-slate-200">
+                    <div class="text-2xl font-bold text-indigo-600" id="count-source">-</div>
+                    <div class="text-xs text-slate-500">Source: {{ mapping.source_table }}</div>
+                </div>
+                <div class="text-center p-3 bg-white rounded border border-slate-200">
+                    <div class="text-2xl font-bold text-slate-600" id="count-target">-</div>
+                    <div class="text-xs text-slate-500">Target: {{ mapping.target_table }}</div>
+                </div>
+                <div class="text-center p-3 bg-white rounded border border-slate-200">
+                    <div class="text-2xl font-bold text-emerald-600" id="count-migrated">-</div>
+                    <div class="text-xs text-slate-500">Migrated (x_legacy_id)</div>
+                </div>
+                <div class="text-center p-3 bg-emerald-50 rounded border border-emerald-200">
+                    <div class="text-2xl font-bold text-emerald-600" id="count-pct">-</div>
+                    <div class="text-xs text-emerald-600">% Complete</div>
+                </div>
+            </div>
+            <div class="mt-2 text-xs text-slate-400">
+                Counts are fetched live from the database when you load this page
+            </div>
+        </div>
+        {% endif %}
+        
         <!-- Migration Results Panel (hidden by default) -->
         <div id="migration-results" class="hidden mt-4 p-4 bg-white border border-slate-200 rounded-lg shadow-sm">
             <div class="flex items-center justify-between mb-3">
@@ -89,6 +125,26 @@
                     </svg>
                 </button>
             </div>
+            <!-- Source/Target Counts with Progress -->
+            <div class="grid grid-cols-4 gap-3 mb-3">
+                <div class="text-center p-2 bg-slate-50 rounded-lg border border-slate-200">
+                    <div class="text-xl font-bold text-slate-700" id="result-source-count">-</div>
+                    <div class="text-xs text-slate-500">Source Records</div>
+                </div>
+                <div class="text-center p-2 bg-slate-50 rounded-lg border border-slate-200">
+                    <div class="text-xl font-bold text-slate-700" id="result-target-before">-</div>
+                    <div class="text-xs text-slate-500">Target (Before)</div>
+                </div>
+                <div class="text-center p-2 bg-slate-50 rounded-lg border border-slate-200">
+                    <div class="text-xl font-bold text-slate-700" id="result-target-after">-</div>
+                    <div class="text-xs text-slate-500">Target (After)</div>
+                </div>
+                <div class="text-center p-2 bg-emerald-50 rounded-lg border border-emerald-200">
+                    <div class="text-xl font-bold text-emerald-600" id="result-migration-pct">-</div>
+                    <div class="text-xs text-emerald-600">% Migrated</div>
+                </div>
+            </div>
+            <!-- Processing Results -->
             <div class="grid grid-cols-3 gap-4 mb-3">
                 <div class="text-center p-3 bg-green-50 rounded-lg">
                     <div class="text-2xl font-bold text-green-600" id="result-inserted">0</div>
@@ -101,6 +157,14 @@
                 <div class="text-center p-3 bg-amber-50 rounded-lg">
                     <div class="text-2xl font-bold text-amber-600" id="result-skipped">0</div>
                     <div class="text-sm text-amber-700">Skipped</div>
+                </div>
+            </div>
+            <!-- Dry Run Preview (only shown during dry run) -->
+            <div id="dry-run-preview" class="hidden mb-3 p-3 bg-blue-50 border border-blue-200 rounded-lg">
+                <div class="text-sm font-medium text-blue-800 mb-1">📋 Dry Run Preview:</div>
+                <div class="text-sm text-blue-700">
+                    Will insert <span id="result-to-insert" class="font-bold">0</span> new records, 
+                    update <span id="result-to-update" class="font-bold">0</span> existing records
                 </div>
             </div>
             <div class="text-sm text-slate-500 flex justify-between items-center mb-3">
@@ -375,7 +439,51 @@
             <span class="text-sm text-slate-500">{{ column_mappings|length }} columns in target</span>
         </div>
         
+        <!-- Required Fields Warning -->
+        {% set required_unmapped = [] %}
+        {% for col in column_mappings %}
+            {% if col.is_nullable == false and not col.source_column and not col.default_value and not col.skip %}
+                {% set _ = required_unmapped.append(col) %}
+            {% endif %}
+        {% endfor %}
+        {% if required_unmapped %}
+        <div class="px-6 py-3 bg-red-50 border-b border-red-200">
+            <div class="flex items-start gap-3">
+                <svg class="w-5 h-5 text-red-600 mt-0.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
+                </svg>
+                <div class="flex-1">
+                    <div class="font-medium text-red-800">⚠️ Required Fields Missing</div>
+                    <div class="text-sm text-red-700 mt-1">
+                        The following columns are <strong>NOT NULL</strong> in the target database but have no source mapping or default value. Migration will fail if these contain null values:
+                    </div>
+                    <div class="flex flex-wrap gap-2 mt-2">
+                        {% for col in required_unmapped %}
+                        <span class="px-2 py-1 bg-red-100 text-red-800 text-xs font-medium rounded border border-red-300">
+                            {{ col.target_column }}
+                        </span>
+                        {% endfor %}
+                    </div>
+                    <div class="text-xs text-red-600 mt-2">
+                        Fix: Map a source column or set a default value for each required field.
+                    </div>
+                </div>
+            </div>
+        </div>
+        {% endif %}
+        
         {% if column_mappings %}
+        <!-- Legend -->
+        <div class="px-6 py-2 bg-slate-50 border-b border-slate-200 text-xs text-slate-500 flex items-center gap-4">
+            <span class="flex items-center gap-1">
+                <span class="px-1.5 py-0.5 bg-red-100 text-red-700 text-xs font-bold rounded border border-red-300">REQ</span>
+                = Required (NOT NULL)
+            </span>
+            <span class="flex items-center gap-1">
+                <span class="w-3 h-3 bg-red-50 border border-red-300 rounded"></span>
+                = Missing required value
+            </span>
+        </div>
         <div class="overflow-x-auto">
             <table class="w-full">
                 <thead class="bg-slate-50 border-b border-slate-200">
@@ -394,13 +502,18 @@
                 </thead>
                 <tbody class="divide-y divide-slate-200">
                     {% for col in column_mappings %}
-                    <tr class="hover:bg-slate-50 {% if col.skip %}opacity-50{% endif %}" data-col-id="{{ col.id }}">
+                    {% set is_required_missing = col.is_nullable == false and not col.source_column and not col.default_value and not col.skip %}
+                    <tr class="hover:bg-slate-50 {% if col.skip %}opacity-50{% elif is_required_missing %}bg-red-50 border-l-4 border-l-red-500{% endif %}" data-col-id="{{ col.id }}">
                         <!-- Target Column -->
                         <td class="px-6 py-4">
-                            <span class="font-medium text-slate-900">{{ col.target_column }}</span>
-                            {% if col.is_nullable == false %}
-                            <span class="text-red-500 text-xs">*</span>
-                            {% endif %}
+                            <div class="flex items-center gap-2">
+                                <span class="font-medium {% if col.is_nullable == false %}text-slate-900{% else %}text-slate-700{% endif %}">
+                                    {{ col.target_column }}
+                                </span>
+                                {% if col.is_nullable == false %}
+                                <span class="px-1.5 py-0.5 bg-red-100 text-red-700 text-xs font-bold rounded border border-red-300" title="Required (NOT NULL)">REQ</span>
+                                {% endif %}
+                            </div>
                         </td>
                         
                         <!-- Data Type -->
@@ -470,7 +583,7 @@ function showStatus(message, isError = false) {
 function saveTableMapping() {
     const sourceTable = document.getElementById('source_table').value;
     
-    fetch('/api/mappings/tables/{{ mapping.id }}', {
+    fetch('/api/mappings/tables/{{ mapping.target_table }}?project_id={{ project.id }}', {
         method: 'PATCH',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({source_table: sourceTable || null})
@@ -488,7 +601,7 @@ function autoMapColumns() {
     btn.disabled = true;
     btn.innerHTML = '<span class="animate-spin">⟳</span> Mapping...';
     
-    fetch('/api/mappings/tables/{{ mapping.id }}/auto-map-columns', {method: 'POST'})
+    fetch('/api/mappings/tables/{{ mapping.target_table }}/auto-map-columns?project_id={{ project.id }}', {method: 'POST'})
         .then(r => r.json())
         .then(data => {
             if (data.error) {
@@ -645,7 +758,7 @@ async function openInteractiveMatcher() {
     }
     
     // Auto-save criteria first
-    await fetch('/api/mappings/tables/{{ mapping.id }}/matching-criteria', {
+    await fetch('/api/mappings/tables/{{ mapping.target_table }}/matching-criteria?project_id={{ project.id }}', {
         method: 'PATCH',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -669,7 +782,7 @@ async function loadMatcherData() {
     document.getElementById('source-records-list').innerHTML = '<div class="p-4 text-center text-slate-500">Loading...</div>';
     
     try {
-        const response = await fetch('/api/mappings/tables/{{ mapping.id }}/preview-matching', {
+        const response = await fetch('/api/mappings/tables/{{ mapping.target_table }}/preview-matching?project_id={{ project.id }}', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({columns: cols})
@@ -891,7 +1004,7 @@ function filterMatcherStatus(status) {
 
 async function saveManualMatches() {
     try {
-        const response = await fetch('/api/mappings/tables/{{ mapping.id }}/store-matches', {
+        const response = await fetch('/api/mappings/tables/{{ mapping.target_table }}/store-matches?project_id={{ project.id }}', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({
@@ -936,7 +1049,7 @@ async function runMigrationDirect(dryRun = false) {
     console.log('Starting migration...');
     
     try {
-        const response = await fetch(`/api/mappings/tables/{{ mapping.id }}/migrate?dry_run=${dryRun}`, {
+        const response = await fetch(`/api/mappings/tables/{{ mapping.target_table }}/migrate?project_id={{ project.id }}&dry_run=${dryRun}`, {
             method: 'POST'
         });
         
@@ -1010,6 +1123,40 @@ function showMigrationResults(data, dryRun, isError) {
     document.getElementById('result-updated').textContent = updated;
     document.getElementById('result-skipped').textContent = skipped;
     document.getElementById('result-time').textContent = (data.elapsed_seconds || 0) + 's';
+    
+    // Set source/target counts
+    const sourceCount = data.source_count || 0;
+    const targetBefore = data.target_before || 0;
+    const targetAfter = data.target_after || 0;
+    
+    document.getElementById('result-source-count').textContent = sourceCount || '-';
+    document.getElementById('result-target-before').textContent = targetBefore || '-';
+    document.getElementById('result-target-after').textContent = targetAfter || '-';
+    
+    // Calculate migration percentage (migrated = target records with x_legacy_id)
+    // After migration, the migrated count is: (inserted + updated) from this run + previously migrated
+    const migratedCount = data.inserted + data.updated + (targetBefore - data.to_update);
+    const migrationPct = sourceCount > 0 ? Math.round((migratedCount / sourceCount) * 100) : 0;
+    const pctEl = document.getElementById('result-migration-pct');
+    pctEl.textContent = migrationPct + '%';
+    // Color code: red < 50%, yellow 50-99%, green 100%
+    if (migrationPct >= 100) {
+        pctEl.className = 'text-xl font-bold text-emerald-600';
+    } else if (migrationPct >= 50) {
+        pctEl.className = 'text-xl font-bold text-amber-600';
+    } else {
+        pctEl.className = 'text-xl font-bold text-red-600';
+    }
+    
+    // Show dry run preview if applicable
+    const dryRunPreview = document.getElementById('dry-run-preview');
+    if (dryRun && data.to_insert !== undefined && data.to_update !== undefined) {
+        dryRunPreview.classList.remove('hidden');
+        document.getElementById('result-to-insert').textContent = data.to_insert;
+        document.getElementById('result-to-update').textContent = data.to_update;
+    } else {
+        dryRunPreview.classList.add('hidden');
+    }
     modeLabel.textContent = dryRun ? 'DRY RUN' : 'LIVE MIGRATION';
     modeLabel.className = dryRun 
         ? 'px-2 py-1 bg-blue-100 text-blue-700 rounded text-xs font-medium'
@@ -1085,7 +1232,7 @@ function previewWithAutoSave() {
     btn.innerHTML = '<span class="animate-spin">⟳</span> Saving & Analyzing...';
     
     // First save the criteria
-    fetch('/api/mappings/tables/{{ mapping.id }}/matching-criteria', {
+    fetch('/api/mappings/tables/{{ mapping.target_table }}/matching-criteria?project_id={{ project.id }}', {
         method: 'PATCH',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -1094,7 +1241,7 @@ function previewWithAutoSave() {
     })
     .then(() => {
         // Then do the preview
-        return fetch('/api/mappings/tables/{{ mapping.id }}/preview-matching', {
+        return fetch('/api/mappings/tables/{{ mapping.target_table }}/preview-matching?project_id={{ project.id }}', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({
@@ -1241,7 +1388,7 @@ function displayMatchingPreview(data) {
 function saveMatchingCriteria() {
     const cols = getSelectedMatchColumns();
     
-    fetch('/api/mappings/tables/{{ mapping.id }}/matching-criteria', {
+    fetch('/api/mappings/tables/{{ mapping.target_table }}/matching-criteria?project_id={{ project.id }}', {
         method: 'PATCH',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -1258,7 +1405,7 @@ function saveMatchingCriteria() {
 function storeIdMapping() {
     const cols = getSelectedMatchColumns();
     
-    fetch('/api/mappings/tables/{{ mapping.id }}/store-matches', {
+    fetch('/api/mappings/tables/{{ mapping.target_table }}/store-matches?project_id={{ project.id }}', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -1282,7 +1429,7 @@ function clearIdMapping() {
         return;
     }
     
-    fetch('/api/mappings/tables/{{ mapping.id }}/clear-matches', {
+    fetch('/api/mappings/tables/{{ mapping.target_table }}/clear-matches?project_id={{ project.id }}', {
         method: 'POST'
     })
     .then(r => r.json())
@@ -1294,7 +1441,7 @@ function clearIdMapping() {
 }
 
 function checkLibraryForRule() {
-    fetch('/api/mappings/tables/{{ mapping.id }}/suggest-rule')
+    fetch('/api/mappings/tables/{{ mapping.target_table }}/suggest-rule?project_id={{ project.id }}')
         .then(r => r.json())
         .then(data => {
             displayLibrarySuggestion(data);
@@ -1371,7 +1518,7 @@ function escapeHtml(text) {
 }
 
 function applyLibraryRule() {
-    fetch('/api/mappings/tables/{{ mapping.id }}/apply-rule', {
+    fetch('/api/mappings/tables/{{ mapping.target_table }}/apply-rule?project_id={{ project.id }}', {
         method: 'POST'
     })
     .then(r => r.json())
@@ -1461,6 +1608,61 @@ function saveRuleToLibrary() {
 {% if not mapping.matching_columns %}
 document.addEventListener('DOMContentLoaded', function() {
     checkLibraryForRule();
+});
+{% endif %}
+
+// Fetch and display table record counts
+async function refreshTableCounts() {
+    const sourceEl = document.getElementById('count-source');
+    const targetEl = document.getElementById('count-target');
+    const migratedEl = document.getElementById('count-migrated');
+    
+    // Show loading state
+    if (sourceEl) sourceEl.textContent = '...';
+    if (targetEl) targetEl.textContent = '...';
+    if (migratedEl) migratedEl.textContent = '...';
+    
+    try {
+        const response = await fetch(`/api/projects/{{ project.id }}/table-counts?table={{ mapping.target_table }}`);
+        const data = await response.json();
+        
+        if (data.error) {
+            console.error('Error fetching counts:', data.error);
+            return;
+        }
+        
+        if (sourceEl) sourceEl.textContent = data.source_count !== undefined ? data.source_count.toLocaleString() : '-';
+        if (targetEl) targetEl.textContent = data.target_count !== undefined ? data.target_count.toLocaleString() : '-';
+        if (migratedEl) migratedEl.textContent = data.migrated_count !== undefined ? data.migrated_count.toLocaleString() : '-';
+        
+        // Calculate and display percentage
+        const pctEl = document.getElementById('count-pct');
+        if (pctEl && data.source_count > 0) {
+            const pct = Math.round((data.migrated_count / data.source_count) * 100);
+            pctEl.textContent = pct + '%';
+            // Color code
+            if (pct >= 100) {
+                pctEl.className = 'text-2xl font-bold text-emerald-600';
+            } else if (pct >= 50) {
+                pctEl.className = 'text-2xl font-bold text-amber-600';
+            } else {
+                pctEl.className = 'text-2xl font-bold text-red-600';
+            }
+        } else if (pctEl) {
+            pctEl.textContent = '-';
+        }
+    } catch (e) {
+        console.error('Failed to fetch table counts:', e);
+        if (sourceEl) sourceEl.textContent = '?';
+        if (targetEl) targetEl.textContent = '?';
+        if (migratedEl) migratedEl.textContent = '?';
+    }
+}
+
+// Load counts on page load
+{% if mapping.source_table %}
+document.addEventListener('DOMContentLoaded', function() {
+    refreshTableCounts();
 });
 {% endif %}
 </script>

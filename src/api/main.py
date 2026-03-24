@@ -314,11 +314,94 @@ def create_app() -> FastAPI:
             {"request": request, "project": project, "mappings": mappings, "stats": stats}
         )
     
-    @app.get("/projects/{project_id}/tables/{mapping_id}/edit", response_class=HTMLResponse)
+    @app.get("/api/projects/{project_id}/table-counts")
+    async def get_table_counts(
+        project_id: int,
+        table: str,
+        db: AsyncSession = Depends(get_db)
+    ):
+        """Get record counts for source and target tables."""
+        from src.repositories.project import ProjectRepository
+        from src.models.mapping import TableMapping
+        from src.services.database import DatabaseService
+        from sqlalchemy import select
+        
+        repo = ProjectRepository(db)
+        project = await repo.get_by_id(project_id)
+        if not project:
+            return {"error": "Project not found"}
+        
+        # Get mapping for this table
+        result = await db.execute(
+            select(TableMapping).where(
+                TableMapping.target_table == table,
+                TableMapping.project_id == project_id
+            )
+        )
+        mapping = result.scalar_one_or_none()
+        
+        counts = {
+            "source_count": None,
+            "target_count": None,
+            "migrated_count": None
+        }
+        
+        # Connect to databases
+        try:
+            source_conn = (
+                f"postgresql://{project.source_user}:{project.source_password}"
+                f"@{project.source_host}:{project.source_port}/{project.source_db}"
+            )
+            target_conn = (
+                f"postgresql://{project.target_user}:{project.target_password}"
+                f"@{project.target_host}:{project.target_port}/{project.target_db}"
+            )
+            
+            # Get source count
+            if mapping and mapping.source_table:
+                try:
+                    source_db = DatabaseService(source_conn)
+                    await source_db.connect()
+                    result = await source_db.fetch(
+                        f'SELECT COUNT(*) as count FROM "{mapping.source_table}"'
+                    )
+                    counts["source_count"] = result[0]['count'] if result else 0
+                    await source_db.disconnect()
+                except Exception as e:
+                    counts["source_error"] = str(e)
+            
+            # Get target count
+            try:
+                target_db = DatabaseService(target_conn)
+                await target_db.connect()
+                result = await target_db.fetch(
+                    f'SELECT COUNT(*) as count FROM "{table}"'
+                )
+                counts["target_count"] = result[0]['count'] if result else 0
+                
+                # Get migrated count (records with x_legacy_id)
+                try:
+                    result = await target_db.fetch(
+                        f'SELECT COUNT(*) as count FROM "{table}" WHERE x_legacy_id IS NOT NULL'
+                    )
+                    counts["migrated_count"] = result[0]['count'] if result else 0
+                except:
+                    counts["migrated_count"] = 0
+                
+                await target_db.disconnect()
+            except Exception as e:
+                counts["target_error"] = str(e)
+                
+        except Exception as e:
+            return {"error": str(e)}
+        
+        return counts
+    
+    @app.get("/projects/{project_id}/tables/{table_name}/edit", response_class=HTMLResponse)
     async def edit_table_mapping_page(
         request: Request,
         project_id: int,
-        mapping_id: int,
+        table_name: str,
         db: AsyncSession = Depends(get_db)
     ):
         """Edit table mapping page."""
@@ -332,10 +415,10 @@ def create_app() -> FastAPI:
         if not project:
             return templates.TemplateResponse("404.html", {"request": request}, status_code=404)
         
-        # Get the mapping
+        # Get the mapping by table name
         result = await db.execute(
             select(TableMapping).where(
-                TableMapping.id == mapping_id,
+                TableMapping.target_table == table_name,
                 TableMapping.project_id == project_id
             )
         )
@@ -345,7 +428,7 @@ def create_app() -> FastAPI:
         
         # Get column mappings
         result = await db.execute(
-            select(ColumnMapping).where(ColumnMapping.table_mapping_id == mapping_id)
+            select(ColumnMapping).where(ColumnMapping.table_mapping_id == mapping.id)
         )
         column_mappings = result.scalars().all()
         
