@@ -490,7 +490,7 @@
         </div>
         {% endif %}
         <!-- Legend -->
-        <div class="px-6 py-2 bg-slate-50 border-b border-slate-200 text-xs text-slate-500 flex items-center gap-4">
+        <div class="px-6 py-2 bg-slate-50 border-b border-slate-200 text-xs text-slate-500 flex items-center gap-4 flex-wrap">
             <span class="flex items-center gap-1">
                 <span class="px-1.5 py-0.5 bg-red-100 text-red-700 text-xs font-bold rounded border border-red-300">REQ</span>
                 = Required (NOT NULL)
@@ -498,6 +498,14 @@
             <span class="flex items-center gap-1">
                 <span class="w-3 h-3 bg-red-50 border border-red-300 rounded"></span>
                 = Missing required value
+            </span>
+            <span class="flex items-center gap-1">
+                <span class="w-3 h-3 bg-amber-50 border border-amber-300 rounded"></span>
+                = Mapped but disabled
+            </span>
+            <span class="flex items-center gap-1">
+                <span class="w-3 h-3 bg-slate-100 opacity-50 rounded"></span>
+                = Skipped
             </span>
         </div>
         <div class="overflow-x-auto">
@@ -519,8 +527,13 @@
                 <tbody class="divide-y divide-slate-200">
                     {% for col in column_mappings %}
                     {% set is_required_missing = col.is_nullable == false and not col.source_column and not col.default_value and not col.skip %}
-                    <!-- {{ col.target_column }}: is_nullable={{ col.is_nullable }} type={{ col.data_type }} --> 
-                    <tr class="hover:bg-slate-50 {% if col.skip %}opacity-50{% elif is_required_missing %}bg-red-50 border-l-4 border-l-red-500{% endif %}" data-col-id="{{ col.id }}">
+                    {% set has_mapping = col.source_column or col.default_value %}
+                    <!-- {{ col.target_column }}: is_nullable={{ col.is_nullable }} type={{ col.data_type }} skip={{ col.skip }} -->
+                    <tr class="hover:bg-slate-50 
+                        {% if is_required_missing %}bg-red-50 border-l-4 border-l-red-500
+                        {% elif col.skip and has_mapping %}bg-amber-50 border-l-4 border-l-amber-400
+                        {% elif col.skip %}opacity-50
+                        {% endif %}" data-col-id="{{ col.id }}">
                         <!-- Target Column -->
                         <td class="px-6 py-4">
                             <div class="flex items-center gap-2">
@@ -562,10 +575,18 @@
                         
                         <!-- Action -->
                         <td class="px-6 py-4">
+                            {% if col.skip and has_mapping %}
+                            <button onclick="toggleColumnSkip({{ col.id }}, false)" 
+                                    class="text-xs px-2 py-1 rounded bg-amber-100 text-amber-700 hover:bg-amber-200 font-medium animate-pulse"
+                                    title="This column has mapping but is disabled">
+                                ⚠️ Enable
+                            </button>
+                            {% else %}
                             <button onclick="toggleColumnSkip({{ col.id }}, {{ 'false' if col.skip else 'true' }})" 
                                     class="text-xs px-2 py-1 rounded {% if col.skip %}bg-green-100 text-green-700 hover:bg-green-200{% else %}bg-slate-100 text-slate-600 hover:bg-slate-200{% endif %}">
                                 {% if col.skip %}Enable{% else %}Skip{% endif %}
                             </button>
+                            {% endif %}
                         </td>
                     </tr>
                     {% endfor %}
@@ -639,6 +660,16 @@ function updateColumnMapping(colId, field, value) {
     const data = {};
     data[field] = value;
     
+    // Auto-enable column when source or default is set and it's currently skipped
+    const row = document.querySelector(`tr[data-col-id="${colId}"]`);
+    const isSkipped = row && row.classList.contains('opacity-50');
+    const hasMapping = field === 'source' ? value : row?.querySelector('.col-source-select')?.value;
+    const hasDefault = field === 'default' ? value : row?.querySelector('input[placeholder="NULL"]')?.value;
+    
+    if (isSkipped && (hasMapping || hasDefault)) {
+        data.skip = false; // Auto-enable
+    }
+    
     fetch(`/api/mappings/columns/${colId}`, {
         method: 'PATCH',
         headers: {'Content-Type': 'application/json'},
@@ -646,7 +677,10 @@ function updateColumnMapping(colId, field, value) {
     })
     .then(r => r.json())
     .then(data => {
-        // Silent update
+        if (data.skip === false) {
+            // Reload to show updated styling
+            location.reload();
+        }
     })
     .catch(e => console.error(e));
 }
