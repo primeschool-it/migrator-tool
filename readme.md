@@ -1,7 +1,7 @@
 # Database Migration Mapping Tool
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![Flask](https://img.shields.io/badge/framework-Flask-green.svg)](https://flask.palletsprojects.com/)
+[![FastAPI](https://img.shields.io/badge/framework-FastAPI-teal.svg)](https://fastapi.tiangolo.com/)
 [![PostgreSQL](https://img.shields.io/badge/database-PostgreSQL-blue.svg)](https://www.postgresql.org/)
 
 > Simple and efficient database migration mapping tool for PostgreSQL databases with dynamic schema discovery and interactive mapping interface.
@@ -23,12 +23,13 @@ This tool provides a straightforward solution for mapping database migrations be
 ```
 migrator-tool/
 ├── src/                     # Application source code
-│   ├── api/                # API routes and views
-│   ├── models/             # SQLAlchemy models
-│   ├── services/           # Database services
-│   ├── utils/              # Utilities and validators
-│   ├── app.py              # Flask application factory
-│   └── config.py           # Configuration
+│   ├── api/                # FastAPI routes
+│   │   ├── main.py         # Main FastAPI app
+│   │   └── routes/         # API route modules
+│   ├── models/             # SQLAlchemy 2.0 models
+│   ├── services/           # Business logic services
+│   ├── transformations/    # Migration transformations
+│   └── db/                 # Database configuration
 ├── templates/              # HTML templates
 ├── app.py                  # Application entry point
 └── requirements.txt        # Python dependencies
@@ -36,7 +37,7 @@ migrator-tool/
 
 ### 🔧 Technology Stack
 
-- **Backend**: Flask 2.0.3
+- **Backend**: FastAPI 0.100+
 - **ORM**: SQLAlchemy 1.4.46
 - **Database**: PostgreSQL (psycopg2-binary)
 - **Configuration**: python-dotenv
