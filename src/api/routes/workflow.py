@@ -11,7 +11,7 @@ from src.models.mapping import TableMapping
 from src.services.workflow_service import WorkflowService
 from src.services.database import DatabaseService
 
-router = APIRouter(prefix="/workflow", tags=["workflow"])
+router = APIRouter(tags=["workflow"])
 
 
 @router.get("/projects/{project_id}/status")
