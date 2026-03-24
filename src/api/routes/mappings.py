@@ -273,27 +273,56 @@ async def prepare_database(
         await source_db.connect()
         await target_db.connect()
         
-        # Filter configs to only tables that exist in this project
+        # Filter configs to only tables that will be migrated
+        # - Not skipped
+        # - Has source table mapped
+        # - Has matching columns configured
         result_mappings = await db.execute(
-            select(TableMapping.target_table, TableMapping.matching_columns)
+            select(TableMapping.target_table, TableMapping.source_table, TableMapping.matching_columns)
             .where(
                 TableMapping.project_id == project_id,
-                TableMapping.matching_columns != None
+                TableMapping.skip == False,  # Not skipped
+                TableMapping.source_table != None,  # Has source table
+                TableMapping.source_table != '',  # Not empty
+                TableMapping.matching_columns != None  # Has matching criteria
             )
         )
         mappings = result_mappings.all()
         
         # Build configs from actual mappings
         configs = []
+        skipped_count = 0
+        no_source_count = 0
+        no_matching_count = 0
+        
         for mapping in mappings:
-            if mapping.matching_columns:
+            if mapping.matching_columns and mapping.source_table:
                 configs.append({
                     'table': mapping.target_table,
+                    'source_table': mapping.source_table,
                     'matching_columns': mapping.matching_columns
                 })
         
+        # Get counts for info
+        all_mappings = await db.execute(
+            select(TableMapping.target_table, TableMapping.skip, TableMapping.source_table, TableMapping.matching_columns)
+            .where(TableMapping.project_id == project_id)
+        )
+        all_m = all_mappings.all()
+        skipped_tables = [m.target_table for m in all_m if m.skip]
+        no_source_tables = [m.target_table for m in all_m if not m.skip and not m.source_table]
+        no_matching_tables = [m.target_table for m in all_m if not m.skip and m.source_table and not m.matching_columns]
+        
         if not configs:
-            return {"error": "No tables with matching criteria configured"}
+            return {
+                "error": "No tables eligible for shuffling",
+                "details": {
+                    "skipped_tables": skipped_tables,
+                    "no_source_mapped": no_source_tables,
+                    "no_matching_criteria": no_matching_tables
+                },
+                "message": "Tables must be: (1) not skipped, (2) have source table mapped, (3) have matching criteria configured"
+            }
         
         # Shuffle all tables
         results = await prepare_database_for_migration(
@@ -307,6 +336,9 @@ async def prepare_database(
             "success": True,
             "dry_run": dry_run,
             "tables_processed": len(results),
+            "tables_skipped": skipped_tables,
+            "tables_no_source": no_source_tables,
+            "tables_no_matching": no_matching_tables,
             "results": [
                 {
                     "table": r.table,

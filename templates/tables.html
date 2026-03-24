@@ -390,18 +390,39 @@ function prepareDatabase(dryRun = false) {
     .then(r => r.json())
     .then(data => {
         if (data.error) {
-            showStatus('Error: ' + data.error, true);
+            let msg = 'Error: ' + data.error;
+            if (data.details) {
+                if (data.details.skipped_tables?.length) {
+                    msg += `\nSkipped tables: ${data.details.skipped_tables.join(', ')}`;
+                }
+                if (data.details.no_source_mapped?.length) {
+                    msg += `\nNo source mapped: ${data.details.no_source_mapped.join(', ')}`;
+                }
+                if (data.details.no_matching_criteria?.length) {
+                    msg += `\nNo matching criteria: ${data.details.no_matching_criteria.join(', ')}`;
+                }
+            }
+            showStatus(msg, true);
         } else {
             const totalAligned = data.results.reduce((sum, r) => sum + (r.aligned || 0), 0);
             const totalShuffled = data.results.reduce((sum, r) => sum + (r.shuffled || 0), 0);
             
-            if (dryRun) {
-                showStatus(`DRY RUN: Would align ${totalAligned} records, shuffle ${totalShuffled} records across ${data.tables_processed} tables`);
-            } else {
-                showStatus(`✓ Database prepared! Aligned ${totalAligned} records, shuffled ${totalShuffled} records across ${data.tables_processed} tables`);
+            let msg = dryRun 
+                ? `DRY RUN: Would align ${totalAligned} records, shuffle ${totalShuffled} records across ${data.tables_processed} tables`
+                : `✓ Database prepared! Aligned ${totalAligned} records, shuffled ${totalShuffled} records across ${data.tables_processed} tables`;
+            
+            // Show info about skipped tables
+            if (data.tables_skipped?.length) {
+                msg += `\n(Skipped ${data.tables_skipped.length} tables marked as skipped)`;
+            }
+            if (data.tables_no_source?.length) {
+                msg += `\n(${data.tables_no_source.length} tables have no source mapped)`;
+            }
+            if (data.tables_no_matching?.length) {
+                msg += `\n(${data.tables_no_matching.length} tables have no matching criteria)`;
             }
             
-            // Show detailed results in console
+            showStatus(msg);
             console.log('Prepare Database Results:', data);
         }
     })
