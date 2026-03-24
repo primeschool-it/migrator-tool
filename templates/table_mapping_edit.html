@@ -59,13 +59,61 @@
                 Auto-Map Columns
             </button>
             {% if mapping.source_table %}
-            <button onclick="runMigration()" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 flex items-center gap-2">
+            <!-- Migration Confirmation Panel (hidden by default) -->
+            <div id="migration-confirm-panel" class="hidden w-full mt-4 p-4 bg-amber-50 border border-amber-200 rounded-lg">
+                <div class="flex items-start gap-3">
+                    <svg class="w-6 h-6 text-amber-600 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
+                    </svg>
+                    <div class="flex-1">
+                        <h4 class="font-semibold text-amber-900">Confirm Migration</h4>
+                        <p class="text-sm text-amber-800 mt-1">
+                            This will modify data in the <strong>target database (v16)</strong>. 
+                            Records will be inserted or updated based on your mappings.
+                        </p>
+                        <div class="mt-3 flex gap-3">
+                            <button onclick="confirmMigration(false)" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 text-sm font-medium">
+                                Yes, Migrate Data
+                            </button>
+                            <button onclick="cancelMigration()" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 text-sm">
+                                Cancel
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- Dry Run Confirmation Panel (hidden by default) -->
+            <div id="dryrun-confirm-panel" class="hidden w-full mt-4 p-4 bg-blue-50 border border-blue-200 rounded-lg">
+                <div class="flex items-start gap-3">
+                    <svg class="w-6 h-6 text-blue-600 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01"/>
+                    </svg>
+                    <div class="flex-1">
+                        <h4 class="font-semibold text-blue-900">Dry Run Migration</h4>
+                        <p class="text-sm text-blue-800 mt-1">
+                            This will simulate the migration without modifying any data. 
+                            You'll see what would be inserted, updated, or skipped.
+                        </p>
+                        <div class="mt-3 flex gap-3">
+                            <button onclick="confirmMigration(true)" class="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-sm font-medium">
+                                Run Dry Run
+                            </button>
+                            <button onclick="cancelDryRun()" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 text-sm">
+                                Cancel
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <button onclick="showMigrationConfirm()" id="migrate-btn" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 flex items-center gap-2">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/>
                 </svg>
                 Migrate Data
             </button>
-            <button onclick="runMigration(true)" class="px-4 py-2 bg-amber-100 text-amber-700 border border-amber-300 rounded-lg hover:bg-amber-200">
+            <button onclick="showDryRunConfirm()" id="dryrun-btn" class="px-4 py-2 bg-amber-100 text-amber-700 border border-amber-300 rounded-lg hover:bg-amber-200">
                 Dry Run
             </button>
             {% endif %}
@@ -854,17 +902,47 @@ async function saveManualMatches() {
     }
 }
 
-async function runMigration(dryRun = false) {
-    console.log('runMigration called, dryRun:', dryRun);
+function showMigrationConfirm() {
+    document.getElementById('migration-confirm-panel').classList.remove('hidden');
+    document.getElementById('migrate-btn').classList.add('hidden');
+    // Hide dry run panel if open
+    document.getElementById('dryrun-confirm-panel').classList.add('hidden');
+    document.getElementById('dryrun-btn').classList.remove('hidden');
+}
+
+function showDryRunConfirm() {
+    document.getElementById('dryrun-confirm-panel').classList.remove('hidden');
+    document.getElementById('dryrun-btn').classList.add('hidden');
+    // Hide migration panel if open
+    document.getElementById('migration-confirm-panel').classList.add('hidden');
+    document.getElementById('migrate-btn').classList.remove('hidden');
+}
+
+function cancelMigration() {
+    document.getElementById('migration-confirm-panel').classList.add('hidden');
+    document.getElementById('migrate-btn').classList.remove('hidden');
+}
+
+function cancelDryRun() {
+    document.getElementById('dryrun-confirm-panel').classList.add('hidden');
+    document.getElementById('dryrun-btn').classList.remove('hidden');
+}
+
+async function confirmMigration(dryRun = false) {
+    console.log('confirmMigration called, dryRun:', dryRun);
     
-    if (!confirm(dryRun ? 'Run dry run migration?' : 'WARNING: This will modify data in the target database. Continue?')) {
-        return;
-    }
+    // Hide confirmation panels
+    document.getElementById('migration-confirm-panel').classList.add('hidden');
+    document.getElementById('dryrun-confirm-panel').classList.add('hidden');
     
-    // Find the button that was clicked
+    // Show buttons again
+    document.getElementById('migrate-btn').classList.remove('hidden');
+    document.getElementById('dryrun-btn').classList.remove('hidden');
+    
+    // Find the button
     const btn = dryRun 
-        ? document.querySelector('button[onclick="runMigration(true)"]')
-        : document.querySelector('button[onclick="runMigration()"]');
+        ? document.getElementById('dryrun-btn')
+        : document.getElementById('migrate-btn');
     
     if (!btn) {
         console.error('Button not found!');
@@ -904,6 +982,15 @@ async function runMigration(dryRun = false) {
     } finally {
         btn.disabled = false;
         btn.innerHTML = originalText;
+    }
+}
+
+// Legacy function for backwards compatibility
+async function runMigration(dryRun = false) {
+    if (dryRun) {
+        showDryRunConfirm();
+    } else {
+        showMigrationConfirm();
     }
 }
 
