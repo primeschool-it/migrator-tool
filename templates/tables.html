@@ -31,6 +31,15 @@
             </svg>
             Auto-Map Matching Tables
         </button>
+        <button onclick="prepareDatabase()" class="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 flex items-center gap-2" title="Shuffle IDs to align with source database">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/>
+            </svg>
+            🎯 Prepare Database
+        </button>
+        <button onclick="prepareDatabaseDryRun()" class="px-4 py-2 bg-purple-100 text-purple-700 border border-purple-300 rounded-lg hover:bg-purple-200" title="Preview ID shuffle without making changes">
+            Dry Run
+        </button>
     </div>
 
     <!-- Bulk Actions -->
@@ -362,6 +371,49 @@ function autoMapAll() {
             btn.disabled = false;
             btn.innerHTML = 'Auto-Map Matching Tables';
         });
+}
+
+function prepareDatabase(dryRun = false) {
+    const action = dryRun ? 'preview' : 'shuffle';
+    if (!dryRun && !confirm('This will shuffle IDs in the target database to match source IDs.\n\nMake sure you have a backup!\n\nContinue?')) {
+        return;
+    }
+    
+    const btn = document.querySelector(`button[onclick="prepareDatabase(${dryRun})"]`);
+    const originalText = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = dryRun ? 'Analyzing...' : '<span class="animate-spin">⟳</span> Preparing...';
+    
+    fetch(`/api/mappings/projects/{{ project.id }}/prepare-database?dry_run=${dryRun}`, {
+        method: 'POST'
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.error) {
+            showStatus('Error: ' + data.error, true);
+        } else {
+            const totalAligned = data.results.reduce((sum, r) => sum + (r.aligned || 0), 0);
+            const totalShuffled = data.results.reduce((sum, r) => sum + (r.shuffled || 0), 0);
+            
+            if (dryRun) {
+                showStatus(`DRY RUN: Would align ${totalAligned} records, shuffle ${totalShuffled} records across ${data.tables_processed} tables`);
+            } else {
+                showStatus(`✓ Database prepared! Aligned ${totalAligned} records, shuffled ${totalShuffled} records across ${data.tables_processed} tables`);
+            }
+            
+            // Show detailed results in console
+            console.log('Prepare Database Results:', data);
+        }
+    })
+    .catch(e => showStatus('Error: ' + e.message, true))
+    .finally(() => {
+        btn.disabled = false;
+        btn.innerHTML = originalText;
+    });
+}
+
+function prepareDatabaseDryRun() {
+    prepareDatabase(true);
 }
 
 let currentSearch = '';
