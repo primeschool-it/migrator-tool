@@ -1,7 +1,7 @@
 """Migration service with clean dataframe-based workflow."""
 
 from typing import List, Dict, Any, Tuple, Optional
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -14,11 +14,8 @@ class MigrationStats:
     inserted: int = 0
     updated: int = 0
     skipped: int = 0
-    errors: List[str] = None
-    
-    def __post_init__(self):
-        if self.errors is None:
-            self.errors = []
+    errors: List[str] = field(default_factory=list)
+    transformations_applied: List[str] = field(default_factory=list)
 
 
 class MigrationService:
@@ -33,7 +30,9 @@ class MigrationService:
         column_mapping: Dict[str, str],  # source_col -> target_col
         id_mapping: Dict[int, int] = None,  # source_id -> target_id
         update_existing: bool = True,
-        dry_run: bool = False
+        dry_run: bool = False,
+        source_version: str = None,
+        target_version: str = None
     ) -> MigrationStats:
         """
         Migrate data using dataframe approach.
@@ -58,6 +57,26 @@ class MigrationService:
             f'SELECT id, {col_list} FROM "{source_table}"'
         )
         source_df = [{**row, '_source_id': row['id']} for row in source_rows]
+        
+        # Apply transformations if available
+        if source_version and target_version:
+            from src.transformations.registry import get_registry
+            registry = get_registry()
+            transform = registry.get_transformation(
+                source_version, target_version, target_table
+            )
+            if transform:
+                transformed_df = []
+                for row in source_df:
+                    try:
+                        transformed_row = transform.transform(row)
+                        transformed_df.append(transformed_row)
+                    except Exception as e:
+                        stats.errors.append(f"Transform error for row {row['_source_id']}: {e}")
+                        transformed_df.append(row)  # Use original on error
+                source_df = transformed_df
+                stats.transformations_applied = list(transform.get_field_transformations().keys())
+        
         stats.source_count = len(source_df)
         
         # 2. Read destination records

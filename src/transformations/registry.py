@@ -1,0 +1,93 @@
+"""Transformation registry - manages all available transformations."""
+
+from typing import Dict, Optional, Type, List
+import importlib
+import pkgutil
+
+from .base import BaseTransformation
+
+
+class TransformationRegistry:
+    """Registry for table transformations.
+    
+    Automatically discovers and registers transformations from
+    version-specific modules (e.g., v12_to_v16).
+    """
+    
+    def __init__(self):
+        self._transformations: Dict[str, Dict[str, Type[BaseTransformation]]] = {}
+        # Structure: {(source_ver, target_ver): {table_name: TransformationClass}}
+    
+    def register(self, transformation_class: Type[BaseTransformation]) -> None:
+        """Register a transformation class."""
+        key = (transformation_class.source_version, transformation_class.target_version)
+        table = transformation_class.table_name
+        
+        if key not in self._transformations:
+            self._transformations[key] = {}
+        
+        self._transformations[key][table] = transformation_class
+        print(f"Registered transformation: {key[0]} -> {key[1]} / {table}")
+    
+    def get_transformation(
+        self, 
+        source_version: str, 
+        target_version: str, 
+        table_name: str
+    ) -> Optional[BaseTransformation]:
+        """Get transformation instance for a specific migration path."""
+        key = (source_version, target_version)
+        
+        if key not in self._transformations:
+            return None
+        
+        transform_class = self._transformations[key].get(table_name)
+        if transform_class:
+            return transform_class()
+        
+        return None
+    
+    def get_available_transformations(
+        self, 
+        source_version: str, 
+        target_version: str
+    ) -> List[str]:
+        """Get list of tables with transformations for a version pair."""
+        key = (source_version, target_version)
+        if key not in self._transformations:
+            return []
+        return list(self._transformations[key].keys())
+    
+    def has_transformation(
+        self,
+        source_version: str,
+        target_version: str,
+        table_name: str
+    ) -> bool:
+        """Check if a transformation exists."""
+        key = (source_version, target_version)
+        return key in self._transformations and table_name in self._transformations[key]
+    
+    def auto_discover(self) -> None:
+        """Auto-discover transformations from version modules."""
+        from . import v12_to_v16  # Import to trigger registration
+        # Add more version modules as needed
+
+
+# Global registry instance
+_registry: Optional[TransformationRegistry] = None
+
+
+def get_registry() -> TransformationRegistry:
+    """Get the global transformation registry."""
+    global _registry
+    if _registry is None:
+        _registry = TransformationRegistry()
+        _registry.auto_discover()
+    return _registry
+
+
+def register_transformation(cls: Type[BaseTransformation]) -> Type[BaseTransformation]:
+    """Decorator to register a transformation class."""
+    get_registry().register(cls)
+    return cls

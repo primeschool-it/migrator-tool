@@ -828,3 +828,95 @@ async def fetch_odoo_defaults(
         
     except Exception as e:
         return {"error": str(e)}
+
+
+# Transformation API endpoints
+
+@router.get("/transformations/available")
+async def get_available_transformations(
+    source_version: str,
+    target_version: str
+):
+    """Get list of available transformations for a version pair."""
+    from src.transformations.ui_helper import get_transformations_for_project
+    
+    transformations = get_transformations_for_project(source_version, target_version)
+    return {
+        "source_version": source_version,
+        "target_version": target_version,
+        "transformations": transformations
+    }
+
+
+@router.get("/tables/{table_name}/transformation-info")
+async def get_transformation_info(
+    table_name: str,
+    project_id: int,
+    db: AsyncSession = Depends(get_db)
+):
+    """Get transformation info for a specific table."""
+    from src.transformations.ui_helper import get_field_transformation_info
+    
+    # Get project
+    result = await db.execute(
+        select(Project).where(Project.id == project_id)
+    )
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    
+    # Get transformation info
+    field_info = get_field_transformation_info(
+        project.source_version,
+        project.target_version,
+        table_name
+    )
+    
+    # Check if transformation exists
+    from src.transformations.registry import get_registry
+    registry = get_registry()
+    has_transform = registry.has_transformation(
+        project.source_version,
+        project.target_version,
+        table_name
+    )
+    
+    return {
+        "table": table_name,
+        "source_version": project.source_version,
+        "target_version": project.target_version,
+        "has_transformation": has_transform,
+        "field_transformations": field_info
+    }
+
+
+@router.post("/tables/{table_name}/preview-transformation")
+async def preview_transformation(
+    table_name: str,
+    project_id: int,
+    sample_data: dict,
+    db: AsyncSession = Depends(get_db)
+):
+    """Preview transformation on sample data."""
+    from src.transformations.ui_helper import preview_transformation
+    
+    # Get project
+    result = await db.execute(
+        select(Project).where(Project.id == project_id)
+    )
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    
+    # Preview transformation
+    result = preview_transformation(
+        project.source_version,
+        project.target_version,
+        table_name,
+        sample_data
+    )
+    
+    if result is None:
+        return {"message": "No transformation available for this table"}
+    
+    return result

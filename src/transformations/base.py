@@ -1,0 +1,107 @@
+"""Base classes for transformations."""
+
+from abc import ABC, abstractmethod
+from typing import Any, Dict, Optional, Callable
+from dataclasses import dataclass
+
+
+@dataclass
+class FieldTransformation:
+    """Defines a transformation for a single field."""
+    target_field: str
+    source_fields: list  # Fields needed from source
+    transform_fn: Callable  # Function(row) -> value
+    description: str = ""
+    
+    def apply(self, row: Dict[str, Any]) -> Any:
+        """Apply transformation to a row."""
+        return self.transform_fn(row)
+
+
+class BaseTransformation(ABC):
+    """Base class for table transformations.
+    
+    Subclass this for each table+version combination that needs custom logic.
+    
+    Example:
+        class AccountAccountTransformation(BaseTransformation):
+            source_version = "12.0"
+            target_version = "16.0"
+            table_name = "account_account"
+            
+            def get_field_transformations(self):
+                return {
+                    'account_type': FieldTransformation(
+                        target_field='account_type',
+                        source_fields=['internal_type', 'internal_group'],
+                        transform_fn=self.compute_account_type,
+                        description='Compute account_type from v12 fields'
+                    )
+                }
+            
+            def compute_account_type(self, row):
+                mapping = {...}
+                return mapping.get((row['internal_type'], row['internal_group']), 'asset_current')
+    """
+    
+    # Override these in subclasses
+    source_version: str = ""
+    target_version: str = ""
+    table_name: str = ""
+    
+    def get_field_transformations(self) -> Dict[str, FieldTransformation]:
+        """Return dict of field_name -> FieldTransformation."""
+        return {}
+    
+    def pre_transform_row(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        """Modify entire row before field transformations."""
+        return row
+    
+    def post_transform_row(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        """Modify entire row after field transformations."""
+        return row
+    
+    def transform(self, source_row: Dict[str, Any]) -> Dict[str, Any]:
+        """Apply all transformations to a source row."""
+        row = dict(source_row)
+        
+        # Pre-transform
+        row = self.pre_transform_row(row)
+        
+        # Apply field transformations
+        for field_name, transformation in self.get_field_transformations().items():
+            try:
+                row[field_name] = transformation.apply(row)
+            except Exception as e:
+                # Log error but continue with other fields
+                print(f"Error transforming {field_name}: {e}")
+                row[field_name] = None
+        
+        # Post-transform
+        row = self.post_transform_row(row)
+        
+        return row
+
+
+# Common utility transformations
+
+def map_values(mapping: Dict[Any, Any], default: Any = None) -> Callable:
+    """Create a transform function that maps values."""
+    def transform(row: Dict[str, Any], field: str) -> Any:
+        return mapping.get(row.get(field), default)
+    return transform
+
+
+def concatenate_fields(*fields: str, separator: str = " ") -> Callable:
+    """Create a transform that concatenates multiple fields."""
+    def transform(row: Dict[str, Any]) -> str:
+        values = [str(row.get(f, '')) for f in fields if row.get(f)]
+        return separator.join(values)
+    return transform
+
+
+def conditional_value(condition_field: str, true_value: Any, false_value: Any) -> Callable:
+    """Return true_value if condition_field is truthy, else false_value."""
+    def transform(row: Dict[str, Any]) -> Any:
+        return true_value if row.get(condition_field) else false_value
+    return transform
