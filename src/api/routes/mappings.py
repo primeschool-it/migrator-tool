@@ -547,75 +547,86 @@ async def migrate_single_table(
             'errors': []
         }
         
-        # Process all records in a single transaction with deferred constraints
+        # Drop FK constraints before migration (for circular dependencies)
+        dropped_constraints = []
         if not dry_run:
             try:
-                async with target_db.transaction() as conn:
-                    # Defer constraints within this transaction
+                # Get all FK constraints for this table
+                fk_rows = await target_db.fetch(
+                    """
+                    SELECT conname, pg_get_constraintdef(oid) as def
+                    FROM pg_constraint 
+                    WHERE conrelid = (SELECT oid FROM pg_class WHERE relname = $1)
+                    AND contype = 'f'
+                    """,
+                    mapping.target_table
+                )
+                
+                # Drop each FK constraint
+                for fk in fk_rows:
                     try:
-                        await conn.execute('SET CONSTRAINTS ALL DEFERRED')
-                        stats['constraints_deferred'] = True
+                        await target_db.execute(
+                            f'ALTER TABLE "{mapping.target_table}" DROP CONSTRAINT IF EXISTS "{fk["conname"]}"'
+                        )
+                        dropped_constraints.append({'name': fk['conname'], 'def': fk['def']})
                     except Exception as e:
-                        # Could not defer constraints - will report FK errors as they happen
-                        stats['warnings'] = [f"Could not defer constraints: {str(e)[:100]}. FK errors will be reported immediately."]
-                    
-                    # Process each source row
-                    for row in source_rows:
-                        try:
-                            source_id = row['id']
-                            
-                            # Check if this source record is already mapped to a target
-                            target_id = None
-                            for tid, sid in id_mapping.items():
-                                if sid == source_id:
-                                    target_id = int(tid)
-                                    break
-                            
-                            # Build value mapping
-                            values = {}
-                            for src_col, tgt_col in source_to_target.items():
-                                values[tgt_col] = row[src_col]
-                            
-                            # Add x_legacy_id if column exists
-                            if has_legacy_id:
-                                values['x_legacy_id'] = source_id
-                            
-                            if target_id:
-                                # UPDATE existing record
-                                set_clause = ', '.join([f'"{k}" = ${i+1}' for i, k in enumerate(values.keys())])
-                                params = list(values.values()) + [target_id]
-                                
-                                await conn.execute(
-                                    f'UPDATE "{mapping.target_table}" SET {set_clause} WHERE id = ${len(params)}',
-                                    *params
-                                )
-                                stats['updated'] += 1
-                                
-                            else:
-                                # INSERT new record
-                                cols = ', '.join([f'"{k}"' for k in values.keys()])
-                                placeholders = ', '.join([f'${i+1}' for i in range(len(values))])
-                                
-                                await conn.execute(
-                                    f'INSERT INTO "{mapping.target_table}" ({cols}) VALUES ({placeholders})',
-                                    *values.values()
-                                )
-                                stats['inserted'] += 1
-                                
-                        except Exception as e:
-                            # Keep the full database error message for clarity
-                            error_msg = str(e)
-                            stats['errors'].append(f"Row {row.get('id')}: {error_msg}")
-                            stats['skipped'] += 1
-                    
-                    # Transaction commits here - deferred constraints are checked
+                        stats['warnings'] = stats.get('warnings', []) + [f"Could not drop constraint {fk['conname']}: {str(e)[:80]}"]
+                
+                if dropped_constraints:
+                    stats['constraints_dropped'] = len(dropped_constraints)
                     
             except Exception as e:
-                # Transaction-level error (constraint check at commit)
-                if "foreign key" in str(e).lower():
-                    stats['errors'].append(f"Transaction failed - FK constraint: {str(e)[:200]}")
-                else:
-                    stats['errors'].append(f"Transaction failed: {str(e)[:200]}")
+                stats['warnings'] = stats.get('warnings', []) + [f"Could not get constraints: {str(e)[:80]}"]
+        
+        # Process each source row
+        if not dry_run:
+            for row in source_rows:
+                try:
+                    source_id = row['id']
+                    
+                    # Check if this source record is already mapped to a target
+                    target_id = None
+                    for tid, sid in id_mapping.items():
+                        if sid == source_id:
+                            target_id = int(tid)
+                            break
+                    
+                    # Build value mapping
+                    values = {}
+                    for src_col, tgt_col in source_to_target.items():
+                        values[tgt_col] = row[src_col]
+                    
+                    # Add x_legacy_id if column exists
+                    if has_legacy_id:
+                        values['x_legacy_id'] = source_id
+                    
+                    if target_id:
+                        # UPDATE existing record
+                        set_clause = ', '.join([f'"{k}" = ${i+1}' for i, k in enumerate(values.keys())])
+                        params = list(values.values()) + [target_id]
+                        
+                        await target_db.execute(
+                            f'UPDATE "{mapping.target_table}" SET {set_clause} WHERE id = ${len(params)}',
+                            *params
+                        )
+                        stats['updated'] += 1
+                        
+                    else:
+                        # INSERT new record
+                        cols = ', '.join([f'"{k}"' for k in values.keys()])
+                        placeholders = ', '.join([f'${i+1}' for i in range(len(values))])
+                        
+                        await target_db.execute(
+                            f'INSERT INTO "{mapping.target_table}" ({cols}) VALUES ({placeholders})',
+                            *values.values()
+                        )
+                        stats['inserted'] += 1
+                        
+                except Exception as e:
+                    # Keep the full database error message for clarity
+                    error_msg = str(e)
+                    stats['errors'].append(f"Row {row.get('id')}: {error_msg}")
+                    stats['skipped'] += 1
         else:
             # Dry run - just count
             for row in source_rows:
@@ -630,6 +641,23 @@ async def migrate_single_table(
                     stats['updated'] += 1
                 else:
                     stats['inserted'] += 1
+        
+        # Recreate FK constraints after migration
+        if dropped_constraints and not dry_run:
+            recreated = 0
+            failed = []
+            for fk in dropped_constraints:
+                try:
+                    await target_db.execute(
+                        f'ALTER TABLE "{mapping.target_table}" ADD CONSTRAINT "{fk["name"]}" {fk["def"]}'
+                    )
+                    recreated += 1
+                except Exception as e:
+                    failed.append(f"{fk['name']}: {str(e)[:80]}")
+            
+            stats['constraints_recreated'] = recreated
+            if failed:
+                stats['warnings'] = stats.get('warnings', []) + [f"Failed to recreate constraints: {', '.join(failed[:3])}"]
         
         await source_db.disconnect()
         await target_db.disconnect()

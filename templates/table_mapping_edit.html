@@ -115,7 +115,7 @@
             
             <!-- Constraints Info -->
             <div id="result-constraints" class="hidden mb-3 p-3 bg-blue-50 border border-blue-200 rounded-lg text-sm text-blue-800">
-                <strong>ℹ️ Foreign key checks were deferred to allow circular dependencies.</strong>
+                <strong>ℹ️ Foreign key constraints were temporarily dropped and recreated after migration.</strong>
             </div>
             
             <!-- Warnings -->
@@ -1017,7 +1017,7 @@ function showMigrationResults(data, dryRun, isError) {
     
     // Show constraints info if applicable
     const constraintsDiv = document.getElementById('result-constraints');
-    if (data.constraints_deferred) {
+    if (data.constraints_dropped) {
         constraintsDiv.classList.remove('hidden');
     } else {
         constraintsDiv.classList.add('hidden');
