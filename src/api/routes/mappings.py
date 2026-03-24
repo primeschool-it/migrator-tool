@@ -324,10 +324,27 @@ async def prepare_database(
                 "message": "Tables must be: (1) not skipped, (2) have source table mapped, (3) have matching criteria configured"
             }
         
+        # Check if already prepared (only for actual run, not dry run)
+        if not dry_run and project.is_prepared:
+            return {
+                "warning": "Database was already prepared!",
+                "prepared_at": project.prepared_at.isoformat() if project.prepared_at else None,
+                "prepared_tables": project.prepared_tables_count,
+                "message": "Preparing again may cause issues. Consider resetting first or use 'Force Prepare'.",
+                "can_proceed": False
+            }
+        
         # Shuffle all tables
         results = await prepare_database_for_migration(
             source_db, target_db, configs, dry_run
         )
+        
+        # Update project status (only for actual run)
+        if not dry_run:
+            project.is_prepared = True
+            project.prepared_at = datetime.now()
+            project.prepared_tables_count = len(results)
+            await db.commit()
         
         await source_db.disconnect()
         await target_db.disconnect()
@@ -339,6 +356,8 @@ async def prepare_database(
             "tables_skipped": skipped_tables,
             "tables_no_source": no_source_tables,
             "tables_no_matching": no_matching_tables,
+            "project_prepared": not dry_run and project.is_prepared,
+            "prepared_at": project.prepared_at.isoformat() if project.prepared_at and not dry_run else None,
             "results": [
                 {
                     "table": r.table,
@@ -353,6 +372,71 @@ async def prepare_database(
     except Exception as e:
         import traceback
         return {"error": str(e), "traceback": traceback.format_exc()}
+
+
+@router.get("/projects/{project_id}/preparation-status")
+async def get_preparation_status(
+    project_id: int,
+    db: AsyncSession = Depends(get_db)
+):
+    """Check if database has been prepared and get details."""
+    result = await db.execute(
+        select(Project).where(Project.id == project_id)
+    )
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    
+    # Get eligible tables count
+    eligible_result = await db.execute(
+        select(TableMapping)
+        .where(
+            TableMapping.project_id == project_id,
+            TableMapping.skip == False,
+            TableMapping.source_table != None,
+            TableMapping.source_table != '',
+            TableMapping.matching_columns != None
+        )
+    )
+    eligible_tables = eligible_result.scalars().all()
+    
+    return {
+        "is_prepared": project.is_prepared,
+        "prepared_at": project.prepared_at.isoformat() if project.prepared_at else None,
+        "prepared_tables_count": project.prepared_tables_count,
+        "eligible_tables_count": len(eligible_tables),
+        "eligible_tables": [t.target_table for t in eligible_tables],
+        "status_message": (
+            "✓ Database prepared and ready for migration" if project.is_prepared
+            else f"⚠ Database not prepared. {len(eligible_tables)} tables ready to prepare."
+        )
+    }
+
+
+@router.post("/projects/{project_id}/reset-preparation")
+async def reset_preparation_status(
+    project_id: int,
+    db: AsyncSession = Depends(get_db)
+):
+    """Reset preparation status (mark as not prepared)."""
+    result = await db.execute(
+        select(Project).where(Project.id == project_id)
+    )
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    
+    was_prepared = project.is_prepared
+    project.is_prepared = False
+    project.prepared_at = None
+    project.prepared_tables_count = 0
+    await db.commit()
+    
+    return {
+        "success": True,
+        "was_prepared": was_prepared,
+        "message": "Preparation status reset. You can now prepare the database again."
+    }
 
 
 class ColumnMappingUpdate(BaseModel):

@@ -62,6 +62,11 @@ class Project(Base):
     target_odoo_user: Mapped[Optional[str]] = mapped_column(String(255), default=None)
     target_odoo_password: Mapped[Optional[str]] = mapped_column(String(255), default=None)
     
+    # Database preparation status
+    is_prepared: Mapped[bool] = mapped_column(Boolean, default=False)
+    prepared_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), default=None)
+    prepared_tables_count: Mapped[int] = mapped_column(Integer, default=0)
+    
     # Relationships
     table_mappings: Mapped[List["TableMapping"]] = relationship(
         "TableMapping",

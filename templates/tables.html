@@ -17,6 +17,11 @@
         </div>
     </div>
 
+    <!-- Preparation Status Banner -->
+    <div id="prep-status-banner" class="hidden mb-6 p-4 rounded-lg">
+        <!-- Populated by JS -->
+    </div>
+
     <!-- Actions -->
     <div class="flex flex-wrap gap-3 mb-6">
         <button onclick="loadBothDatabases()" class="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 flex items-center gap-2">
@@ -31,7 +36,7 @@
             </svg>
             Auto-Map Matching Tables
         </button>
-        <button onclick="prepareDatabase()" class="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 flex items-center gap-2" title="Shuffle IDs to align with source database">
+        <button id="prep-btn" onclick="prepareDatabase()" class="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 flex items-center gap-2" title="Shuffle IDs to align with source database">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/>
             </svg>
@@ -39,6 +44,9 @@
         </button>
         <button onclick="prepareDatabaseDryRun()" class="px-4 py-2 bg-purple-100 text-purple-700 border border-purple-300 rounded-lg hover:bg-purple-200" title="Preview ID shuffle without making changes">
             Dry Run
+        </button>
+        <button id="reset-prep-btn" onclick="resetPreparation()" class="hidden px-4 py-2 bg-amber-100 text-amber-700 border border-amber-300 rounded-lg hover:bg-amber-200" title="Reset preparation status">
+            Reset Preparation
         </button>
     </div>
 
@@ -436,6 +444,93 @@ function prepareDatabase(dryRun = false) {
 function prepareDatabaseDryRun() {
     prepareDatabase(true);
 }
+
+async function checkPreparationStatus() {
+    try {
+        const response = await fetch('/api/mappings/projects/{{ project.id }}/preparation-status');
+        const data = await response.json();
+        
+        const banner = document.getElementById('prep-status-banner');
+        const prepBtn = document.getElementById('prep-btn');
+        const resetBtn = document.getElementById('reset-prep-btn');
+        
+        if (data.is_prepared) {
+            // Show prepared status
+            banner.className = 'mb-6 p-4 bg-green-50 border border-green-200 rounded-lg';
+            banner.innerHTML = `
+                <div class="flex items-center gap-3">
+                    <svg class="w-6 h-6 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+                    </svg>
+                    <div>
+                        <div class="font-medium text-green-800">✓ Database Prepared</div>
+                        <div class="text-sm text-green-700">
+                            Prepared at: ${new Date(data.prepared_at).toLocaleString()}<br>
+                            ${data.prepared_tables_count} tables prepared, ${data.eligible_tables_count} tables eligible
+                        </div>
+                    </div>
+                </div>
+            `;
+            banner.classList.remove('hidden');
+            
+            // Disable prepare button, show reset
+            prepBtn.disabled = true;
+            prepBtn.classList.add('opacity-50', 'cursor-not-allowed');
+            prepBtn.title = 'Database already prepared. Reset to prepare again.';
+            resetBtn.classList.remove('hidden');
+        } else {
+            // Show not prepared status
+            banner.className = 'mb-6 p-4 bg-amber-50 border border-amber-200 rounded-lg';
+            banner.innerHTML = `
+                <div class="flex items-center gap-3">
+                    <svg class="w-6 h-6 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
+                    </svg>
+                    <div>
+                        <div class="font-medium text-amber-800">⚠ Database Not Prepared</div>
+                        <div class="text-sm text-amber-700">
+                            ${data.eligible_tables_count} tables ready to prepare.<br>
+                            Click "🎯 Prepare Database" before migrating.
+                        </div>
+                    </div>
+                </div>
+            `;
+            banner.classList.remove('hidden');
+            
+            // Enable prepare button, hide reset
+            prepBtn.disabled = false;
+            prepBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+            resetBtn.classList.add('hidden');
+        }
+    } catch (e) {
+        console.error('Failed to check preparation status:', e);
+    }
+}
+
+async function resetPreparation() {
+    if (!confirm('Reset preparation status?\n\nThis allows you to prepare the database again. It does NOT undo the ID shuffle.')) {
+        return;
+    }
+    
+    try {
+        const response = await fetch('/api/mappings/projects/{{ project.id }}/reset-preparation', {
+            method: 'POST'
+        });
+        const data = await response.json();
+        
+        if (data.success) {
+            showStatus(data.message);
+            checkPreparationStatus(); // Refresh UI
+        } else {
+            showStatus('Error: ' + (data.error || 'Unknown error'), true);
+        }
+    } catch (e) {
+        showStatus('Error: ' + e.message, true);
+    }
+}
+
+// Check preparation status on page load
+document.addEventListener('DOMContentLoaded', checkPreparationStatus);
 
 let currentSearch = '';
 
