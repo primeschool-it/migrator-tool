@@ -1,9 +1,11 @@
 """ID Shuffle Service - Renumber destination records to make room for source IDs.
 
 This implements the legacy migration approach:
-1. For matched records (existing in both): Update dest PK to match source PK
-2. For unmatched dest records: Move to high ID range to avoid conflicts
-3. After shuffle: Insert source records at their original IDs
+1. Match by XML ID (ir_model_data) - PRIMARY method
+2. Match by custom criteria (code, company_id, etc.) - FALLBACK
+3. For matched records: Update dest PK to match source PK
+4. For unmatched records: Move to high ID range to avoid conflicts
+5. After shuffle: Insert source records at their original IDs
 
 Benefits:
 - All FK relationships remain valid (IDs follow the shuffle)
@@ -19,8 +21,10 @@ from dataclasses import dataclass
 class IDShuffleResult:
     """Result of ID shuffle operation."""
     table: str
-    shuffled: int  # Records moved to temp IDs
-    aligned: int   # Records updated to match source IDs
+    shuffled: int      # Records moved to temp IDs
+    aligned: int       # Records updated to match source IDs
+    xml_id_matches: int  # Records matched via XML ID
+    criteria_matches: int  # Records matched via custom criteria
     errors: List[str]
 
 
@@ -207,39 +211,123 @@ class IDShuffler:
         target_db,
         source_table: str,
         target_table: str,
-        matching_columns: List[str]
-    ) -> Dict[int, int]:
+        matching_columns: List[str] = None
+    ) -> Tuple[Dict[int, int], str]:
         """
         Build ID mapping from matching criteria.
+        Priority: 1. Custom criteria, 2. XML ID (ir_model_data)
+        
+        Args:
+            matching_columns: If provided, use these columns for matching
+                            If None, fall back to XML ID matching
+        
+        Returns: ({source_id: dest_id}, match_method)
+                 match_method is 'criteria' or 'xml_id'
+        """
+        id_mapping = {}
+        match_method = 'none'
+        
+        # Method 1: Custom criteria (if provided)
+        if matching_columns:
+            cols_str = ', '.join(f'"{c}"' for c in matching_columns + ['id'])
+            source_rows = await source_db.fetch(
+                f'SELECT {cols_str} FROM "{source_table}"'
+            )
+            
+            # Build source lookup: match_key -> source_id
+            source_lookup = {}
+            for row in source_rows:
+                key = tuple(row.get(c) for c in matching_columns)
+                if all(v is not None for v in key):
+                    source_lookup[key] = row['id']
+            
+            # Get target data
+            target_rows = await target_db.fetch(
+                f'SELECT {cols_str} FROM "{target_table}"'
+            )
+            
+            # Build mapping: source_id -> dest_id
+            for row in target_rows:
+                key = tuple(row.get(c) for c in matching_columns)
+                if key in source_lookup:
+                    source_id = source_lookup[key]
+                    dest_id = row['id']
+                    id_mapping[source_id] = dest_id
+            
+            if id_mapping:
+                match_method = 'criteria'
+        
+        # Method 2: XML ID matching (fallback or default)
+        if not id_mapping:
+            id_mapping = await self.get_id_mapping_from_xml_id(
+                source_db, target_db, source_table, target_table
+            )
+            if id_mapping:
+                match_method = 'xml_id'
+        
+        return id_mapping, match_method
+    
+    async def get_id_mapping_from_xml_id(
+        self,
+        source_db,
+        target_db,
+        source_table: str,
+        target_table: str
+    ) -> Dict[int, int]:
+        """
+        Build ID mapping from ir_model_data XML IDs.
+        
+        This matches records that have the same XML ID in both databases.
+        Most reliable for standard Odoo records.
         
         Returns: {source_id: dest_id}
         """
-        # Get source data
-        cols_str = ', '.join(f'"{c}"' for c in matching_columns + ['id'])
-        source_rows = await source_db.fetch(
-            f'SELECT {cols_str} FROM "{source_table}"'
-        )
-        
-        # Build source lookup: match_key -> source_id
-        source_lookup = {}
-        for row in source_rows:
-            key = tuple(row.get(c) for c in matching_columns)
-            if all(v is not None for v in key):
-                source_lookup[key] = row['id']
-        
-        # Get target data
-        target_rows = await target_db.fetch(
-            f'SELECT {cols_str} FROM "{target_table}"'
-        )
-        
-        # Build mapping: source_id -> dest_id
         id_mapping = {}
-        for row in target_rows:
-            key = tuple(row.get(c) for c in matching_columns)
-            if key in source_lookup:
-                source_id = source_lookup[key]
-                dest_id = row['id']
-                id_mapping[source_id] = dest_id
+        
+        try:
+            # Get model name from table (account_account -> account.account)
+            model_name = source_table.replace('_', '.')
+            
+            # Query source ir_model_data
+            source_xml_rows = await source_db.fetch(
+                """
+                SELECT res_id, module || '.' || name as full_xml_id
+                FROM ir_model_data
+                WHERE model = $1 AND res_id IS NOT NULL
+                """,
+                model_name
+            )
+            
+            # Build source lookup: xml_id -> source_id
+            source_xml_lookup = {
+                row['full_xml_id']: row['res_id']
+                for row in source_xml_rows
+            }
+            
+            if not source_xml_lookup:
+                return id_mapping
+            
+            # Query target ir_model_data
+            target_xml_rows = await target_db.fetch(
+                """
+                SELECT res_id, module || '.' || name as full_xml_id
+                FROM ir_model_data
+                WHERE model = $1 AND res_id IS NOT NULL
+                """,
+                model_name
+            )
+            
+            # Build mapping: source_id -> dest_id (where XML IDs match)
+            for row in target_xml_rows:
+                xml_id = row['full_xml_id']
+                if xml_id in source_xml_lookup:
+                    source_id = source_xml_lookup[xml_id]
+                    dest_id = row['res_id']
+                    id_mapping[source_id] = dest_id
+        
+        except Exception as e:
+            # ir_model_data might not exist or other error
+            print(f"XML ID matching failed for {source_table}: {e}")
         
         return id_mapping
 
@@ -267,11 +355,11 @@ async def prepare_database_for_migration(
     
     for config in tables_config:
         table = config['table']
-        matching_columns = config['matching_columns']
+        matching_columns = config.get('matching_columns')
         source_table = config.get('source_table', table)
         
-        # Build ID mapping
-        id_mapping = await shuffler.get_id_mapping_from_matching(
+        # Build ID mapping (criteria first, XML ID fallback)
+        id_mapping, match_method = await shuffler.get_id_mapping_from_matching(
             source_db, target_db,
             source_table, table,
             matching_columns
@@ -279,6 +367,13 @@ async def prepare_database_for_migration(
         
         # Shuffle IDs
         result = await shuffler.shuffle_table_ids(table, id_mapping, dry_run)
+        
+        # Track match method in result
+        if match_method == 'criteria':
+            result.criteria_matches = len(id_mapping)
+        elif match_method == 'xml_id':
+            result.xml_id_matches = len(id_mapping)
+        
         results.append(result)
     
     return results

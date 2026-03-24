@@ -205,7 +205,7 @@ async def shuffle_table_ids(
         
         # Build ID mapping from matching criteria
         shuffler = IDShuffler(target_db)
-        id_mapping = await shuffler.get_id_mapping_from_matching(
+        id_mapping, match_method = await shuffler.get_id_mapping_from_matching(
             source_db, target_db,
             mapping.source_table or table_name,
             table_name,
@@ -222,6 +222,8 @@ async def shuffle_table_ids(
             "success": True,
             "dry_run": dry_run,
             "table": result.table,
+            "match_method": match_method,
+            "matched_records": len(id_mapping),
             "records_aligned": result.aligned,
             "records_shuffled": result.shuffled,
             "errors": result.errors
