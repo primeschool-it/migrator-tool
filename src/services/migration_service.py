@@ -29,6 +29,7 @@ class MigrationService:
         target_table: str,
         column_mapping: Dict[str, str],  # source_col -> target_col
         id_mapping: Dict[int, int] = None,  # source_id -> target_id
+        matching_columns: List[str] = None,  # Columns to match existing records (e.g., ['code', 'company_id'])
         update_existing: bool = True,
         dry_run: bool = False,
         source_version: str = None,
@@ -39,7 +40,7 @@ class MigrationService:
         
         1. Read source records
         2. Read destination records  
-        3. Match based on ID/x_legacy_id
+        3. Match based on ID/x_legacy_id OR matching criteria (code, company_id, etc.)
         4. Split into insert/update dataframes
         5. Drop constraints
         6. Bulk migrate
@@ -50,6 +51,7 @@ class MigrationService:
         # Get column lists
         source_cols = list(column_mapping.keys())
         target_cols = list(column_mapping.values())
+        matching_columns = matching_columns or []
         
         # 1. Read source records
         col_list = ", ".join([f'"{c}"' for c in source_cols])
@@ -86,17 +88,49 @@ class MigrationService:
         )
         
         # Build lookup: source_id -> target_id
-        target_lookup = {}
+        target_lookup = {}  # Maps source_id -> target_id
+        
+        # Method 1: By x_legacy_id (migrated from source in previous runs)
         for row in target_rows:
-            # By x_legacy_id (migrated from source)
             if row.get('x_legacy_id'):
                 target_lookup[row['x_legacy_id']] = row['id']
-            # By stored id_mapping
         
-        # Add stored id_mapping
+        # Method 2: By stored id_mapping (from matching criteria UI)
         if id_mapping:
             for src_id, tgt_id in id_mapping.items():
                 target_lookup[int(src_id)] = tgt_id
+        
+        # Method 3: By matching columns (e.g., code + company_id)
+        # Build lookup: tuple(match_values) -> target_id
+        match_lookup = {}
+        if matching_columns:
+            for row in target_rows:
+                try:
+                    match_key = tuple(row.get(col) for col in matching_columns)
+                    # Only add if all match columns have values
+                    if all(v is not None for v in match_key):
+                        match_lookup[match_key] = row['id']
+                except:
+                    pass
+        
+        # Match source records using matching columns
+        if matching_columns and match_lookup:
+            for row in source_df:
+                source_id = row['_source_id']
+                # Skip if already matched by x_legacy_id or id_mapping
+                if source_id in target_lookup:
+                    continue
+                
+                try:
+                    # Build match key from source row
+                    match_key = tuple(row.get(col) for col in matching_columns)
+                    if all(v is not None for v in match_key):
+                        # Find matching target record
+                        target_id = match_lookup.get(match_key)
+                        if target_id:
+                            target_lookup[source_id] = target_id
+                except:
+                    pass
         
         stats.target_before_count = len(target_rows)
         

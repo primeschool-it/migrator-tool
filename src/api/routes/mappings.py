@@ -558,8 +558,11 @@ async def migrate_single_table(
             target_table=mapping.target_table,
             column_mapping=source_to_target,
             id_mapping=mapping.id_mapping or {},
+            matching_columns=mapping.matching_columns or [],
             update_existing=True,  # Always update existing for now
-            dry_run=dry_run
+            dry_run=dry_run,
+            source_version=project.source_version,
+            target_version=project.target_version
         )
         
         await source_db.disconnect()
