@@ -71,7 +71,7 @@
 
     <!-- Statistics -->
     {% if stats %}
-    <div class="grid grid-cols-1 md:grid-cols-5 gap-4 mb-6">
+    <div class="grid grid-cols-1 md:grid-cols-6 gap-4 mb-6">
         <!-- Database counts (all tables including M2M) -->
         <div class="bg-white rounded-lg p-4 border border-slate-200">
             <div class="text-2xl font-bold text-blue-600">{{ stats.total_source }}</div>
@@ -93,6 +93,14 @@
         <div class="bg-white rounded-lg p-4 border border-slate-200">
             <div class="text-2xl font-bold text-slate-400">{{ stats.skipped }}</div>
             <div class="text-sm text-slate-500">Skipped</div>
+        </div>
+        <!-- Migration Progress -->
+        <div class="bg-white rounded-lg p-4 border border-slate-200">
+            <div class="text-2xl font-bold {% if stats.migration_percent >= 100 %}text-green-600{% else %}text-purple-600{% endif %}">{{ stats.migration_percent }}%</div>
+            <div class="text-sm text-slate-500">Migrated ({{ stats.tables_migrated }}/{{ stats.tables_total }})</div>
+            <div class="mt-2 w-full bg-slate-200 rounded-full h-2">
+                <div class="bg-purple-600 h-2 rounded-full transition-all" style="width: {{ stats.migration_percent }}%"></div>
+            </div>
         </div>
     </div>
     {% endif %}
@@ -131,6 +139,9 @@
         <button onclick="filterTables('skipped')" class="px-4 py-2 text-sm font-medium text-slate-500 hover:text-slate-700" id="tab-skipped">
             Skipped
         </button>
+        <button onclick="filterTables('migrated')" class="px-4 py-2 text-sm font-medium text-green-600 hover:text-green-700" id="tab-migrated">
+            Migrated ({{ stats.tables_migrated }})
+        </button>
     </div>
     {% endif %}
 
@@ -142,7 +153,7 @@
                 <div class="col-span-4">Target Table ({{ project.target_version }})</div>
                 <div class="col-span-1 text-center">←</div>
                 <div class="col-span-4">Source Table ({{ project.source_version }})</div>
-                <div class="col-span-1">Status</div>
+                <div class="col-span-1 text-xs">Rows (Tgt/Src)</div>
                 <div class="col-span-1">Actions</div>
             </div>
         </div>
@@ -204,12 +215,50 @@
                         {% endif %}
                     </div>
                     
-                    <!-- Status -->
+                    <!-- Status / Row Counts -->
                     <div class="col-span-1">
                         {% if mapping.skip %}
-                        <span class="px-2 py-1 bg-slate-200 text-slate-600 text-xs rounded-full font-medium">Skipped</span>
+                        <div class="flex flex-col gap-1">
+                            <span class="px-2 py-1 bg-slate-200 text-slate-600 text-xs rounded-full font-medium w-fit">Skipped</span>
+                            {% set counts = table_row_counts.get(mapping.target_table, {}) %}
+                            {% if counts %}
+                            <span class="text-xs font-mono text-slate-400">{{ counts.target or 0 }}/{{ counts.source or 0 }}</span>
+                            {% endif %}
+                        </div>
                         {% elif mapping.source_table %}
-                        <span class="px-2 py-1 bg-green-100 text-green-700 text-xs rounded-full">{{ mapping.column_mappings|length }} cols</span>
+                            {% set counts = table_row_counts.get(mapping.target_table, {}) %}
+                            {% if counts.source is not none or counts.target is not none %}
+                                <div class="flex flex-col items-start gap-1">
+                                    <!-- Row Counts - Always Visible -->
+                                    <div class="flex items-center gap-1.5 text-sm">
+                                        <span class="font-mono font-bold text-indigo-700">{{ counts.target or 0 }}</span>
+                                        <span class="text-slate-400">/</span>
+                                        <span class="font-mono text-slate-600">{{ counts.source or 0 }}</span>
+                                    </div>
+                                    <!-- Progress Bar -->
+                                    {% if counts.source and counts.target %}
+                                        {% set pct = (counts.target / counts.source * 100)|int %}
+                                        <div class="w-20 bg-slate-200 rounded-full h-2">
+                                            <div class="bg-indigo-600 h-2 rounded-full" style="width: {{ [pct, 100]|min }}%"></div>
+                                        </div>
+                                    {% elif counts.target and not counts.source %}
+                                        <div class="w-20 bg-slate-200 rounded-full h-2">
+                                            <div class="bg-amber-400 h-2 rounded-full" style="width: 100%"></div>
+                                        </div>
+                                    {% else %}
+                                        <div class="w-20 bg-slate-200 rounded-full h-2">
+                                            <div class="bg-slate-300 h-2 rounded-full" style="width: 0%"></div>
+                                        </div>
+                                    {% endif %}
+                                    <!-- Migration Status Badge -->
+                                    {% if migration_progress.get(mapping.target_table) %}
+                                        {% set progress = migration_progress.get(mapping.target_table) %}
+                                        <span class="px-1.5 py-0.5 bg-green-100 text-green-700 text-xs rounded mt-0.5">✓ Migrated</span>
+                                    {% endif %}
+                                </div>
+                            {% else %}
+                                <span class="px-2 py-1 bg-green-100 text-green-700 text-xs rounded-full">{{ mapping.column_mappings|length }} cols</span>
+                            {% endif %}
                         {% else %}
                         <span class="px-2 py-1 bg-amber-100 text-amber-700 text-xs rounded-full">Needs Map</span>
                         {% endif %}
@@ -262,6 +311,9 @@
 <script>
 let currentFilter = 'all';
 let selectedIds = new Set();
+
+// Migration progress data from server
+const migrationProgress = {{ migration_progress|tojson }};
 
 function showStatus(message, isError = false) {
     const el = document.getElementById('status-message');
@@ -545,7 +597,8 @@ function applyFilters() {
     
     rows.forEach(row => {
         // Get table names from the row
-        const targetTable = row.querySelector('.col-span-4 span.font-medium, .col-span-4 span.italic')?.textContent.toLowerCase() || '';
+        const targetTableEl = row.querySelector('.col-span-4 span.font-medium, .col-span-4 span.italic');
+        const targetTable = targetTableEl?.textContent.toLowerCase() || '';
         const sourceTableEl = row.querySelectorAll('.col-span-4')[1]?.querySelector('span.font-medium')?.textContent.toLowerCase() || '';
         
         // Check status filter
@@ -556,6 +609,10 @@ function applyFilters() {
         } else if (currentFilter === 'm2m') {
             // Show only M2M tables
             statusMatch = row.dataset.status === 'm2m';
+        } else if (currentFilter === 'migrated') {
+            // Show only migrated tables (have progress data)
+            const tableName = targetTableEl?.textContent.trim();
+            statusMatch = migrationProgress && migrationProgress[tableName] && migrationProgress[tableName].percentage > 0;
         } else {
             // Show specific status (matched, unmapped, skipped) - exclude M2M
             statusMatch = row.dataset.status === currentFilter && row.dataset.status !== 'm2m';
@@ -594,12 +651,13 @@ function filterTables(filter) {
         'matched': 'px-4 py-2 text-sm font-medium text-green-600 border-b-2 border-green-600',
         'unmapped': 'px-4 py-2 text-sm font-medium text-amber-600 border-b-2 border-amber-600',
         'm2m': 'px-4 py-2 text-sm font-medium text-purple-600 border-b-2 border-purple-600',
-        'skipped': 'px-4 py-2 text-sm font-medium text-slate-500 border-b-2 border-slate-400'
+        'skipped': 'px-4 py-2 text-sm font-medium text-slate-500 border-b-2 border-slate-400',
+        'migrated': 'px-4 py-2 text-sm font-medium text-green-600 border-b-2 border-green-600'
     };
     
     const defaultClass = 'px-4 py-2 text-sm font-medium text-slate-500 hover:text-slate-700';
     
-    ['all', 'matched', 'unmapped', 'm2m', 'skipped'].forEach(t => {
+    ['all', 'matched', 'unmapped', 'm2m', 'skipped', 'migrated'].forEach(t => {
         const tab = document.getElementById('tab-' + t);
         if (tab) {
             tab.className = (t === filter) ? tabClasses[t] : defaultClass;

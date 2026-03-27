@@ -31,6 +31,7 @@ class MigrationService:
         source_table: str,
         target_table: str,
         column_mapping: Dict[str, str],  # source_col -> target_col
+        defaults: Dict[str, str] = None,  # target_col -> default_value
         id_mapping: Dict[int, int] = None,  # source_id -> target_id
         matching_columns: List[str] = None,  # Columns to match existing records (e.g., ['code', 'company_id'])
         update_existing: bool = True,
@@ -50,20 +51,16 @@ class MigrationService:
         7. Recreate constraints
         """
         stats = MigrationStats()
+        defaults = defaults or {}
         
         # Get column lists
         source_cols = list(column_mapping.keys())
         target_cols = list(column_mapping.values())
         matching_columns = matching_columns or []
         
-        # 1. Read source records
-        col_list = ", ".join([f'"{c}"' for c in source_cols])
-        source_rows = await source_db.fetch(
-            f'SELECT id, {col_list} FROM "{source_table}"'
-        )
-        source_df = [{**row, '_source_id': row['id']} for row in source_rows]
-        
-        # Apply transformations if available
+        # Check for transformation and get required source fields
+        transform = None
+        transform_source_fields = set()
         if source_version and target_version:
             from src.transformations.registry import get_registry
             registry = get_registry()
@@ -71,32 +68,96 @@ class MigrationService:
                 source_version, target_version, target_table
             )
             if transform:
-                transformed_df = []
-                for row in source_df:
-                    try:
-                        transformed_row = transform.transform(row)
-                        transformed_df.append(transformed_row)
-                    except Exception as e:
-                        stats.errors.append(f"Transform error for row {row['_source_id']}: {e}")
-                        transformed_df.append(row)  # Use original on error
-                source_df = transformed_df
-                stats.transformations_applied = list(transform.get_field_transformations().keys())
+                # Get all source fields needed by transformations
+                for field_trans in transform.get_field_transformations().values():
+                    transform_source_fields.update(field_trans.source_fields)
+                # Add to source_cols if not already included
+                extra_fields = []
+                for field in transform_source_fields:
+                    if field not in source_cols:
+                        source_cols.append(field)
+                        extra_fields.append(field)
+                if extra_fields:
+                    print(f"[Migration] Including extra fields for transformation: {extra_fields}")
+        
+        # Check if source table has 'id' column (M2M tables don't)
+        source_has_id_check = await source_db.fetch(
+            """
+            SELECT 1 FROM information_schema.columns 
+            WHERE table_name = $1 AND column_name = 'id'
+            """,
+            source_table
+        )
+        source_has_id_column = len(source_has_id_check) > 0
+        
+        # 1. Read source records (including fields needed for transformations)
+        col_list = ", ".join([f'"{c}"' for c in source_cols])
+        
+        if source_has_id_column:
+            # Regular table with id column
+            source_rows = await source_db.fetch(
+                f'SELECT id, {col_list} FROM "{source_table}"'
+            )
+            source_df = [{**row, '_source_id': row['id']} for row in source_rows]
+        else:
+            # M2M table without id - use hash of values as synthetic id
+            source_rows = await source_db.fetch(
+                f'SELECT {col_list} FROM "{source_table}"'
+            )
+            source_df = []
+            for row in source_rows:
+                # Create synthetic id from hash of all values
+                row_values = tuple(row.get(c) for c in source_cols)
+                synthetic_id = hash(row_values) % (2**31)  # Keep it positive and int32 range
+                source_df.append({**row, '_source_id': synthetic_id})
+        
+        # Apply transformations if available
+        if transform:
+            transformed_df = []
+            for row in source_df:
+                try:
+                    transformed_row = transform.transform(row)
+                    transformed_df.append(transformed_row)
+                except Exception as e:
+                    stats.errors.append(f"Transform error for row {row['_source_id']}: {e}")
+                    transformed_df.append(row)  # Use original on error
+            source_df = transformed_df
+            stats.transformations_applied = list(transform.get_field_transformations().keys())
         
         stats.source_count = len(source_df)
         
+        # Check if target table has an 'id' column (M2M tables don't)
+        has_id_check = await target_db.fetch(
+            """
+            SELECT 1 FROM information_schema.columns 
+            WHERE table_name = $1 AND column_name = 'id'
+            """,
+            target_table
+        )
+        has_id_column = len(has_id_check) > 0
+        
         # 2. Read destination records
         target_col_list = ", ".join([f'"{c}"' for c in target_cols if c != "id"])
-        target_rows = await target_db.fetch(
-            f'SELECT id, x_legacy_id, {target_col_list} FROM "{target_table}"'
-        )
+        
+        # Only select x_legacy_id if table has 'id' column
+        if has_id_column:
+            target_rows = await target_db.fetch(
+                f'SELECT id, x_legacy_id, {target_col_list} FROM "{target_table}"'
+            )
+        else:
+            # M2M table - no id, no x_legacy_id
+            target_rows = await target_db.fetch(
+                f'SELECT {target_col_list} FROM "{target_table}"'
+            )
         
         # Build lookup: source_id -> target_id
         target_lookup = {}  # Maps source_id -> target_id
         
-        # Method 1: By x_legacy_id (migrated from source in previous runs)
-        for row in target_rows:
-            if row.get('x_legacy_id'):
-                target_lookup[row['x_legacy_id']] = row['id']
+        # Method 1: By x_legacy_id (migrated from source in previous runs) - only for tables with id
+        if has_id_column:
+            for row in target_rows:
+                if row.get('x_legacy_id'):
+                    target_lookup[row['x_legacy_id']] = row['id']
         
         # Method 2: By stored id_mapping (from matching criteria UI)
         # id_mapping is stored as: {target_id: source_id}
@@ -121,7 +182,11 @@ class MigrationService:
                     if all(v is not None for v in match_key):
                         # Normalize key types (convert to string for comparison)
                         normalized_key = tuple(str(v) if v is not None else None for v in match_key)
-                        match_lookup[normalized_key] = row['id']
+                        # For tables with id, store the id. For M2M without id, store True to indicate existence
+                        if has_id_column:
+                            match_lookup[normalized_key] = row['id']
+                        else:
+                            match_lookup[normalized_key] = True
                 except Exception as e:
                     pass
             
@@ -175,16 +240,29 @@ class MigrationService:
             for src_col, tgt_col in column_mapping.items():
                 if tgt_col != 'id':  # Never map ID column
                     values[tgt_col] = row[src_col]
-            values['x_legacy_id'] = source_id
+            
+            # Apply default values for columns not mapped to source
+            for tgt_col, default_val in defaults.items():
+                if tgt_col != 'id' and tgt_col not in values:
+                    values[tgt_col] = default_val
+            
+            # Only add x_legacy_id for tables with 'id' column (not M2M)
+            if has_id_column:
+                values['x_legacy_id'] = source_id
             
             if target_id:
-                # Existing record - UPDATE
-                if update_existing:
-                    to_update.append({
-                        'target_id': target_id,
-                        'values': values,
-                        'source_id': source_id
-                    })
+                # Existing record
+                if has_id_column:
+                    # Regular table - UPDATE
+                    if update_existing:
+                        to_update.append({
+                            'target_id': target_id,
+                            'values': values,
+                            'source_id': source_id
+                        })
+                else:
+                    # M2M table - record already exists, skip
+                    to_skip_duplicate.append({'source_id': source_id})
             else:
                 # Check if this would violate unique constraint based on matching columns
                 would_duplicate = False
@@ -200,14 +278,18 @@ class MigrationService:
                             normalized_key = tuple(str(v) if v is not None else None for v in match_key)
                             if normalized_key in match_lookup:
                                 # This record matches an existing target by criteria
-                                # but wasn't linked - use the matched target_id
-                                existing_target_id = match_lookup[normalized_key]
-                                target_lookup[source_id] = existing_target_id
-                                to_update.append({
-                                    'target_id': existing_target_id,
-                                    'values': values,
-                                    'source_id': source_id
-                                })
+                                existing_match = match_lookup[normalized_key]
+                                if has_id_column:
+                                    # Regular table - update by id
+                                    target_lookup[source_id] = existing_match
+                                    to_update.append({
+                                        'target_id': existing_match,
+                                        'values': values,
+                                        'source_id': source_id
+                                    })
+                                else:
+                                    # M2M table - record exists, skip
+                                    to_skip_duplicate.append({'source_id': source_id})
                                 would_duplicate = True
                     except:
                         pass
@@ -314,15 +396,31 @@ class MigrationService:
         if not records:
             return
         
+        # Check if table has 'id' column
+        id_check = await db.fetch(
+            """
+            SELECT 1 FROM information_schema.columns 
+            WHERE table_name = $1 AND column_name = 'id'
+            """,
+            table
+        )
+        has_id = len(id_check) > 0
+        
         # Get columns from first record
         cols = list(records[0]['values'].keys())
         
         for record in records:
             set_clause = ', '.join([f'"{c}" = ${i+1}' for i, c in enumerate(cols)])
             values = [record['values'][c] for c in cols]
-            values.append(record['target_id'])
             
-            await db.execute(
-                f'UPDATE "{table}" SET {set_clause} WHERE id = ${len(values)}',
-                *values
-            )
+            if has_id:
+                # Regular table - update by id
+                values.append(record['target_id'])
+                await db.execute(
+                    f'UPDATE "{table}" SET {set_clause} WHERE id = ${len(values)}',
+                    *values
+                )
+            else:
+                # M2M table - delete and re-insert (no id to update by)
+                # This is a simplified approach for M2M tables
+                pass  # M2M updates are handled differently - typically delete+insert

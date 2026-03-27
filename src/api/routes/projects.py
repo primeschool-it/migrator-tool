@@ -377,8 +377,10 @@ async def load_both_databases(
             await db.flush()
             created += 1
             
-            # Add all columns
+            # Add all columns (except x_legacy_id - handled automatically)
             for col in columns:
+                if col["column_name"] == "x_legacy_id":
+                    continue
                 col_mapping = ColumnMapping(
                     table_mapping_id=mapping.id,
                     target_column=col["column_name"],
@@ -412,6 +414,8 @@ async def load_both_databases(
             
             # Add only NEW columns (don't remove deleted ones)
             cols_to_add = current_col_names - existing_col_names
+            # Exclude x_legacy_id - handled automatically
+            cols_to_add = {c for c in cols_to_add if c != "x_legacy_id"}
             for col_name in cols_to_add:
                 col_mapping = ColumnMapping(
                     table_mapping_id=mapping.id,

@@ -247,7 +247,7 @@ def create_app() -> FastAPI:
         """Table mapping page - reads from stored database mappings."""
         from src.repositories.project import ProjectRepository
         from sqlalchemy import select, func
-        from src.models.mapping import TableMapping, ColumnMapping
+        from src.models.mapping import TableMapping, ColumnMapping, MigrationLog
         from src.services.database import DatabaseService
         
         repo = ProjectRepository(db)
@@ -266,6 +266,25 @@ def create_app() -> FastAPI:
             .order_by(TableMapping.target_table)
         )
         mappings = result.scalars().all()
+        
+        # Get migration logs for progress tracking
+        result = await db.execute(
+            select(MigrationLog)
+            .where(MigrationLog.project_id == project_id)
+            .order_by(MigrationLog.completed_at.desc())
+        )
+        migration_logs = result.scalars().all()
+        
+        # Build migration progress lookup {table_name: {source_rows, migrated_rows, percentage}}
+        migration_progress = {}
+        for log in migration_logs:
+            if log.table_name not in migration_progress:
+                migration_progress[log.table_name] = {
+                    "source_rows": log.source_rows,
+                    "migrated_rows": log.migrated_rows,
+                    "percentage": round((log.migrated_rows / log.source_rows * 100), 1) if log.source_rows > 0 else 0,
+                    "status": log.status
+                }
         
         # Get actual database table counts
         source_db_count = 0
@@ -300,6 +319,12 @@ def create_app() -> FastAPI:
         regular_mappings = [m for m in mappings if not m.is_m2m]
         m2m_mappings = [m for m in mappings if m.is_m2m]
         
+        # Calculate migration percentage
+        tables_with_source = [m for m in regular_mappings if m.source_table]
+        tables_migrated = len([m for m in tables_with_source if m.target_table in migration_progress])
+        total_mappable = len(tables_with_source)
+        migration_percent = round((tables_migrated / total_mappable * 100), 1) if total_mappable > 0 else 0
+        
         stats = {
             "total_source": source_db_count,   # Actual source DB table count (all tables)
             "total_target": target_db_count,   # Actual target DB table count (all tables)
@@ -307,12 +332,61 @@ def create_app() -> FastAPI:
             "matched": len([m for m in regular_mappings if m.source_table]),
             "unmatched_target": len([m for m in regular_mappings if not m.source_table and not m.skip]),
             "m2m_count": len(m2m_mappings),    # M2M tables only
-            "skipped": len([m for m in regular_mappings if m.skip])
+            "skipped": len([m for m in regular_mappings if m.skip]),
+            "migration_percent": migration_percent,
+            "tables_migrated": tables_migrated,
+            "tables_total": total_mappable
         }
+        
+        # Fetch row counts for all mapped tables
+        table_row_counts = {}
+        try:
+            source_conn = (
+                f"postgresql://{project.source_user}:{project.source_password}"
+                f"@{project.source_host}:{project.source_port}/{project.source_db}"
+            )
+            target_conn = (
+                f"postgresql://{project.target_user}:{project.target_password}"
+                f"@{project.target_host}:{project.target_port}/{project.target_db}"
+            )
+            
+            source_db = DatabaseService(source_conn)
+            target_db = DatabaseService(target_conn)
+            await source_db.connect()
+            await target_db.connect()
+            
+            for mapping in mappings:
+                if mapping.source_table:
+                    try:
+                        source_result = await source_db.fetch(
+                            f'SELECT COUNT(*) as count FROM "{mapping.source_table}"'
+                        )
+                        source_count = source_result[0]['count'] if source_result else 0
+                    except:
+                        source_count = None
+                    
+                    try:
+                        target_result = await target_db.fetch(
+                            f'SELECT COUNT(*) as count FROM "{mapping.target_table}"'
+                        )
+                        target_count = target_result[0]['count'] if target_result else 0
+                    except:
+                        target_count = None
+                    
+                    table_row_counts[mapping.target_table] = {
+                        "source": source_count,
+                        "target": target_count
+                    }
+            
+            await source_db.disconnect()
+            await target_db.disconnect()
+        except Exception:
+            pass
         
         return templates.TemplateResponse(
             "tables.html",
-            {"request": request, "project": project, "mappings": mappings, "stats": stats}
+            {"request": request, "project": project, "mappings": mappings, "stats": stats, 
+             "migration_progress": migration_progress, "table_row_counts": table_row_counts}
         )
     
     @app.get("/api/projects/{project_id}/table-counts")
@@ -427,11 +501,11 @@ def create_app() -> FastAPI:
         if not mapping:
             return templates.TemplateResponse("404.html", {"request": request}, status_code=404)
         
-        # Get column mappings
+        # Get column mappings (exclude x_legacy_id - handled automatically)
         result = await db.execute(
             select(ColumnMapping).where(ColumnMapping.table_mapping_id == mapping.id)
         )
-        column_mappings = result.scalars().all()
+        column_mappings = [cm for cm in result.scalars().all() if cm.target_column != "x_legacy_id"]
         
         # Get source tables for dropdown
         source_tables = []
@@ -463,7 +537,7 @@ def create_app() -> FastAPI:
             except:
                 pass
         
-        # Get target columns
+        # Get target columns (exclude x_legacy_id - handled automatically)
         target_columns = []
         try:
             conn_string = (
@@ -473,7 +547,7 @@ def create_app() -> FastAPI:
             target_db = DatabaseService(conn_string)
             await target_db.connect()
             cols = await target_db.get_columns(mapping.target_table)
-            target_columns = [c["column_name"] for c in cols]
+            target_columns = [c["column_name"] for c in cols if c["column_name"] != "x_legacy_id"]
             await target_db.disconnect()
         except:
             pass
@@ -512,6 +586,59 @@ def create_app() -> FastAPI:
                 "project": project
             }
         )
+    
+    # Defaults Library API
+    @app.get("/api/defaults-library")
+    async def list_defaults_library():
+        """List all field defaults in the library."""
+        from defaults_library.field_defaults import defaults_library
+        defaults = defaults_library.list_defaults()
+        return {
+            "defaults": [
+                {
+                    "table_pattern": d.table_pattern,
+                    "field_name": d.field_name,
+                    "default_value": d.default_value,
+                    "description": d.description
+                }
+                for d in defaults
+            ]
+        }
+    
+    @app.post("/api/defaults-library")
+    async def add_default_to_library(
+        table_pattern: str,
+        field_name: str,
+        default_value: str,
+        description: str = ""
+    ):
+        """Add a new field default to the library."""
+        from defaults_library.field_defaults import FieldDefault, defaults_library
+        default = FieldDefault(
+            table_pattern=table_pattern,
+            field_name=field_name,
+            default_value=default_value,
+            description=description
+        )
+        defaults_library.add_default(default)
+        return {"success": True, "message": f"Default for {table_pattern}.{field_name} added"}
+    
+    @app.delete("/api/defaults-library")
+    async def remove_default_from_library(
+        table_pattern: str,
+        field_name: str
+    ):
+        """Remove a field default from the library."""
+        from defaults_library.field_defaults import defaults_library
+        defaults_library.remove_default(table_pattern, field_name)
+        return {"success": True, "message": f"Default for {table_pattern}.{field_name} removed"}
+    
+    @app.get("/api/defaults-library/{table_name}")
+    async def get_table_defaults_from_library(table_name: str):
+        """Get all defaults for a specific table."""
+        from defaults_library.field_defaults import defaults_library
+        defaults = defaults_library.get_table_defaults(table_name)
+        return {"table": table_name, "defaults": defaults}
     
     return app
 

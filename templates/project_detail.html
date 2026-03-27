@@ -37,7 +37,7 @@
                     <h3 class="font-semibold text-slate-900">Setup: Create Target Database</h3>
                     <p class="text-slate-600 text-sm">Create target database from template (will drop if exists)</p>
                     
-                    <div id="stage-setup-content" class="mt-3 hidden">
+                    <div id="stage-setup-content" class="mt-3">
                         <div class="bg-amber-50 border border-amber-200 p-4 rounded-lg">
                             <!-- Status/Log Area -->
                             <div id="setup-log" class="mb-3 hidden">
@@ -82,26 +82,19 @@
                             </div>
                         </div>
                     </div>
-                    
-                    <div id="stage-setup-done" class="mt-2 hidden">
-                        <span class="text-green-600 text-sm flex items-center gap-1">
-                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
-                            Database ready
-                        </span>
-                    </div>
                 </div>
             </div>
         </div>
 
         <!-- Stage 1: Prepare Database -->
-        <div id="stage-prepare" class="mb-6 pb-6 border-b border-slate-200 opacity-50">
+        <div id="stage-prepare" class="mb-6 pb-6 border-b border-slate-200">
             <div class="flex items-start gap-4">
                 <div class="stage-number w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold flex-shrink-0">1</div>
                 <div class="flex-1">
                     <h3 class="font-semibold text-slate-900">Prepare Database</h3>
                     <p class="text-slate-600 text-sm">Shuffle IDs to align target with source</p>
                     
-                    <div id="stage-prepare-content" class="mt-3 hidden">
+                    <div id="stage-prepare-content" class="mt-3">
                         <div class="bg-slate-50 p-4 rounded-lg">
                             <p class="text-sm text-slate-600 mb-3">
                                 Matches records by your criteria and updates target IDs to match source.
@@ -115,33 +108,46 @@
                                     Prepare Database
                                 </button>
                             </div>
+                            <!-- Log area -->
+                            <div id="prepare-log" class="hidden mt-3 bg-white border border-slate-200 rounded p-3 font-mono text-xs text-slate-700 max-h-32 overflow-y-auto">
+                            </div>
+                            <!-- Error/Success messages -->
+                            <div id="prepare-error" class="hidden mt-3 bg-red-50 border border-red-200 rounded p-3">
+                                <div class="text-red-700 text-sm font-medium">Error</div>
+                                <div id="prepare-error-message" class="text-red-600 text-sm font-mono text-xs mt-1"></div>
+                            </div>
+                            <div id="prepare-success" class="hidden mt-3 bg-green-50 border border-green-200 rounded p-3">
+                                <div class="text-green-700 text-sm font-medium">Success</div>
+                                <div id="prepare-success-message" class="text-green-600 text-sm mt-1"></div>
+                            </div>
                         </div>
-                    </div>
-                    
-                    <div id="stage-prepare-done" class="mt-2 hidden">
-                        <span class="text-green-600 text-sm flex items-center gap-1">
-                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
-                            <span id="prepare-details"></span>
-                        </span>
                     </div>
                 </div>
             </div>
         </div>
 
         <!-- Stage 2: Migrate Data -->
-        <div id="stage-migrate" class="mb-6 pb-6 border-b border-slate-200 opacity-50">
+        <div id="stage-migrate" class="mb-6 pb-6 border-b border-slate-200">
             <div class="flex items-start gap-4">
                 <div class="stage-number w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold flex-shrink-0">2</div>
                 <div class="flex-1">
                     <h3 class="font-semibold text-slate-900">Migrate Data</h3>
                     <p class="text-slate-600 text-sm">Transfer data from source to target</p>
                     
-                    <div id="stage-migrate-content" class="mt-3 hidden">
+                    <div id="stage-migrate-content" class="mt-3">
                         <div class="bg-slate-50 p-4 rounded-lg">
                             <p class="text-sm text-slate-600 mb-3">Ready to migrate all mapped tables.</p>
                             <button onclick="startMigration()" class="px-3 py-1.5 bg-green-600 text-white text-sm rounded hover:bg-green-700">
                                 Start Migration
                             </button>
+                            <!-- Log area -->
+                            <div id="migrate-log" class="hidden mt-3 bg-white border border-slate-200 rounded p-3 font-mono text-xs text-slate-700 max-h-32 overflow-y-auto">
+                            </div>
+                            <!-- Error message -->
+                            <div id="migrate-error" class="hidden mt-3 bg-red-50 border border-red-200 rounded p-3">
+                                <div class="text-red-700 text-sm font-medium">Error</div>
+                                <div id="migrate-error-message" class="text-red-600 text-sm font-mono text-xs mt-1"></div>
+                            </div>
                         </div>
                     </div>
                     
@@ -153,13 +159,6 @@
                             </div>
                             <p id="migrate-progress-text" class="text-xs text-blue-700 mt-1">0 / 0 tables</p>
                         </div>
-                    </div>
-                    
-                    <div id="stage-migrate-done" class="mt-2 hidden">
-                        <span class="text-green-600 text-sm flex items-center gap-1">
-                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
-                            <span id="migrate-details"></span>
-                        </span>
                     </div>
                 </div>
             </div>
@@ -263,7 +262,7 @@ document.addEventListener('DOMContentLoaded', loadProjectStatus);
 async function loadProjectStatus() {
     try {
         // Check database existence
-        const connResponse = await fetch('/api/mappings/projects/{{ project.id }}/test-connections');
+        const connResponse = await fetch('/api/projects/{{ project.id }}/test-connections');
         const connData = await connResponse.json();
         
         // Get workflow status
@@ -282,48 +281,11 @@ async function loadProjectStatus() {
 }
 
 function updateUI(connData, wfData, eligibleTables) {
-    const targetConnected = connData.target?.connected;
-    const step = wfData.current_step;
-    
-    // Stage 0: Setup
-    if (!targetConnected) {
-        showStage('stage-setup', 'active');
-        document.getElementById('stage-setup-content').classList.remove('hidden');
-    } else {
-        showStage('stage-setup', 'done');
-        document.getElementById('stage-setup-done').classList.remove('hidden');
-    }
-    
-    // Stage 1: Prepare
-    if (targetConnected && step === 'not_started') {
-        showStage('stage-prepare', 'active');
-        document.getElementById('stage-prepare-content').classList.remove('hidden');
+    // Just update the eligible tables count, buttons always visible
+    if (eligibleTables) {
+        const list = eligibleTables.slice(0, 5).map(t => t.target_table).join(', ');
         document.getElementById('eligible-tables').textContent = 
-            eligibleTables.length + ' tables ready: ' + eligibleTables.slice(0, 5).map(t => t.target_table).join(', ');
-    } else if (step === 'db_prepared' || step === 'migrating' || step === 'completed') {
-        showStage('stage-prepare', 'done');
-        document.getElementById('stage-prepare-done').classList.remove('hidden');
-        document.getElementById('prepare-details').textContent = 'Prepared ' + (wfData.steps.db_prepared.details.tables_prepared?.length || 0) + ' tables';
-    }
-    
-    // Stage 2: Migrate
-    if (step === 'db_prepared') {
-        showStage('stage-migrate', 'active');
-        document.getElementById('stage-migrate-content').classList.remove('hidden');
-    } else if (step === 'migrating') {
-        showStage('stage-migrate', 'active');
-        document.getElementById('stage-migrate-progress').classList.remove('hidden');
-        pollMigrationProgress();
-    } else if (step === 'completed') {
-        showStage('stage-migrate', 'done');
-        document.getElementById('stage-migrate-done').classList.remove('hidden');
-        document.getElementById('migrate-details').textContent = 'Migrated ' + (wfData.steps.migrating.details.tables_migrated?.length || 0) + ' tables';
-    }
-    
-    // Stage 3: Complete
-    if (step === 'completed') {
-        showStage('stage-complete', 'active');
-        document.getElementById('stage-complete-content').classList.remove('hidden');
+            eligibleTables.length + ' tables ready: ' + list;
     }
 }
 
@@ -365,46 +327,36 @@ function showSetupSuccess(message) {
 
 async function createTargetDatabase() {
     const btn = document.getElementById('create-db-btn');
-    
-    // Clear previous messages
-    document.getElementById('setup-log').classList.add('hidden');
-    document.getElementById('setup-error').classList.add('hidden');
-    document.getElementById('setup-success').classList.add('hidden');
-    
     btn.disabled = true;
     btn.textContent = 'Working...';
     
-    logSetup('Starting database creation...');
-    logSetup(`Target: {{ project.target_db }}`);
-    {% if project.template_db %}
-    logSetup(`Template: {{ project.template_db }}`);
-    {% endif %}
+    const logDiv = document.getElementById('setup-log');
+    const logContent = logDiv.querySelector('div');
+    logDiv.classList.remove('hidden');
+    logContent.innerHTML = '';
+    
+    const log = (msg) => {
+        logContent.innerHTML += `[${new Date().toLocaleTimeString()}] ${msg}\n`;
+        logContent.scrollTop = logContent.scrollHeight;
+    };
     
     try {
-        const url = `/api/workflow/projects/{{ project.id }}/create-database?target_db_name={{ project.target_db }}&template_db={{ project.template_db or "" }}&drop_if_exists=true`;
-        logSetup('Sending request...');
-        
+        log('Creating database...');
+        const url = `/api/workflow/projects/{{ project.id }}/create-database?target_db_name={{ project.target_db }}&template_db={{ project.template_db or "" }}`;
         const response = await fetch(url, {method: 'POST'});
         const data = await response.json();
         
         if (data.success) {
-            logSetup('Database created successfully!');
-            showSetupSuccess(`Database "{{ project.target_db }}" is ready.`);
-            btn.textContent = 'Created ✓';
-            btn.classList.remove('bg-indigo-600', 'hover:bg-indigo-700');
-            btn.classList.add('bg-green-600');
-            setTimeout(() => loadProjectStatus(), 1500);
+            log(data.recreated ? 'Database recreated!' : 'Database created!');
+            setTimeout(() => loadProjectStatus(), 500);
         } else {
-            logSetup('FAILED: ' + (data.detail || data.error));
-            showSetupError(data.detail || data.error || 'Unknown error');
-            btn.disabled = false;
-            btn.textContent = 'Retry Create / Recreate Database';
+            log('ERROR: ' + (data.error || 'Unknown'));
         }
     } catch (e) {
-        logSetup('EXCEPTION: ' + e.message);
-        showSetupError(e.message);
+        log('ERROR: ' + e.message);
+    } finally {
         btn.disabled = false;
-        btn.textContent = 'Retry Create / Recreate Database';
+        btn.textContent = 'Create / Recreate Database';
     }
 }
 
@@ -414,19 +366,35 @@ async function prepareDatabase(dryRun) {
     btn.disabled = true;
     btn.textContent = dryRun ? 'Analyzing...' : 'Preparing...';
     
+    const logEl = document.getElementById('prepare-log');
+    logEl.classList.remove('hidden');
+    logEl.innerHTML = '';
+    
+    const log = (msg) => {
+        logEl.innerHTML += `<div class="text-slate-600">[${new Date().toLocaleTimeString()}] ${msg}</div>`;
+        logEl.scrollTop = logEl.scrollHeight;
+    };
+    
     try {
+        log('Starting...');
         const response = await fetch(`/api/workflow/projects/{{ project.id }}/prepare?dry_run=${dryRun}`, {method: 'POST'});
         const data = await response.json();
         
         if (data.success) {
-            const totalAligned = data.results.reduce((sum, r) => sum + (r.aligned || 0), 0);
-            alert(dryRun ? `Dry run: Would align ${totalAligned} records` : `Prepared ${totalAligned} records!`);
-            if (!dryRun) loadProjectStatus();
+            log(`Processed ${data.tables_processed} tables: ${data.tables?.join(', ') || 'none'}`);
+            let totalAligned = 0;
+            for (const r of data.results) {
+                const matches = r.xml_id_matches || r.criteria_matches || 0;
+                log(`${r.table}: aligned=${r.aligned}, shuffled=${r.shuffled}, matches=${matches}`);
+                totalAligned += r.aligned || 0;
+            }
+            log(`Total aligned: ${totalAligned}`);
         } else {
-            alert('Error: ' + data.error);
+            log('ERROR: ' + data.error);
+            if (data.message) log(data.message);
         }
     } catch (e) {
-        alert('Error: ' + e.message);
+        log('ERROR: ' + e.message);
     } finally {
         btn.disabled = false;
         btn.textContent = originalText;
@@ -434,17 +402,28 @@ async function prepareDatabase(dryRun) {
 }
 
 async function startMigration() {
+    const logEl = document.getElementById('migrate-log');
+    logEl.classList.remove('hidden');
+    logEl.innerHTML = '';
+    
+    const log = (msg) => {
+        logEl.innerHTML += `<div class="text-slate-600">[${new Date().toLocaleTimeString()}] ${msg}</div>`;
+        logEl.scrollTop = logEl.scrollHeight;
+    };
+    
     try {
+        log('Starting migration...');
         const response = await fetch('/api/workflow/projects/{{ project.id }}/start-migration', {method: 'POST'});
         const data = await response.json();
         
         if (data.success) {
-            loadProjectStatus();
+            log('Migration started!');
         } else {
-            alert('Error: ' + data.error);
+            log('ERROR: ' + data.error);
         }
     } catch (e) {
-        alert('Error: ' + e.message);
+        log('ERROR: ' + e.message);
+        showError(e.message);
     }
 }
 
@@ -485,7 +464,7 @@ function testConnections() {
     const resultEl = document.getElementById('action-result');
     resultEl.innerHTML = '<span class="text-slate-600">Testing...</span>';
     
-    fetch('/api/mappings/projects/{{ project.id }}/test-connections')
+    fetch('/api/projects/{{ project.id }}/test-connections')
         .then(r => r.json())
         .then(data => {
             let html = '<div class="space-y-2">';

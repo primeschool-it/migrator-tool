@@ -1,7 +1,7 @@
 """Migration workflow API routes."""
 
 from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
@@ -47,23 +47,20 @@ async def create_database_step(
     )
     project = result.scalar_one_or_none()
     if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+        return {"success": False, "error": "Project not found"}
     
     service = WorkflowService(db)
     result = await service.create_database_from_template(
         project_id=project_id,
         target_db_name=target_db_name,
         template_db_name=template_db,
-        drop_if_exists=True,  # Always drop and recreate
         pg_host=project.target_host,
         pg_port=project.target_port,
         pg_user=project.pg_superuser or project.target_user,
         pg_password=project.pg_superpass or project.target_password
     )
     
-    if not result["success"]:
-        raise HTTPException(status_code=400, detail=result.get("error", "Unknown error"))
-    
+    # Always return JSON - don't raise HTTPException for expected errors
     return result
 
 
@@ -84,7 +81,7 @@ async def prepare_database_step(
     )
     project = result.scalar_one_or_none()
     if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+        return {"success": False, "error": "Project not found"}
     
     # Connect to databases
     source_conn = (
@@ -118,8 +115,9 @@ async def prepare_database_step(
         
         if not mappings:
             return {
-                "error": "No tables eligible for preparation",
-                "message": "Tables must have source mapped and matching criteria configured"
+                "success": False,
+                "error": "No tables with matching criteria",
+                "message": "Go to table mappings and set matching criteria (e.g., code+company_id) for tables you want to shuffle"
             }
         
         # Build configs
@@ -156,10 +154,6 @@ async def start_migration_step(
     """Step 3: Mark migration as started."""
     service = WorkflowService(db)
     result = await service.start_migration(project_id)
-    
-    if not result["success"]:
-        raise HTTPException(status_code=400, detail=result.get("error"))
-    
     return result
 
 
@@ -171,10 +165,6 @@ async def complete_migration_step(
     """Complete migration workflow."""
     service = WorkflowService(db)
     result = await service.complete_migration(project_id)
-    
-    if not result["success"]:
-        raise HTTPException(status_code=400, detail=result.get("error"))
-    
     return result
 
 

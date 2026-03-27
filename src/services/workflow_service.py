@@ -51,6 +51,10 @@ class WorkflowService:
         """
         workflow = await self.get_or_create_workflow(project_id)
         
+        # ALWAYS drop and recreate the database
+        # Workflow state doesn't matter - user wants fresh DB
+        was_recreated = False
+        
         try:
             # Connect to postgres to create DB
             conn = await asyncpg.connect(
@@ -90,8 +94,9 @@ class WorkflowService:
             
             await conn.close()
             
-            # Update workflow
-            workflow.advance_step(MigrationStep.DB_CREATED)
+            # Update workflow - set directly, no state machine checks
+            workflow.current_step = MigrationStep.DB_CREATED
+            workflow.db_created_at = datetime.now()
             workflow.source_db_name = target_db_name
             workflow.template_db_used = template_db_name
             await self.db.commit()
@@ -100,7 +105,8 @@ class WorkflowService:
                 "success": True,
                 "database": target_db_name,
                 "template": template_db_name,
-                "message": f"Database '{target_db_name}' created successfully"
+                "message": f"Database '{target_db_name}' recreated successfully" if existing else f"Database '{target_db_name}' created successfully",
+                "recreated": existing is not None and len(existing) > 0
             }
             
         except Exception as e:
@@ -119,19 +125,11 @@ class WorkflowService:
     ) -> Dict[str, Any]:
         """
         Step 2: Prepare database by shuffling IDs.
+        Works from any state - no restrictions.
         """
         from src.services.id_shuffle import IDShuffler
         
         workflow = await self.get_or_create_workflow(project_id)
-        
-        # Validate workflow state
-        if workflow.current_step not in [MigrationStep.DB_CREATED, MigrationStep.FAILED]:
-            return {
-                "success": False,
-                "error": f"Cannot prepare database from state: {workflow.current_step}",
-                "current_step": workflow.current_step,
-                "message": "Database must be created first"
-            }
         
         try:
             shuffler = IDShuffler(target_db)
@@ -162,8 +160,9 @@ class WorkflowService:
                 prepared_tables.append(table)
             
             if not dry_run:
-                # Update workflow
-                workflow.advance_step(MigrationStep.DB_PREPARED)
+                # Update workflow - set directly, no state machine checks
+                workflow.current_step = MigrationStep.DB_PREPARED
+                workflow.db_prepared_at = datetime.now()
                 workflow.prepared_tables = prepared_tables
                 workflow.total_tables = len(tables_config)
                 await self.db.commit()
@@ -172,11 +171,14 @@ class WorkflowService:
                 "success": True,
                 "dry_run": dry_run,
                 "tables_processed": len(results),
+                "tables": [r.table for r in results],
                 "results": [
                     {
                         "table": r.table,
                         "aligned": r.aligned,
                         "shuffled": r.shuffled,
+                        "xml_id_matches": r.xml_id_matches,
+                        "criteria_matches": r.criteria_matches,
                         "errors": r.errors
                     }
                     for r in results
@@ -190,17 +192,10 @@ class WorkflowService:
             return {"success": False, "error": str(e)}
     
     async def start_migration(self, project_id: int) -> Dict[str, Any]:
-        """Step 3a: Mark migration as started."""
+        """Step 3a: Mark migration as started. Works from any state."""
         workflow = await self.get_or_create_workflow(project_id)
         
-        if workflow.current_step != MigrationStep.DB_PREPARED:
-            return {
-                "success": False,
-                "error": "Database must be prepared before migration",
-                "current_step": workflow.current_step
-            }
-        
-        workflow.advance_step(MigrationStep.MIGRATING)
+        workflow.current_step = MigrationStep.MIGRATING
         workflow.migrated_tables = []
         workflow.failed_tables = {}
         await self.db.commit()
@@ -208,7 +203,7 @@ class WorkflowService:
         return {
             "success": True,
             "message": "Migration started",
-            "total_tables": workflow.total_tables
+            "total_tables": workflow.total_tables or 0
         }
     
     async def record_table_migration(
@@ -237,17 +232,10 @@ class WorkflowService:
         await self.db.commit()
     
     async def complete_migration(self, project_id: int) -> Dict[str, Any]:
-        """Step 3c: Mark migration as completed."""
+        """Step 3c: Mark migration as completed. Works from any state."""
         workflow = await self.get_or_create_workflow(project_id)
         
-        if workflow.current_step != MigrationStep.MIGRATING:
-            return {
-                "success": False,
-                "error": "Migration not in progress",
-                "current_step": workflow.current_step
-            }
-        
-        workflow.advance_step(MigrationStep.COMPLETED)
+        workflow.current_step = MigrationStep.COMPLETED
         await self.db.commit()
         
         return {

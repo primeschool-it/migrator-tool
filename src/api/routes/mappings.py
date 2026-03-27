@@ -15,6 +15,33 @@ from src.services.database import DatabaseService
 router = APIRouter()
 
 
+@router.get("/projects/{project_id}/tables")
+async def get_project_tables(
+    project_id: int,
+    db: AsyncSession = Depends(get_db)
+):
+    """Get all table mappings for a project."""
+    result = await db.execute(
+        select(TableMapping)
+        .where(TableMapping.project_id == project_id)
+        .order_by(TableMapping.target_table)
+    )
+    tables = result.scalars().all()
+    return {
+        "tables": [
+            {
+                "id": t.id,
+                "target_table": t.target_table,
+                "source_table": t.source_table,
+                "skip": t.skip,
+                "matching_columns": t.matching_columns,
+                "is_source_mapped": t.source_table is not None
+            }
+            for t in tables
+        ]
+    }
+
+
 from pydantic import BaseModel
 
 class TableMappingUpdate(BaseModel):
@@ -113,6 +140,10 @@ async def auto_map_table_columns(
         mapped = 0
         for tcol in target_cols:
             target_name = tcol["column_name"]
+            
+            # Skip x_legacy_id - handled automatically
+            if target_name == "x_legacy_id":
+                continue
             
             if target_name in existing:
                 col_map = existing[target_name]
@@ -534,7 +565,10 @@ async def preview_matching(
     data: PreviewMatchingRequest,
     db: AsyncSession = Depends(get_db)
 ):
-    """Preview ID matching between target and source tables."""
+    """Preview ID matching between target and source tables.
+    
+    If no columns provided, attempts to match by XML ID via ir_model_data.
+    """
     from src.repositories.project import ProjectRepository
     from src.services.database import DatabaseService
     
@@ -575,7 +609,87 @@ async def preview_matching(
         await source_db.connect()
         await target_db.connect()
         
-        # Use same columns for both target and source
+        # Check if we should use XML ID matching (no columns provided)
+        use_xml_id = len(data.columns) == 0
+        
+        if use_xml_id:
+            # Try to match by XML ID via ir_model_data
+            model_name = table_name.replace('_', '.')
+            
+            # Get source records with XML IDs
+            source_xml_ids = await source_db.fetch(
+                """
+                SELECT d.res_id as id, d.name as xml_id
+                FROM ir_model_data d
+                WHERE d.model = $1
+                AND d.res_id IS NOT NULL
+                """,
+                model_name
+            )
+            
+            # Get target records with XML IDs
+            target_xml_ids = await target_db.fetch(
+                """
+                SELECT d.res_id as id, d.name as xml_id
+                FROM ir_model_data d
+                WHERE d.model = $1
+                AND d.res_id IS NOT NULL
+                """,
+                model_name
+            )
+            
+            await source_db.disconnect()
+            await target_db.disconnect()
+            
+            if not source_xml_ids and not target_xml_ids:
+                return {
+                    "error": f"No XML IDs found in ir_model_data for model '{model_name}'. "
+                             "Please select matching columns manually."
+                }
+            
+            # Build lookups by XML ID
+            source_by_xml = {row['xml_id']: row['id'] for row in source_xml_ids}
+            target_by_xml = {row['xml_id']: row['id'] for row in target_xml_ids}
+            
+            # Find matches
+            matches = []
+            unmatched_target = []
+            unmatched_source = []
+            
+            for xml_id, target_id in target_by_xml.items():
+                if xml_id in source_by_xml:
+                    source_id = source_by_xml[xml_id]
+                    matches.append({
+                        'target_id': target_id,
+                        'target_values': {'xml_id': xml_id},
+                        'source_id': source_id,
+                        'source_values': {'xml_id': xml_id}
+                    })
+                else:
+                    unmatched_target.append({
+                        'id': target_id,
+                        'values': {'xml_id': xml_id}
+                    })
+            
+            for xml_id, source_id in source_by_xml.items():
+                if xml_id not in target_by_xml:
+                    unmatched_source.append({
+                        'id': source_id,
+                        'values': {'xml_id': xml_id}
+                    })
+            
+            return {
+                'match_method': 'xml_id',
+                'model': model_name,
+                'columns': ['xml_id'],
+                'matched_count': len(matches),
+                'unmatched_target_count': len(unmatched_target),
+                'unmatched_source_count': len(unmatched_source),
+                'matches': matches[:100],
+                'unmatched_source': unmatched_source[:50]
+            }
+        
+        # Use column-based matching
         cols = data.columns
         cols_str = ', '.join(f'"{c}"' for c in cols)
         
@@ -630,6 +744,7 @@ async def preview_matching(
                 unmatched_source.append(source_data)
         
         return {
+            'match_method': 'columns',
             'columns': cols,
             'matched_count': len(matches),
             'unmatched_target_count': len(unmatched_target),
@@ -696,6 +811,44 @@ async def store_matches(
             id_mapping = {str(k): v for k, v in data.id_mapping.items()}
             await source_db.disconnect()
             await target_db.disconnect()
+        elif len(data.columns) == 0:
+            # Use XML ID matching via ir_model_data
+            model_name = table_name.replace('_', '.')
+            
+            # Get source records with XML IDs
+            source_xml_ids = await source_db.fetch(
+                """
+                SELECT d.res_id as id, d.name as xml_id
+                FROM ir_model_data d
+                WHERE d.model = $1
+                AND d.res_id IS NOT NULL
+                """,
+                model_name
+            )
+            
+            # Get target records with XML IDs
+            target_xml_ids = await target_db.fetch(
+                """
+                SELECT d.res_id as id, d.name as xml_id
+                FROM ir_model_data d
+                WHERE d.model = $1
+                AND d.res_id IS NOT NULL
+                """,
+                model_name
+            )
+            
+            await source_db.disconnect()
+            await target_db.disconnect()
+            
+            # Build lookups by XML ID
+            source_by_xml = {row['xml_id']: row['id'] for row in source_xml_ids}
+            
+            # Build ID mapping: {target_id: source_id}
+            id_mapping = {}
+            for row in target_xml_ids:
+                xml_id = row['xml_id']
+                if xml_id in source_by_xml:
+                    id_mapping[str(row['id'])] = source_by_xml[xml_id]
         else:
             # Calculate from matching criteria
             cols = data.columns
@@ -728,11 +881,11 @@ async def store_matches(
                     id_mapping[str(row['id'])] = source_lookup[key]
         
         # Store in mapping
-        mapping.matching_columns = data.columns
+        mapping.matching_columns = data.columns if data.columns else None
         mapping.id_mapping = id_mapping
         await db.commit()
         
-        return {"stored": len(id_mapping)}
+        return {"stored": len(id_mapping), "method": "xml_id" if len(data.columns) == 0 else "columns"}
         
     except Exception as e:
         return {"error": str(e)}
@@ -826,22 +979,63 @@ async def migrate_single_table(
         )
         col_mappings = result.scalars().all()
         
-        if not col_mappings:
-            await source_db.disconnect()
-            await target_db.disconnect()
-            return {"error": "No column mappings configured"}
-        
         # Build column mapping
         source_to_target = {}
-        for cm in col_mappings:
-            if cm.source_column:
-                source_to_target[cm.source_column] = cm.target_column
+        defaults = {}  # target_column -> default_value
         
-        # Ensure x_legacy_id column exists
+        if col_mappings:
+            # Use existing column mappings
+            for cm in col_mappings:
+                if cm.source_column:
+                    source_to_target[cm.source_column] = cm.target_column
+                elif cm.default_value:
+                    # Column has default value but no source mapping
+                    defaults[cm.target_column] = cm.default_value
+        else:
+            # Auto-map columns based on name matching
+            source_cols_info = await source_db.get_columns(mapping.source_table)
+            target_cols_info = await target_db.get_columns(mapping.target_table)
+            
+            source_col_names = {c["column_name"] for c in source_cols_info}
+            target_col_names = {c["column_name"] for c in target_cols_info}
+            
+            # Map columns with matching names (excluding x_legacy_id)
+            for col_name in target_col_names:
+                if col_name in source_col_names and col_name != "x_legacy_id":
+                    source_to_target[col_name] = col_name
+            
+            if not source_to_target:
+                await source_db.disconnect()
+                await target_db.disconnect()
+                return {"error": "No matching columns found between source and target tables"}
+        
+        # Also apply defaults from library (for unmapped columns)
+        from defaults_library.field_defaults import defaults_library
+        lib_defaults = defaults_library.get_table_defaults(table_name)
+        for field, value in lib_defaults.items():
+            if field not in source_to_target.values() and field not in defaults:
+                defaults[field] = value
+        
+        if defaults:
+            print(f"[Migrate] Defaults for {table_name}: {defaults}")
+        
+        # Ensure x_legacy_id column exists (only for tables with 'id' column, not M2M)
+        has_id_column = False
         try:
-            await target_db.execute(
-                f'ALTER TABLE "{mapping.target_table}" ADD COLUMN IF NOT EXISTS x_legacy_id INTEGER'
+            # Check if table has an 'id' column
+            id_check = await target_db.fetch(
+                """
+                SELECT 1 FROM information_schema.columns 
+                WHERE table_name = $1 AND column_name = 'id'
+                """,
+                mapping.target_table
             )
+            has_id_column = len(id_check) > 0
+            
+            if has_id_column:
+                await target_db.execute(
+                    f'ALTER TABLE "{mapping.target_table}" ADD COLUMN IF NOT EXISTS x_legacy_id INTEGER'
+                )
         except Exception:
             pass
         
@@ -853,6 +1047,7 @@ async def migrate_single_table(
             source_table=mapping.source_table,
             target_table=mapping.target_table,
             column_mapping=source_to_target,
+            defaults=defaults,
             id_mapping=mapping.id_mapping or {},
             matching_columns=mapping.matching_columns or [],
             update_existing=True,  # Always update existing for now
@@ -884,6 +1079,8 @@ async def migrate_single_table(
         return {
             'success': True,
             'dry_run': dry_run,
+            'auto_mapped': not col_mappings,
+            'mapped_columns': len(source_to_target),
             'elapsed_seconds': elapsed,
             'source_count': stats.source_count,
             'target_before': stats.target_before_count,

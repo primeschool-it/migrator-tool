@@ -121,12 +121,13 @@ class IDShuffler:
         Returns:
             IDShuffleResult with counts
         """
-        result = IDShuffleResult(table=table, shuffled=0, aligned=0, errors=[])
+        result = IDShuffleResult(table=table, shuffled=0, aligned=0, xml_id_matches=0, criteria_matches=0, errors=[])
         
         try:
             # 1. Get all destination IDs
             dest_rows = await self.target_db.fetch(f'SELECT id FROM "{table}"')
             dest_ids = {row['id'] for row in dest_rows}
+            print(f"[IDShuffle] Table {table}: {len(dest_ids)} dest records, {len(id_mapping)} matches")
             
             # 2. Build sets
             matched_dest_ids = set(id_mapping.values())  # Dest IDs that have a match
@@ -229,6 +230,7 @@ class IDShuffler:
         
         # Method 1: Custom criteria (if provided)
         if matching_columns:
+            print(f"[IDShuffle] Using criteria matching on {matching_columns} for {source_table} -> {target_table}")
             cols_str = ', '.join(f'"{c}"' for c in matching_columns + ['id'])
             source_rows = await source_db.fetch(
                 f'SELECT {cols_str} FROM "{source_table}"'
@@ -256,14 +258,19 @@ class IDShuffler:
             
             if id_mapping:
                 match_method = 'criteria'
+                print(f"[IDShuffle] Criteria matched {len(id_mapping)} records")
+            else:
+                print(f"[IDShuffle] No criteria matches found")
         
         # Method 2: XML ID matching (fallback or default)
         if not id_mapping:
+            print(f"[IDShuffle] Trying XML ID matching...")
             id_mapping = await self.get_id_mapping_from_xml_id(
                 source_db, target_db, source_table, target_table
             )
             if id_mapping:
                 match_method = 'xml_id'
+                print(f"[IDShuffle] XML ID matched {len(id_mapping)} records")
         
         return id_mapping, match_method
     
