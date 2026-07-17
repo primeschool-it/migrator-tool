@@ -58,10 +58,12 @@ from the real catalog. **If it passes, this machine can start a new project.** I
 rather than fails when no superuser Postgres is reachable, so the unit tests still run
 anywhere. Point it elsewhere with `PGHOST` / `PGPORT` / `PGSUPERUSER` / `PGSUPERPASS`.
 
-Version pinning is loose (`fastapi>=0.109.0`), so a fresh install today resolves to
-fastapi 0.139 / starlette 1.3 — much newer than some deployments run. It works, but two
-machines can end up on different stacks. Note 0.139 registers included routers lazily, so
-`app.routes` no longer lists them; introspect with `app.openapi()["paths"]` instead.
+**fastapi/starlette are upper-bounded on purpose** (`<0.116` / `<0.42`). Starlette >=1.0 removed
+the `TemplateResponse(name, {"request": ...})` signature this app uses everywhere, so an
+unpinned install resolves to a stack where **every HTML page 500s** with
+`TypeError: unhashable type: 'dict'` while the JSON API still works. Verified good:
+fastapi 0.115.6 / starlette 0.41.3. Also note fastapi >=0.13x registers included routers
+lazily, so `app.routes` stops listing them — introspect via `app.openapi()["paths"]`.
 
 ## The knowledge base — mappings and defaults travel together
 
