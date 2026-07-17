@@ -391,7 +391,9 @@ async function createTargetDatabase() {
     try {
         setProgress(0, 'Starting...');
         log('Starting...');
-        const url = `/api/workflow/projects/{{ project.id }}/create-database?target_db_name={{ project.target_db }}&template_db={{ project.template_db or "" }}`;
+        // Names come from the project config server-side - this DROPs the target,
+        // so the page must not get to say which database that is.
+        const url = `/api/workflow/projects/{{ project.id }}/create-database`;
         const response = await fetch(url, {method: 'POST'});
         const data = await response.json();
 

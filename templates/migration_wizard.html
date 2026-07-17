@@ -291,11 +291,13 @@ async function createTargetDatabase() {
     btn.innerHTML = 'Creating...';
     
     try {
-        const response = await fetch('/api/workflow/projects/{{ project.id }}/create-database?target_db_name={{ project.target_db }}&template_db={{ project.template_db or "" }}', {
+        // Target/template come from the project config server-side: this DROPs the
+        // target, so the page must not get to say which database that is.
+        const response = await fetch('/api/workflow/projects/{{ project.id }}/create-database', {
             method: 'POST'
         });
         const data = await response.json();
-        
+
         if (data.success) {
             alert('Database created!');
             loadWizardState();

@@ -31,13 +31,16 @@ async def get_workflow_status(
 @router.post("/projects/{project_id}/create-database")
 async def create_database_step(
     project_id: int,
-    target_db_name: str,
     background_tasks: BackgroundTasks,
-    template_db: Optional[str] = None,
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Step 1: Create the target database from a template. Drops it if it exists.
+    Step 1: Create the target database from its template. Drops it if it exists.
+
+    The target and template names come from the PROJECT's configuration - they are
+    not accepted from the caller. This operation DROPs the target, so the name it
+    drops must be the configured one and nothing else; taking it as a parameter
+    means a stale page or a bad link can destroy the wrong database.
 
     Returns immediately with an operation_id; poll
     GET /api/workflow/operations/{operation_id} for progress. Copying a template
@@ -47,6 +50,16 @@ async def create_database_step(
     project = result.scalar_one_or_none()
     if not project:
         return {"success": False, "error": "Project not found"}
+
+    target_db_name = (project.target_db or "").strip()
+    template_db = (project.template_db or "").strip() or None
+
+    if not target_db_name:
+        return {
+            "success": False,
+            "error": "No target database configured for this project.",
+            "message": "Set the target database in project settings.",
+        }
 
     operation_id = f"create-db-{project_id}-{uuid4().hex[:8]}"
     tracker = create_progress(operation_id)
