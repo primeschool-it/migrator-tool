@@ -18,18 +18,82 @@ Each project stores three Postgres connections: **source** (old Odoo), **target*
   **`origin/main` is a stale parallel line** forked 2026-03-06: it has no migration engine (no matching, no remapping, no transformations) and still carries dead Flask code. Do not merge it. The real work is the local line.
 - Stack: FastAPI, SQLAlchemy 2.0 async, asyncpg, Jinja2, Typer CLI. Postgres throughout.
 
-## Run it
+## Run it on any PC
+
+Nothing here is machine-specific. You need **Python 3.10+** and a **PostgreSQL you are superuser on**.
 
 ```bash
-python app.py     # → uvicorn src.api.main:app on http://127.0.0.1:5000 (reload=True)
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env          # then edit DATABASE_URL
+createdb migrator             # the tool's OWN metadata db - not a db being migrated
+python app.py                 # -> http://127.0.0.1:5000  (/docs, /redoc)
 ```
-`/docs` and `/redoc` are live. CLI: `python -m src.cli.main` (commands: `init`, `list-projects`, `create`, `prepare <id>`, `migrate <id> -t <table>`).
 
-`.env` holds `DATABASE_URL` (the tool's *own* metadata DB — currently pointed at the `postgres` database itself) and `DEBUG`. Tables are auto-created at startup via `init_db()`.
+Tables are auto-created on startup by `init_db()`; there is no migration step to run
+(and no alembic, despite the dependency). CLI: `python -m src.cli.main`
+(`init`, `list-projects`, `create`, `prepare <id>`, `migrate <id> -t <table>`).
+Do **not** use the `migrator` script in `pyproject.toml` — it points at a package that
+does not exist.
 
-**Tests:** `python -m pytest tests/` — or run any file directly (`python3.10 tests/test_fk_graph.py`), they need no database. 17 tests cover FK ordering, remap safety, and transformation output.
+`.env` holds only `DATABASE_URL` and `DEBUG`. Everything per-migration — the source,
+target and template connections, and the destination superuser — is entered in the UI and
+stored **per project**. That is why moving machines only costs you the metadata db, and why
+the knowledge base below is worth exporting.
 
-**This checkout is not currently runnable as-is.** No virtualenv exists, `fastapi`/`sqlalchemy` are not installed for any interpreter here, and nothing is listening on `:5432`. `PATH`'s `python3` is 3.7.17 (a venv shim) — too old; the real 3.10.12 is at `/usr/bin/python3.10`, which matches the committed `.pyc` files. `pyproject.toml` claims `>=3.11`, but 3.10 is what it has actually run on. `server.log` was produced on a different machine (watch dir `/home/ubuntu/...`); this checkout was relocated. Set up a venv and a Postgres before expecting anything to boot.
+**Superuser on the destination is required** (it runs `CREATE DATABASE ... TEMPLATE`,
+`DROP DATABASE ... WITH (FORCE)`, and `ALTER TABLE` on every table). The source is only ever
+read.
+
+### Verify the machine can actually run a migration
+
+```bash
+pytest tests/                                    # 27 tests
+pytest tests/test_integration_new_project.py -v  # needs a real postgres superuser
+```
+
+The integration test is the preflight: it builds a throwaway template db, creates a target
+from it, re-runs that over a live connection, prepares it, and derives the migration order
+from the real catalog. **If it passes, this machine can start a new project.** It *skips*
+rather than fails when no superuser Postgres is reachable, so the unit tests still run
+anywhere. Point it elsewhere with `PGHOST` / `PGPORT` / `PGSUPERUSER` / `PGSUPERPASS`.
+
+Version pinning is loose (`fastapi>=0.109.0`), so a fresh install today resolves to
+fastapi 0.139 / starlette 1.3 — much newer than some deployments run. It works, but two
+machines can end up on different stacks. Note 0.139 registers included routers lazily, so
+`app.routes` no longer lists them; introspect with `app.openapi()["paths"]` instead.
+
+## The knowledge base — mappings and defaults travel together
+
+The knowledge of how to migrate a version pair lives in three places:
+
+| What | Where | Scope |
+|---|---|---|
+| table + column mappings | metadata db (`table_mappings`, `column_mappings`) | per project |
+| field defaults | `defaults_library/user_defaults.json` | **global**, gitignored |
+| matching rules | `defaults_library/user_rules.json` | **global**, gitignored |
+
+Stand the tool up on another PC and you get an empty database and two missing JSON files —
+none of it. So they move as one bundle:
+
+```
+GET  /api/knowledge-base/projects/{id}/export   -> bundle JSON (commit this)
+POST /api/knowledge-base/projects/{id}/import   -> apply to a project
+```
+
+A bundle is keyed **entirely by table and column name** and carries **no ids and no
+credentials**. That is deliberate and load-bearing: primary keys are project-specific, so a
+bundle keyed on ids could not apply to another machine's database at all. It is safe to
+commit, diff, and share; `tests/test_knowledge_base.py` pins both properties.
+
+Import fills gaps by default and leaves existing decisions alone; `?overwrite=true` lets the
+bundle win. A version-pair mismatch warns rather than blocks.
+
+**Known gap:** the two libraries are still global — no `project_id`, and library defaults are
+applied to every project at migrate time (`mappings.py`). Shipped values are all scalars, so
+this is latent. But `add_default` takes free text, so the first ID-valued default
+(`company_id = 1`) silently leaks into every other project. IDs are project-specific;
+scoping these per project is the outstanding fix.
 
 ## Architecture — read the code, not the docs
 
