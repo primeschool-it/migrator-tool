@@ -130,13 +130,12 @@ class WorkflowService:
     async def prepare_database(
         self,
         project_id: int,
-        source_db,
         target_db,
         tables_config: List[Dict[str, Any]],
         dry_run: bool = False
     ) -> Dict[str, Any]:
         """
-        Step 2: Prepare the target database.
+        Step 2: Prepare the target database. Does not touch the source.
 
         Adds the x_legacy_id tracking column (left NULL) and computes the FK-safe
         migration order. Ids are no longer shuffled: primary keys are

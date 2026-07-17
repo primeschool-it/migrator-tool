@@ -81,22 +81,24 @@ async def prepare_database_step(
     if not project:
         return {"success": False, "error": "Project not found"}
     
-    # Connect to databases
-    source_conn = (
-        f"postgresql://{project.source_user}:{project.source_password}"
-        f"@{project.source_host}:{project.source_port}/{project.source_db}"
-    )
+    # Prepare only touches the target: it adds the x_legacy_id column and reads
+    # the target's FK catalog. The source is not opened here - requiring it would
+    # fail this step for a reason that has nothing to do with it.
     target_conn = (
         f"postgresql://{project.target_user}:{project.target_password}"
         f"@{project.target_host}:{project.target_port}/{project.target_db}"
     )
-    
-    source_db = DatabaseService(source_conn)
     target_db = DatabaseService(target_conn)
-    
-    await source_db.connect()
-    await target_db.connect()
-    
+
+    try:
+        await target_db.connect()
+    except Exception as e:
+        return {
+            "success": False,
+            "error": f"Cannot connect to target database '{project.target_db}': {e}",
+            "message": "Check the target connection in project settings.",
+        }
+
     try:
         # Get eligible tables
         result_mappings = await db.execute(
@@ -130,16 +132,14 @@ async def prepare_database_step(
         service = WorkflowService(db)
         result = await service.prepare_database(
             project_id=project_id,
-            source_db=source_db,
             target_db=target_db,
             tables_config=configs,
             dry_run=dry_run
         )
-        
+
         return result
-        
+
     finally:
-        await source_db.disconnect()
         await target_db.disconnect()
 
 
