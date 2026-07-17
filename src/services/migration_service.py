@@ -32,7 +32,7 @@ class MigrationService:
         target_table: str,
         column_mapping: Dict[str, str],  # source_col -> target_col
         defaults: Dict[str, str] = None,  # target_col -> default_value
-        id_mapping: Dict[int, int] = None,  # source_id -> target_id
+        id_mapping: Dict[str, int] = None,  # {str(target_id): source_id} - as persisted on TableMapping
         matching_columns: List[str] = None,  # Columns to match existing records (e.g., ['code', 'company_id'])
         update_existing: bool = True,
         dry_run: bool = False,
@@ -61,6 +61,7 @@ class MigrationService:
         # Check for transformation and get required source fields
         transform = None
         transform_source_fields = set()
+        transform_target_fields = set()
         if source_version and target_version:
             from src.transformations.registry import get_registry
             registry = get_registry()
@@ -69,8 +70,10 @@ class MigrationService:
             )
             if transform:
                 # Get all source fields needed by transformations
-                for field_trans in transform.get_field_transformations().values():
+                for field_name, field_trans in transform.get_field_transformations().items():
                     transform_source_fields.update(field_trans.source_fields)
+                    # BaseTransformation.transform writes results under the dict key
+                    transform_target_fields.add(field_name)
                 # Add to source_cols if not already included
                 extra_fields = []
                 for field in transform_source_fields:
@@ -240,7 +243,14 @@ class MigrationService:
             for src_col, tgt_col in column_mapping.items():
                 if tgt_col != 'id':  # Never map ID column
                     values[tgt_col] = row[src_col]
-            
+
+            # Computed fields from the transformation. These target columns have no
+            # source column to map from, so they reach `values` only via this loop.
+            # Must precede defaults so a library default cannot clobber a computed value.
+            for tgt_col in transform_target_fields:
+                if tgt_col != 'id' and tgt_col in row:
+                    values[tgt_col] = row[tgt_col]
+
             # Apply default values for columns not mapped to source
             for tgt_col, default_val in defaults.items():
                 if tgt_col != 'id' and tgt_col not in values:

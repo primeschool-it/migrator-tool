@@ -250,7 +250,7 @@ async def shuffle_table_ids(
         await target_db.disconnect()
         
         return {
-            "success": True,
+            "success": len(result.errors) == 0,
             "dry_run": dry_run,
             "table": result.table,
             "match_method": match_method,
@@ -370,18 +370,27 @@ async def prepare_database(
             source_db, target_db, configs, dry_run
         )
         
-        # Update project status (only for actual run)
-        if not dry_run:
+        # A table that errored was left half-renumbered - it is not prepared, and
+        # marking the project prepared would both lie to the operator and block the
+        # retry via the is_prepared guard above.
+        failed_results = [r for r in results if r.errors]
+        succeeded_results = [r for r in results if not r.errors]
+
+        # Update project status (only for actual run, and only if nothing failed)
+        if not dry_run and not failed_results:
             project.is_prepared = True
             project.prepared_at = datetime.now()
-            project.prepared_tables_count = len(results)
+            project.prepared_tables_count = len(succeeded_results)
             await db.commit()
-        
+
         await source_db.disconnect()
         await target_db.disconnect()
-        
+
         return {
-            "success": True,
+            "success": len(failed_results) == 0,
+            "tables_failed": [
+                {"table": r.table, "errors": r.errors} for r in failed_results
+            ],
             "dry_run": dry_run,
             "tables_processed": len(results),
             "tables_skipped": skipped_tables,
@@ -685,7 +694,10 @@ async def preview_matching(
                 'matched_count': len(matches),
                 'unmatched_target_count': len(unmatched_target),
                 'unmatched_source_count': len(unmatched_source),
-                'matches': matches[:100],
+                # Not truncated: the UI posts this list straight back as the
+                # authoritative id_mapping, so a cap here silently drops matches
+                # and every dropped source row is re-inserted as a duplicate.
+                'matches': matches,
                 'unmatched_source': unmatched_source[:50]
             }
         
@@ -749,7 +761,8 @@ async def preview_matching(
             'matched_count': len(matches),
             'unmatched_target_count': len(unmatched_target),
             'unmatched_source_count': len(unmatched_source),
-            'matches': matches[:100],  # Limit preview
+            # Not truncated - see the xml_id branch above for why.
+            'matches': matches,
             'unmatched_source': unmatched_source[:50]
         }
         

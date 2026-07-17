@@ -45,17 +45,27 @@ class IDShuffler:
     def __init__(self, target_db):
         self.target_db = target_db
         self.temp_id_counter = self.TEMP_ID_START
-    
-    async def get_next_temp_id(self) -> int:
-        """Get next available temporary ID."""
-        # Find max current temp ID
-        result = await self.target_db.fetch(
-            "SELECT MAX(id) as max_id FROM (SELECT id FROM pg_catalog.pg_tables) t WHERE id >= $1",
-            self.TEMP_ID_START
-        )
-        current_max = result[0]['max_id'] if result and result[0]['max_id'] else self.TEMP_ID_START
-        self.temp_id_counter = max(self.temp_id_counter, current_max + 1)
-        return self.temp_id_counter
+        self._temp_id_table = None
+
+    async def get_next_temp_id(self, table: str) -> int:
+        """Get next available temporary ID for `table`.
+
+        Seeds the counter once per table from the highest existing temp-range id,
+        then hands out ids locally — the previous implementation re-queried on every
+        call, which cost a round-trip per row.
+        """
+        if self._temp_id_table != table:
+            result = await self.target_db.fetch(
+                f'SELECT MAX(id) as max_id FROM "{table}" WHERE id >= $1',
+                self.TEMP_ID_START
+            )
+            current_max = result[0]['max_id'] if result and result[0]['max_id'] is not None else None
+            self.temp_id_counter = (current_max + 1) if current_max is not None else self.TEMP_ID_START
+            self._temp_id_table = table
+
+        temp_id = self.temp_id_counter
+        self.temp_id_counter += 1
+        return temp_id
     
     async def get_fk_constraints_to_table(self, table: str) -> List[Dict]:
         """Get all FK constraints that reference this table."""
@@ -148,7 +158,7 @@ class IDShuffler:
                     # 4. Move conflicting unmatched records to temp IDs
                     temp_id_map = {}  # {old_id: temp_id}
                     for conflict_id in conflicting_ids:
-                        temp_id = await self.get_next_temp_id()
+                        temp_id = await self.get_next_temp_id(table)
                         temp_id_map[conflict_id] = temp_id
                         
                         # Update the record to temp ID
@@ -165,9 +175,9 @@ class IDShuffler:
                         if old_id in temp_id_map:
                             continue
                             
-                        temp_id = await self.get_next_temp_id()
+                        temp_id = await self.get_next_temp_id(table)
                         temp_id_map[old_id] = temp_id
-                        
+
                         await self.target_db.execute(
                             f'UPDATE "{table}" SET id = $1 WHERE id = $2',
                             temp_id, old_id
