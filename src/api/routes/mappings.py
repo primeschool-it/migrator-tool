@@ -859,13 +859,18 @@ async def migrate_single_table(
     dry_run: bool = False,
     db: AsyncSession = Depends(get_db)
 ):
-    """Migrate data for a single table using clean dataframe approach."""
-    from src.services.migration_service import MigrationService, MigrationStats
-    from src.repositories.project import ProjectRepository
+    """Migrate one table.
+
+    Shares migrate_mapped_table with the full run (see migration_runner), so a
+    table migrated on its own and the same table migrated as part of "Start
+    Migration" go through identical logic.
+
+    Note this does NOT remap foreign keys - the children of this table will still
+    hold source ids until a full run's repair phase, or an explicit remap-fks.
+    """
     from src.services.database import DatabaseService
-    import time
-    
-    # Get mapping by table name
+    from src.services.table_migrator import migrate_mapped_table
+
     result = await db.execute(
         select(TableMapping).where(
             TableMapping.target_table == table_name,
@@ -875,167 +880,56 @@ async def migrate_single_table(
     mapping = result.scalar_one_or_none()
     if not mapping:
         raise HTTPException(status_code=404, detail="Mapping not found")
-    
-    if not mapping.source_table:
-        return {"error": "No source table mapped"}
-    
-    if mapping.skip:
-        return {"error": "Table is marked as skipped"}
-    
-    # Get project
-    result = await db.execute(
-        select(Project).where(Project.id == mapping.project_id)
-    )
+
+    result = await db.execute(select(Project).where(Project.id == mapping.project_id))
     project = result.scalar_one()
-    
-    start_time = time.time()
-    
+
+    source_conn = (
+        f"postgresql://{project.source_user}:{project.source_password}"
+        f"@{project.source_host}:{project.source_port}/{project.source_db}"
+    )
+    target_conn = (
+        f"postgresql://{project.target_user}:{project.target_password}"
+        f"@{project.target_host}:{project.target_port}/{project.target_db}"
+    )
+    source_db = DatabaseService(source_conn)
+    target_db = DatabaseService(target_conn)
+
     try:
-        # Connect to databases
-        source_conn = (
-            f"postgresql://{project.source_user}:{project.source_password}"
-            f"@{project.source_host}:{project.source_port}/{project.source_db}"
-        )
-        target_conn = (
-            f"postgresql://{project.target_user}:{project.target_password}"
-            f"@{project.target_host}:{project.target_port}/{project.target_db}"
-        )
-        
-        source_db = DatabaseService(source_conn)
-        target_db = DatabaseService(target_conn)
-        
         await source_db.connect()
         await target_db.connect()
-        
-        # Get column mappings (non-skipped)
-        result = await db.execute(
-            select(ColumnMapping).where(
-                ColumnMapping.table_mapping_id == mapping.id,
-                ColumnMapping.skip == False
-            )
-        )
-        col_mappings = result.scalars().all()
-        
-        # Build column mapping
-        source_to_target = {}
-        defaults = {}  # target_column -> default_value
-        
-        if col_mappings:
-            # Use existing column mappings
-            for cm in col_mappings:
-                if cm.source_column:
-                    source_to_target[cm.source_column] = cm.target_column
-                elif cm.default_value:
-                    # Column has default value but no source mapping
-                    defaults[cm.target_column] = cm.default_value
-        else:
-            # Auto-map columns based on name matching
-            source_cols_info = await source_db.get_columns(mapping.source_table)
-            target_cols_info = await target_db.get_columns(mapping.target_table)
-            
-            source_col_names = {c["column_name"] for c in source_cols_info}
-            target_col_names = {c["column_name"] for c in target_cols_info}
-            
-            # Map columns with matching names (excluding x_legacy_id)
-            for col_name in target_col_names:
-                if col_name in source_col_names and col_name != "x_legacy_id":
-                    source_to_target[col_name] = col_name
-            
-            if not source_to_target:
-                await source_db.disconnect()
-                await target_db.disconnect()
-                return {"error": "No matching columns found between source and target tables"}
-        
-        # Also apply defaults from library (for unmapped columns)
-        from defaults_library.field_defaults import defaults_library
-        lib_defaults = defaults_library.get_table_defaults(table_name)
-        for field, value in lib_defaults.items():
-            if field not in source_to_target.values() and field not in defaults:
-                defaults[field] = value
-        
-        if defaults:
-            print(f"[Migrate] Defaults for {table_name}: {defaults}")
-        
-        # Ensure x_legacy_id column exists (only for tables with 'id' column, not M2M)
-        has_id_column = False
+    except Exception as e:
         try:
-            # Check if table has an 'id' column
-            id_check = await target_db.fetch(
-                """
-                SELECT 1 FROM information_schema.columns 
-                WHERE table_name = $1 AND column_name = 'id'
-                """,
-                mapping.target_table
-            )
-            has_id_column = len(id_check) > 0
-            
-            if has_id_column:
-                await target_db.execute(
-                    f'ALTER TABLE "{mapping.target_table}" ADD COLUMN IF NOT EXISTS x_legacy_id INTEGER'
-                )
+            await source_db.disconnect()
+            await target_db.disconnect()
         except Exception:
             pass
-        
-        # Run migration using service
-        service = MigrationService()
-        stats = await service.migrate_table(
-            source_db=source_db,
-            target_db=target_db,
-            source_table=mapping.source_table,
-            target_table=mapping.target_table,
-            column_mapping=source_to_target,
-            defaults=defaults,
-            id_mapping=mapping.id_mapping or {},
-            matching_columns=mapping.matching_columns or [],
-            update_existing=True,  # Always update existing for now
-            dry_run=dry_run,
-            source_version=project.source_version,
-            target_version=project.target_version
+        return {"error": f"Could not connect: {e}"}
+
+    try:
+        res = await migrate_mapped_table(
+            db, project, mapping, source_db, target_db, dry_run=dry_run
         )
-        
+    finally:
         await source_db.disconnect()
         await target_db.disconnect()
-        
-        elapsed = round(time.time() - start_time, 2)
-        
-        # Create migration log
-        from src.models.mapping import MigrationLog
-        log = MigrationLog(
-            project_id=project.id,
-            table_name=mapping.target_table,
-            started_at=datetime.now(),
-            completed_at=datetime.now(),
-            source_rows=stats.source_count,
-            migrated_rows=stats.inserted + stats.updated,
-            status='complete' if not stats.errors else 'error',
-            error_message='; '.join(stats.errors[:5]) if stats.errors else None
-        )
-        db.add(log)
-        await db.commit()
-        
-        return {
-            'success': True,
-            'dry_run': dry_run,
-            'auto_mapped': not col_mappings,
-            'mapped_columns': len(source_to_target),
-            'elapsed_seconds': elapsed,
-            'source_count': stats.source_count,
-            'target_before': stats.target_before_count,
-            'target_after': stats.target_after_count,
-            'to_insert': stats.to_insert,
-            'to_update': stats.to_update,
-            'inserted': stats.inserted,
-            'updated': stats.updated,
-            'skipped': stats.skipped,
-            'matched_by_criteria': stats.matched_by_criteria,
-            'match_lookup_size': stats.match_lookup_size,
-            'matching_columns': mapping.matching_columns,
-            'errors': stats.errors[:10]
-        }
-        
-    except Exception as e:
-        import traceback
-        return {'error': str(e), 'traceback': traceback.format_exc()}
+
+    if res.skipped_reason:
+        return {"error": f"Table skipped: {res.skipped_reason}"}
+
+    return {
+        "success": res.ok,
+        "dry_run": dry_run,
+        "auto_mapped": res.auto_mapped,
+        "mapped_columns": res.mapped_columns,
+        "elapsed_seconds": round(res.elapsed, 2),
+        "source_count": res.source_count,
+        "inserted": res.inserted,
+        "updated": res.updated,
+        "duplicates_detected": res.duplicates_detected,
+        "matching_columns": mapping.matching_columns,
+        "errors": res.errors[:10],
+    }
 
 
 @router.get("/tables/{table_name}/suggest-rule")

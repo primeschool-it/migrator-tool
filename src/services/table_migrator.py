@@ -1,0 +1,182 @@
+"""Migrate one mapped table, end to end.
+
+This logic used to live inside the single-table endpoint, so a full run had no
+way to reuse it - which is why "Start Migration" only flipped a status flag.
+It lives here so both callers share one definition of what migrating a table
+means: build the column map, apply defaults, run the engine, log the result.
+"""
+
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy import select
+
+from src.models.mapping import ColumnMapping, MigrationLog, TableMapping
+
+
+@dataclass
+class TableResult:
+    """What happened to one table."""
+
+    table: str
+    source_table: Optional[str] = None
+    ok: bool = False
+    skipped_reason: Optional[str] = None
+    source_count: int = 0
+    inserted: int = 0
+    updated: int = 0
+    duplicates_detected: int = 0
+    mapped_columns: int = 0
+    auto_mapped: bool = False
+    elapsed: float = 0.0
+    errors: List[str] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "table": self.table,
+            "source_table": self.source_table,
+            "ok": self.ok,
+            "skipped_reason": self.skipped_reason,
+            "source_count": self.source_count,
+            "inserted": self.inserted,
+            "updated": self.updated,
+            "duplicates_detected": self.duplicates_detected,
+            "mapped_columns": self.mapped_columns,
+            "auto_mapped": self.auto_mapped,
+            "elapsed": round(self.elapsed, 2),
+            "errors": self.errors[:10],
+        }
+
+
+async def build_column_mapping(
+    db, mapping: TableMapping, source_db, target_db
+) -> Dict[str, Any]:
+    """Work out source_col -> target_col and the defaults for one table.
+
+    Falls back to matching column names when the operator has not mapped
+    anything yet. Returns {"source_to_target", "defaults", "auto_mapped"} or
+    {"error"}.
+    """
+    from defaults_library.field_defaults import defaults_library
+
+    result = await db.execute(
+        select(ColumnMapping).where(
+            ColumnMapping.table_mapping_id == mapping.id,
+            ColumnMapping.skip == False,  # noqa: E712
+        )
+    )
+    col_mappings = result.scalars().all()
+
+    source_to_target: Dict[str, str] = {}
+    defaults: Dict[str, str] = {}
+    auto_mapped = not col_mappings
+
+    if col_mappings:
+        for cm in col_mappings:
+            if cm.source_column:
+                source_to_target[cm.source_column] = cm.target_column
+            elif cm.default_value:
+                defaults[cm.target_column] = cm.default_value
+    else:
+        source_cols = {c["column_name"] for c in await source_db.get_columns(mapping.source_table)}
+        target_cols = {c["column_name"] for c in await target_db.get_columns(mapping.target_table)}
+        for col in target_cols:
+            # x_legacy_id is the engine's own bookkeeping, never mapped.
+            if col in source_cols and col != "x_legacy_id":
+                source_to_target[col] = col
+        if not source_to_target:
+            return {"error": "No matching columns found between source and target tables"}
+
+    # Library defaults only fill columns nothing else supplies.
+    for field_name, value in defaults_library.get_table_defaults(mapping.target_table).items():
+        if field_name not in source_to_target.values() and field_name not in defaults:
+            defaults[field_name] = value
+
+    return {
+        "source_to_target": source_to_target,
+        "defaults": defaults,
+        "auto_mapped": auto_mapped,
+    }
+
+
+async def migrate_mapped_table(
+    db,
+    project,
+    mapping: TableMapping,
+    source_db,
+    target_db,
+    dry_run: bool = False,
+    write_log: bool = True,
+) -> TableResult:
+    """Migrate a single mapped table. Never raises - failures land in the result.
+
+    A full run must not stop because one table failed, and the caller needs the
+    reason for every table, so errors are returned rather than thrown.
+    """
+    from src.services.migration_service import MigrationService
+
+    res = TableResult(table=mapping.target_table, source_table=mapping.source_table)
+    started = time.time()
+
+    if mapping.skip:
+        res.skipped_reason = "marked as skipped"
+        return res
+    if not mapping.source_table:
+        res.skipped_reason = "no source table mapped"
+        return res
+
+    try:
+        built = await build_column_mapping(db, mapping, source_db, target_db)
+        if "error" in built:
+            res.errors.append(built["error"])
+            res.elapsed = time.time() - started
+            return res
+
+        res.mapped_columns = len(built["source_to_target"])
+        res.auto_mapped = built["auto_mapped"]
+
+        stats = await MigrationService().migrate_table(
+            source_db=source_db,
+            target_db=target_db,
+            source_table=mapping.source_table,
+            target_table=mapping.target_table,
+            column_mapping=built["source_to_target"],
+            defaults=built["defaults"],
+            id_mapping=mapping.id_mapping or {},
+            matching_columns=mapping.matching_columns or [],
+            update_existing=True,
+            dry_run=dry_run,
+            source_version=project.source_version,
+            target_version=project.target_version,
+        )
+
+        res.source_count = stats.source_count
+        res.inserted = stats.inserted
+        res.updated = stats.updated
+        res.duplicates_detected = stats.duplicates_detected
+        res.errors = list(stats.errors)
+        res.ok = not stats.errors
+
+    except Exception as e:  # noqa: BLE001 - one bad table must not kill the run
+        res.errors.append(str(e))
+
+    res.elapsed = time.time() - started
+
+    if write_log and not dry_run:
+        db.add(
+            MigrationLog(
+                project_id=project.id,
+                table_name=mapping.target_table,
+                started_at=datetime.fromtimestamp(started),
+                completed_at=datetime.now(),
+                source_rows=res.source_count,
+                migrated_rows=res.inserted + res.updated,
+                status="complete" if res.ok else "error",
+                error_message="; ".join(res.errors[:5]) if res.errors else None,
+            )
+        )
+        await db.commit()
+
+    return res

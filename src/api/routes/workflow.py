@@ -183,12 +183,105 @@ async def prepare_database_step(
 @router.post("/projects/{project_id}/start-migration")
 async def start_migration_step(
     project_id: int,
+    background_tasks: BackgroundTasks,
+    dry_run: bool = False,
     db: AsyncSession = Depends(get_db)
 ):
-    """Step 3: Mark migration as started."""
-    service = WorkflowService(db)
-    result = await service.start_migration(project_id)
-    return result
+    """
+    Step 3: Run the migration - load every mapped table, then repair foreign keys.
+
+    Previously this only set the workflow status to MIGRATING and returned
+    "Migration started", which migrated nothing and showed nothing.
+
+    Returns an operation_id; poll GET /api/operations/{operation_id}.
+    """
+    result = await db.execute(select(Project).where(Project.id == project_id))
+    project = result.scalar_one_or_none()
+    if not project:
+        return {"success": False, "error": "Project not found"}
+
+    source_conn = (
+        f"postgresql://{project.source_user}:{project.source_password}"
+        f"@{project.source_host}:{project.source_port}/{project.source_db}"
+    )
+    target_conn = (
+        f"postgresql://{project.target_user}:{project.target_password}"
+        f"@{project.target_host}:{project.target_port}/{project.target_db}"
+    )
+    source_name, target_name = project.source_db, project.target_db
+
+    async def work(progress, bg_db):
+        from src.services.migration_runner import run_migration
+
+        source_db = DatabaseService(source_conn)
+        target_db = DatabaseService(target_conn)
+
+        msg = f"Connecting to source '{source_name}'"
+        progress.add_step(msg, "running")
+        progress.set_status("running", msg)
+        try:
+            await source_db.connect()
+        except Exception as e:
+            progress.set_error(f"Cannot connect to source database '{source_name}': {e}")
+            return
+        progress.update_step(msg, "complete")
+
+        msg = f"Connecting to target '{target_name}'"
+        progress.add_step(msg, "running")
+        progress.set_status("running", msg)
+        try:
+            await target_db.connect()
+        except Exception as e:
+            await source_db.disconnect()
+            progress.set_error(f"Cannot connect to target database '{target_name}': {e}")
+            return
+        progress.update_step(msg, "complete")
+
+        service = WorkflowService(bg_db)
+        try:
+            if not dry_run:
+                await service.start_migration(project_id)
+
+            proj = await service._get_project(project_id)
+            out = await run_migration(
+                bg_db, proj, source_db, target_db,
+                dry_run=dry_run, progress=progress, workflow_service=service,
+            )
+
+            payload = out.to_dict()
+            payload["dry_run"] = dry_run
+            progress.set_result(payload)
+
+            if not dry_run:
+                await service.complete_migration(project_id)
+
+            summary = (
+                f"{payload['tables_loaded']} tables loaded, "
+                f"{payload['rows_inserted']} rows inserted, "
+                f"{payload['rows_updated']} updated, "
+                f"{payload['fks_rewritten']} FK values repaired"
+            )
+            if payload["tables_failed"]:
+                summary += f" - {payload['tables_failed']} table(s) FAILED"
+            if payload["unmapped_fk_rows"]:
+                summary += (
+                    f" - {payload['unmapped_fk_rows']} row(s) reference a parent "
+                    f"that was never migrated"
+                )
+            progress.percent = 100
+            progress.set_status("complete", summary)
+        except Exception as e:
+            progress.set_error(str(e))
+        finally:
+            await source_db.disconnect()
+            await target_db.disconnect()
+
+    return start_operation(
+        background_tasks,
+        f"migrate-{project_id}",
+        work,
+        start_message="Dry run..." if dry_run else "Migrating...",
+    )
 
 
 @router.post("/projects/{project_id}/complete")
