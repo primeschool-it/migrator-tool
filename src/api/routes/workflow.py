@@ -1,8 +1,6 @@
 """Migration workflow API routes."""
 
 from typing import Optional, List
-from uuid import uuid4
-
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -12,7 +10,7 @@ from src.models.project import Project
 from src.models.mapping import TableMapping
 from src.services.workflow_service import WorkflowService
 from src.services.database import DatabaseService
-from src.core.progress import create_progress, get_progress
+from src.core.operations import start_operation
 
 router = APIRouter(tags=["workflow"])
 
@@ -42,9 +40,7 @@ async def create_database_step(
     drops must be the configured one and nothing else; taking it as a parameter
     means a stale page or a bad link can destroy the wrong database.
 
-    Returns immediately with an operation_id; poll
-    GET /api/workflow/operations/{operation_id} for progress. Copying a template
-    database is slow enough that a blocking request just looks frozen.
+    Returns an operation_id; poll GET /api/operations/{operation_id}.
     """
     result = await db.execute(select(Project).where(Project.id == project_id))
     project = result.scalar_one_or_none()
@@ -61,132 +57,127 @@ async def create_database_step(
             "message": "Set the target database in project settings.",
         }
 
-    operation_id = f"create-db-{project_id}-{uuid4().hex[:8]}"
-    tracker = create_progress(operation_id)
-    tracker.set_status("pending", "Queued...")
-
     pg_host = project.target_host
     pg_port = project.target_port
     pg_user = project.pg_superuser or project.target_user
     pg_password = project.pg_superpass or project.target_password
 
-    async def run():
-        # A fresh session: the request-scoped one from Depends(get_db) is closed
-        # as soon as the response is sent, which is before this task runs.
-        from src.db.session import get_db_context
+    async def work(progress, bg_db):
+        service = WorkflowService(bg_db)
+        outcome = await service.create_database_from_template(
+            project_id=project_id,
+            target_db_name=target_db_name,
+            template_db_name=template_db,
+            pg_host=pg_host,
+            pg_port=pg_port,
+            pg_user=pg_user,
+            pg_password=pg_password,
+            progress=progress,
+        )
+        if not outcome.get("success"):
+            # The service records the error on the tracker; don't mask it.
+            if progress.status != "error":
+                progress.set_error(outcome.get("error", "Failed"))
+            return
+        progress.set_result(outcome)
 
-        try:
-            async with get_db_context() as bg_db:
-                service = WorkflowService(bg_db)
-                await service.create_database_from_template(
-                    project_id=project_id,
-                    target_db_name=target_db_name,
-                    template_db_name=template_db or None,
-                    pg_host=pg_host,
-                    pg_port=pg_port,
-                    pg_user=pg_user,
-                    pg_password=pg_password,
-                    progress=tracker,
-                )
-        except Exception as e:
-            tracker.set_error(str(e))
-
-    background_tasks.add_task(run)
-
-    return {
-        "success": True,
-        "started": True,
-        "operation_id": operation_id,
-        "message": f"Creating database '{target_db_name}'...",
-    }
-
-
-@router.get("/operations/{operation_id}")
-async def get_operation_progress(operation_id: str):
-    """Poll progress of a long-running workflow operation."""
-    tracker = get_progress(operation_id)
-    if not tracker:
-        raise HTTPException(status_code=404, detail="Unknown operation")
-    return tracker.to_dict()
+    return start_operation(
+        background_tasks,
+        f"create-db-{project_id}",
+        work,
+        start_message=f"Creating database '{target_db_name}'...",
+    )
 
 
 @router.post("/projects/{project_id}/prepare")
 async def prepare_database_step(
     project_id: int,
+    background_tasks: BackgroundTasks,
     dry_run: bool = False,
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Step 2: Prepare database - add x_legacy_id tracking and compute FK-safe order.
+    Step 2: Prepare the target - add x_legacy_id tracking and compute FK-safe order.
+
+    Runs in the background like create-database: this ALTERs every table in the
+    database, which is hundreds of statements and not something to block on.
+    Returns an operation_id; poll GET /api/operations/{operation_id}.
     """
-    # Get project
-    result = await db.execute(
-        select(Project).where(Project.id == project_id)
-    )
+    result = await db.execute(select(Project).where(Project.id == project_id))
     project = result.scalar_one_or_none()
     if not project:
         return {"success": False, "error": "Project not found"}
-    
-    # Prepare only touches the target: it adds the x_legacy_id column and reads
-    # the target's FK catalog. The source is not opened here - requiring it would
-    # fail this step for a reason that has nothing to do with it.
+
+    result_mappings = await db.execute(
+        select(TableMapping)
+        .where(
+            TableMapping.project_id == project_id,
+            TableMapping.skip == False,
+            TableMapping.source_table != None,
+            TableMapping.source_table != '',
+        )
+    )
+    mappings = result_mappings.scalars().all()
+    if not mappings:
+        return {
+            "success": False,
+            "error": "No tables mapped to a source table",
+            "message": "Go to table mappings and pick a source table for the tables you want to migrate",
+        }
+
+    configs = [
+        {
+            "table": m.target_table,
+            "source_table": m.source_table,
+            "matching_columns": m.matching_columns,
+        }
+        for m in mappings
+    ]
+
     target_conn = (
         f"postgresql://{project.target_user}:{project.target_password}"
         f"@{project.target_host}:{project.target_port}/{project.target_db}"
     )
-    target_db = DatabaseService(target_conn)
 
-    try:
-        await target_db.connect()
-    except Exception as e:
-        return {
-            "success": False,
-            "error": f"Cannot connect to target database '{project.target_db}': {e}",
-            "message": "Check the target connection in project settings.",
-        }
-
-    try:
-        # Get eligible tables
-        result_mappings = await db.execute(
-            select(TableMapping)
-            .where(
-                TableMapping.project_id == project_id,
-                TableMapping.skip == False,
-                TableMapping.source_table != None,
-                TableMapping.source_table != '',
+    async def work(progress, bg_db):
+        # Prepare only touches the target: it adds x_legacy_id and reads the
+        # target's FK catalog. The source is never opened here.
+        msg = f"Connecting to target '{project.target_db}'"
+        progress.add_step(msg, "running")
+        progress.set_status("running", msg)
+        target_db = DatabaseService(target_conn)
+        try:
+            await target_db.connect()
+        except Exception as e:
+            progress.set_error(
+                f"Cannot connect to target database '{project.target_db}': {e}"
             )
-        )
-        mappings = result_mappings.scalars().all()
+            return
+        progress.update_step(msg, "complete")
 
-        if not mappings:
-            return {
-                "success": False,
-                "error": "No tables mapped to a source table",
-                "message": "Go to table mappings and pick a source table for the tables you want to migrate"
-            }
-        
-        # Build configs
-        configs = []
-        for mapping in mappings:
-            configs.append({
-                'table': mapping.target_table,
-                'source_table': mapping.source_table,
-                'matching_columns': mapping.matching_columns
-            })
-        
-        # Use workflow service
-        service = WorkflowService(db)
-        result = await service.prepare_database(
-            project_id=project_id,
-            target_db=target_db,
-            tables_config=configs,
-            dry_run=dry_run
-        )
+        try:
+            service = WorkflowService(bg_db)
+            outcome = await service.prepare_database(
+                project_id=project_id,
+                target_db=target_db,
+                tables_config=configs,
+                dry_run=dry_run,
+                progress=progress,
+            )
+            if not outcome.get("success"):
+                if progress.status != "error":
+                    progress.set_error(outcome.get("error", "Failed"))
+                return
+            progress.set_result(outcome)
+        finally:
+            await target_db.disconnect()
 
-        return result
-
-    finally:
-        await target_db.disconnect()
+    return start_operation(
+        background_tasks,
+        f"prepare-{project_id}",
+        work,
+        start_message="Preparing database..." if not dry_run else "Analyzing...",
+    )
 
 
 @router.post("/projects/{project_id}/start-migration")

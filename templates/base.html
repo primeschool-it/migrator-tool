@@ -69,6 +69,72 @@
         document.body.addEventListener('htmx:responseError', (evt) => {
             showToast('Error: ' + evt.detail.error, 'error');
         });
+
+        // --- Background operations -------------------------------------------
+        // Long jobs (create database, prepare, migrate) return an operation_id
+        // and report progress at /api/operations/{id}. Start one and follow it
+        // to completion; resolves {ok, message, result} — it never throws.
+        //
+        //   const r = await trackOperation('/api/workflow/projects/1/prepare', {
+        //       onLog:      (msg, status) => log(msg),
+        //       onProgress: (pct, msg)    => bar(pct, msg),
+        //   });
+        async function trackOperation(startUrl, opts = {}) {
+            const onLog = opts.onLog || (() => {});
+            const onProgress = opts.onProgress || (() => {});
+            const pollMs = opts.pollMs || 500;
+
+            let data;
+            try {
+                const res = await fetch(startUrl, {method: 'POST'});
+                data = await res.json();
+            } catch (e) {
+                return {ok: false, message: e.message};
+            }
+
+            // Failed before starting (bad config, nothing to do): no operation to poll.
+            if (!data.success || !data.operation_id) {
+                return {ok: false, message: data.error || data.warning || 'Could not start', data};
+            }
+
+            const seen = new Set();
+            for (;;) {
+                await new Promise(r => setTimeout(r, pollMs));
+                let prog;
+                try {
+                    const res = await fetch(`/api/operations/${data.operation_id}`);
+                    if (!res.ok) return {ok: false, message: 'Lost track of the operation'};
+                    prog = await res.json();
+                } catch (e) {
+                    return {ok: false, message: e.message};
+                }
+
+                for (const s of prog.steps || []) {
+                    if (!seen.has(s.message)) { seen.add(s.message); onLog(s.message, s.status); }
+                }
+                onProgress(prog.percent || 0, prog.message || prog.current_step || '');
+
+                if (prog.status === 'complete') {
+                    return {ok: true, message: prog.message, result: prog.result || {}};
+                }
+                if (prog.status === 'error') {
+                    return {ok: false, message: prog.error || 'Failed', result: prog.result || {}};
+                }
+            }
+        }
+
+        // Desktop notification for jobs long enough that the user tabbed away.
+        // Best-effort: the on-page banner is always the real signal.
+        function notify(title, body) {
+            try {
+                if (!('Notification' in window)) return;
+                const show = () => new Notification(title, {body: (body || '').slice(0, 180)});
+                if (Notification.permission === 'granted') show();
+                else if (Notification.permission !== 'denied') {
+                    Notification.requestPermission().then(p => { if (p === 'granted') show(); });
+                }
+            } catch (e) { /* never a failure path */ }
+        }
     </script>
 </body>
 </html>

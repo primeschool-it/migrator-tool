@@ -24,6 +24,7 @@ class ProgressTracker:
     percent: int = 0
     message: str = ""
     error: Optional[str] = None
+    result: Optional[dict] = None  # operation-specific payload for the caller
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     
@@ -50,6 +51,11 @@ class ProgressTracker:
             self.message = message
         self.updated_at = time.time()
         
+    def set_result(self, result: dict):
+        """Attach the operation's return value for the poller to pick up."""
+        self.result = result
+        self.updated_at = time.time()
+
     def set_error(self, error: str):
         """Set error state.
 
@@ -80,6 +86,7 @@ class ProgressTracker:
             "percent": self.percent,
             "message": self.message,
             "error": self.error,
+            "result": self.result,
         }
 
 

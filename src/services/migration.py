@@ -474,8 +474,15 @@ class PrepareDatabaseService:
             if conn:
                 await conn.close()
     
-    async def create_legacy_id_columns(self) -> None:
-        """Create x_legacy_id columns for key mapping."""
+    async def create_legacy_id_columns(
+        self, percent_start: int = 70, percent_end: int = 100
+    ) -> None:
+        """Add the x_legacy_id tracking column to every table with an id.
+
+        percent_start/percent_end bound the progress this reports, so a caller
+        that runs this as one stage of a bigger job and a caller that runs it
+        alone can both show a sensible bar.
+        """
         logger.info("Creating x_legacy_id columns")
         
         if self.progress:
@@ -570,8 +577,10 @@ class PrepareDatabaseService:
                     if processed % 50 == 0:
                         logger.info(f"Progress: {processed}/{total_tables} tables processed")
                         if self.progress:
-                            percent = 70 + int((processed / total_tables) * 30)  # 70-100% range
-                            self.progress.percent = percent
+                            span = max(percent_end - percent_start, 0)
+                            self.progress.percent = percent_start + int(
+                                (processed / total_tables) * span
+                            )
                             self.progress.set_status("running", f"Processed {processed}/{total_tables} tables...")
                     
                 except Exception as e:

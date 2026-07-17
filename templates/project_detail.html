@@ -120,6 +120,16 @@
                                     Prepare Database
                                 </button>
                             </div>
+                            <!-- Progress -->
+                            <div id="prepare-progress" class="mt-3 hidden">
+                                <div class="flex justify-between text-xs text-slate-600 mb-1">
+                                    <span id="prepare-progress-label">Starting...</span>
+                                    <span id="prepare-progress-percent">0%</span>
+                                </div>
+                                <div class="w-full bg-slate-200 rounded-full h-2">
+                                    <div id="prepare-progress-bar" class="bg-purple-600 h-2 rounded-full transition-all duration-300" style="width: 0%"></div>
+                                </div>
+                            </div>
                             <!-- Log area -->
                             <div id="prepare-log" class="hidden mt-3 bg-white border border-slate-200 rounded p-3 font-mono text-xs text-slate-700 max-h-32 overflow-y-auto">
                             </div>
@@ -341,88 +351,53 @@ async function createTargetDatabase() {
     const btn = document.getElementById('create-db-btn');
     btn.disabled = true;
     btn.textContent = 'Working...';
-    
+
     const logDiv = document.getElementById('setup-log');
     const logContent = logDiv.querySelector('div');
     logDiv.classList.remove('hidden');
     logContent.innerHTML = '';
-    
     const log = (msg) => {
         logContent.innerHTML += `[${new Date().toLocaleTimeString()}] ${msg}\n`;
         logContent.scrollTop = logContent.scrollHeight;
     };
-    
+
     const bar = document.getElementById('setup-progress-bar');
-    const barWrap = document.getElementById('setup-progress');
-    const pct = document.getElementById('setup-progress-percent');
-    const label = document.getElementById('setup-progress-label');
     const okBox = document.getElementById('setup-success');
     const errBox = document.getElementById('setup-error');
-
     okBox.classList.add('hidden');
     errBox.classList.add('hidden');
-    barWrap.classList.remove('hidden');
-    bar.style.width = '0%';
+    document.getElementById('setup-progress').classList.remove('hidden');
     bar.className = 'bg-indigo-600 h-2 rounded-full transition-all duration-300';
+    bar.style.width = '0%';
 
-    const setProgress = (percent, message) => {
-        bar.style.width = `${percent}%`;
-        pct.textContent = `${percent}%`;
-        label.textContent = message || '';
+    const setProgress = (pct, msg) => {
+        bar.style.width = `${pct}%`;
+        document.getElementById('setup-progress-percent').textContent = `${pct}%`;
+        document.getElementById('setup-progress-label').textContent = msg || '';
     };
 
-    const finish = (ok, message) => {
-        btn.disabled = false;
-        btn.textContent = 'Create / Recreate Database';
-        bar.className = `${ok ? 'bg-green-600' : 'bg-red-600'} h-2 rounded-full transition-all duration-300`;
-        if (ok) {
-            setProgress(100, 'Done');
-            document.getElementById('setup-success-message').textContent = message;
-            okBox.classList.remove('hidden');
-            notify('Database ready', message);
-            setTimeout(() => loadProjectStatus(), 300);
-        } else {
-            document.getElementById('setup-error-message').textContent = message;
-            errBox.classList.remove('hidden');
-            notify('Database creation failed', message);
-        }
-    };
+    // Target/template come from the project config server-side - this DROPs the
+    // target, so the page must not get to say which database that is.
+    const r = await trackOperation(`/api/workflow/projects/{{ project.id }}/create-database`, {
+        onLog: log,
+        onProgress: setProgress,
+    });
 
-    try {
-        setProgress(0, 'Starting...');
-        log('Starting...');
-        // Names come from the project config server-side - this DROPs the target,
-        // so the page must not get to say which database that is.
-        const url = `/api/workflow/projects/{{ project.id }}/create-database`;
-        const response = await fetch(url, {method: 'POST'});
-        const data = await response.json();
+    btn.disabled = false;
+    btn.textContent = 'Create / Recreate Database';
+    bar.className = `${r.ok ? 'bg-green-600' : 'bg-red-600'} h-2 rounded-full transition-all duration-300`;
 
-        if (!data.success || !data.operation_id) {
-            finish(false, data.error || 'Could not start');
-            log('ERROR: ' + (data.error || 'Unknown'));
-            return;
-        }
-
-        // The work runs in the background so a big template copy doesn't look
-        // frozen; poll until it reports complete or error.
-        const seen = new Set();
-        for (;;) {
-            await new Promise(r => setTimeout(r, 500));
-            const p = await fetch(`/api/workflow/operations/${data.operation_id}`);
-            if (!p.ok) { finish(false, 'Lost track of the operation'); return; }
-            const prog = await p.json();
-
-            for (const s of prog.steps || []) {
-                if (!seen.has(s.message)) { seen.add(s.message); log(s.message); }
-            }
-            setProgress(prog.percent || 0, prog.message || prog.current_step || '');
-
-            if (prog.status === 'complete') { finish(true, prog.message || 'Database ready'); return; }
-            if (prog.status === 'error')    { log('ERROR: ' + prog.error); finish(false, prog.error || 'Failed'); return; }
-        }
-    } catch (e) {
-        log('ERROR: ' + e.message);
-        finish(false, e.message);
+    if (r.ok) {
+        setProgress(100, 'Done');
+        document.getElementById('setup-success-message').textContent = r.message;
+        okBox.classList.remove('hidden');
+        notify('Database ready', r.message);
+        setTimeout(() => loadProjectStatus(), 300);
+    } else {
+        log('ERROR: ' + r.message);
+        document.getElementById('setup-error-message').textContent = r.message;
+        errBox.classList.remove('hidden');
+        notify('Database creation failed', r.message);
     }
 }
 
@@ -446,43 +421,65 @@ async function prepareDatabase(dryRun) {
     const originalText = btn.textContent;
     btn.disabled = true;
     btn.textContent = dryRun ? 'Analyzing...' : 'Preparing...';
-    
+
     const logEl = document.getElementById('prepare-log');
     logEl.classList.remove('hidden');
     logEl.innerHTML = '';
-    
     const log = (msg) => {
         logEl.innerHTML += `<div class="text-slate-600">[${new Date().toLocaleTimeString()}] ${msg}</div>`;
         logEl.scrollTop = logEl.scrollHeight;
     };
-    
-    try {
-        log('Starting...');
-        const response = await fetch(`/api/workflow/projects/{{ project.id }}/prepare?dry_run=${dryRun}`, {method: 'POST'});
-        const data = await response.json();
-        
-        if (data.success) {
-            log(`Prepared ${data.tables_processed} tables with x_legacy_id tracking.`);
-            const order = data.migration_order || [];
-            const cycles = data.circular_dependencies || [];
-            if (order.length) {
-                log(`Migration order (parents first): ${order.join(' → ')}`);
-            }
-            for (const cycle of cycles) {
-                log(`Circular FKs: ${cycle.join(' ↔ ')} — needs a second remap pass after loading`);
-            }
-            if (dryRun) log('Dry run — nothing was written.');
-        } else {
-            log('ERROR: ' + data.error);
-            if (data.message) log(data.message);
+
+    const okBox = document.getElementById('prepare-success');
+    const errBox = document.getElementById('prepare-error');
+    const bar = document.getElementById('prepare-progress-bar');
+    okBox.classList.add('hidden');
+    errBox.classList.add('hidden');
+    document.getElementById('prepare-progress').classList.remove('hidden');
+    bar.className = 'bg-purple-600 h-2 rounded-full transition-all duration-300';
+    bar.style.width = '0%';
+
+    const setProgress = (pct, msg) => {
+        bar.style.width = `${pct}%`;
+        document.getElementById('prepare-progress-percent').textContent = `${pct}%`;
+        document.getElementById('prepare-progress-label').textContent = msg || '';
+    };
+
+    const r = await trackOperation(
+        `/api/workflow/projects/{{ project.id }}/prepare?dry_run=${dryRun}`,
+        {onLog: log, onProgress: setProgress}
+    );
+
+    btn.disabled = false;
+    btn.textContent = originalText;
+    bar.className = `${r.ok ? 'bg-green-600' : 'bg-red-600'} h-2 rounded-full transition-all duration-300`;
+
+    if (r.ok) {
+        setProgress(100, 'Done');
+        const order = (r.result && r.result.migration_order) || [];
+        const cycles = (r.result && r.result.circular_dependencies) || [];
+        if (order.length) {
+            // Parents first: a child's FKs are remapped from its parent's
+            // x_legacy_id map, which has to exist before the child is loaded.
+            log(`Migration order (parents first): ${order.join(' → ')}`);
         }
-    } catch (e) {
-        log('ERROR: ' + e.message);
-    } finally {
-        btn.disabled = false;
-        btn.textContent = originalText;
+        for (const cycle of cycles) {
+            log(`Circular FKs: ${cycle.join(' ↔ ')} — needs a second remap pass after loading`);
+        }
+        if (dryRun) log('Dry run — nothing was written.');
+        document.getElementById('prepare-success-message').textContent = r.message ||
+            (dryRun ? 'Dry run complete.' : 'Database prepared.');
+        okBox.classList.remove('hidden');
+        notify(dryRun ? 'Dry run complete' : 'Database prepared', r.message || '');
+        setTimeout(() => loadProjectStatus(), 300);
+    } else {
+        log('ERROR: ' + r.message);
+        document.getElementById('prepare-error-message').textContent = r.message;
+        errBox.classList.remove('hidden');
+        notify('Prepare failed', r.message);
     }
 }
+
 
 async function startMigration() {
     const logEl = document.getElementById('migrate-log');

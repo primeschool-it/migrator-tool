@@ -197,17 +197,19 @@ class WorkflowService:
         project_id: int,
         target_db,
         tables_config: List[Dict[str, Any]],
-        dry_run: bool = False
+        dry_run: bool = False,
+        progress=None,
     ) -> Dict[str, Any]:
         """
         Step 2: Prepare the target database. Does not touch the source.
 
         Adds the x_legacy_id tracking column (left NULL) and computes the FK-safe
-        migration order. Ids are no longer shuffled: primary keys are
-        project-specific and the target already holds template rows, so source
-        ids cannot be reserved. Rows get fresh ids and are tied back to their
-        origin via x_legacy_id, with FKs remapped from that map after each parent
-        is migrated.
+        migration order. Ids are not shuffled: primary keys are project-specific
+        and the target already holds template rows, so source ids cannot be
+        reserved. Rows get fresh ids, are tied back to their origin via
+        x_legacy_id, and their children's FKs are remapped from that map.
+
+        Reports through `progress` if given - this ALTERs every table.
         """
         from src.services.fk_graph import fetch_foreign_keys, migration_order
         from src.services.migration import PrepareDatabaseService
@@ -215,35 +217,83 @@ class WorkflowService:
         workflow = await self.get_or_create_workflow(project_id)
         tables = [c['table'] for c in tables_config]
 
+        def step(message: str, percent: int):
+            if progress:
+                progress.add_step(message, "running")
+                progress.percent = percent
+                progress.set_status("running", message)
+
+        def done(message: str):
+            if progress:
+                progress.update_step(message, "complete")
+
         try:
+            msg = "Reading foreign keys from the target catalog"
+            step(msg, 10)
             fks = await fetch_foreign_keys(target_db)
+            done(msg)
+
+            msg = f"Working out migration order for {len(tables)} tables"
+            step(msg, 20)
             order, cycles = migration_order(fks, tables=set(tables))
+            done(msg)
 
-            if not dry_run:
-                project = await self._get_project(project_id)
-                prep = PrepareDatabaseService(
-                    project,
-                    superuser=project.pg_superuser or project.target_user,
-                    superpass=project.pg_superpass or project.target_password,
-                )
-                await prep.create_legacy_id_columns()
+            if dry_run:
+                if progress:
+                    progress.percent = 100
+                    progress.set_status(
+                        "complete", f"Dry run: would prepare {len(tables)} tables"
+                    )
+                return {
+                    "success": True,
+                    "dry_run": True,
+                    "tables_processed": len(tables),
+                    "tables": order,
+                    "migration_order": order,
+                    "circular_dependencies": cycles,
+                }
 
-                workflow.current_step = MigrationStep.DB_PREPARED
-                workflow.db_prepared_at = datetime.now()
-                workflow.prepared_tables = order
-                workflow.total_tables = len(tables_config)
-                await self.db.commit()
+            project = await self._get_project(project_id)
+            msg = "Adding x_legacy_id tracking column to every table"
+            step(msg, 30)
+            prep = PrepareDatabaseService(
+                project,
+                superuser=project.pg_superuser or project.target_user,
+                superpass=project.pg_superpass or project.target_password,
+                progress_tracker=progress,
+            )
+            await prep.create_legacy_id_columns(percent_start=30, percent_end=95)
+            done(msg)
+
+            msg = "Recording workflow state"
+            step(msg, 95)
+            workflow.current_step = MigrationStep.DB_PREPARED
+            workflow.db_prepared_at = datetime.now()
+            workflow.prepared_tables = order
+            workflow.total_tables = len(tables_config)
+            await self.db.commit()
+            done(msg)
+
+            final = f"Prepared {len(tables)} tables with x_legacy_id tracking"
+            if cycles:
+                final += f" ({len(cycles)} circular FK group(s) need a second remap pass)"
+            if progress:
+                progress.percent = 100
+                progress.set_status("complete", final)
 
             return {
                 "success": True,
-                "dry_run": dry_run,
+                "dry_run": False,
                 "tables_processed": len(tables),
                 "tables": order,
                 "migration_order": order,
                 "circular_dependencies": cycles,
+                "message": final,
             }
 
         except Exception as e:
+            if progress:
+                progress.set_error(str(e))
             workflow.last_error = str(e)
             workflow.last_error_step = MigrationStep.DB_PREPARED
             await self.db.commit()
