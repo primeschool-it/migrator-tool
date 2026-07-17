@@ -50,83 +50,148 @@ class WorkflowService:
         pg_host: str = "localhost",
         pg_port: int = 5432,
         pg_user: str = "postgres",
-        pg_password: str = ""
+        pg_password: str = "",
+        progress=None,
     ) -> Dict[str, Any]:
         """
-        Step 1: Create target database from template.
-        
-        If database exists, it will be dropped and recreated.
-        
-        Args:
-            target_db_name: Name for the new database
-            template_db_name: Template database (None for empty DB)
+        Step 1: Create the target database, optionally from a template.
+
+        Always drops and recreates - the operator asked for a fresh database.
+
+        Reports progress through `progress` (a ProgressTracker) if given: this
+        drops and copies a whole database and can take a while, so the UI needs
+        to show what is happening rather than freezing on one log line.
         """
         workflow = await self.get_or_create_workflow(project_id)
-        
-        # ALWAYS drop and recreate the database
-        # Workflow state doesn't matter - user wants fresh DB
-        was_recreated = False
-        
+
+        def step(message: str, percent: int):
+            if progress:
+                progress.add_step(message, "running")
+                progress.percent = percent
+                progress.set_status("running", message)
+
+        def done(message: str):
+            if progress:
+                progress.update_step(message, "complete")
+
+        conn = None
         try:
-            # Connect to postgres to create DB
+            msg = f"Connecting to PostgreSQL at {pg_host}:{pg_port}"
+            step(msg, 5)
             conn = await asyncpg.connect(
                 host=pg_host,
                 port=pg_port,
                 user=pg_user,
                 password=pg_password,
-                database="postgres"
+                database="postgres",
+                timeout=30,
             )
-            
-            # Check if target DB exists - always drop and recreate
-            existing = await conn.fetch(
-                "SELECT 1 FROM pg_database WHERE datname = $1",
-                target_db_name
-            )
-            
-            if existing:
-                # Terminate existing connections and drop
-                await conn.execute(
-                    f"""
-                    SELECT pg_terminate_backend(pid) 
-                    FROM pg_stat_activity 
-                    WHERE datname = '{target_db_name}' AND pid != pg_backend_pid()
-                    """
-                )
-                await conn.execute(f'DROP DATABASE "{target_db_name}"')
-            
-            # Create database
+            done(msg)
+
+            # Fail early with a clear message: CREATE DATABASE ... TEMPLATE on a
+            # missing template gives a cryptic error, and the template is the
+            # single most common thing to get wrong.
             if template_db_name:
-                # From template
+                msg = f"Checking template database '{template_db_name}'"
+                step(msg, 15)
+                template_exists = await conn.fetchval(
+                    "SELECT 1 FROM pg_database WHERE datname = $1", template_db_name
+                )
+                if not template_exists:
+                    raise Exception(
+                        f"Template database '{template_db_name}' does not exist on "
+                        f"{pg_host}:{pg_port}. Check the template setting in project settings."
+                    )
+                done(msg)
+
+            msg = f"Checking whether '{target_db_name}' already exists"
+            step(msg, 25)
+            existing = await conn.fetchval(
+                "SELECT 1 FROM pg_database WHERE datname = $1", target_db_name
+            )
+            done(msg)
+            was_recreated = bool(existing)
+
+            if existing:
+                msg = f"Disconnecting other sessions from '{target_db_name}'"
+                step(msg, 35)
+                terminated = await conn.fetch(
+                    """
+                    SELECT pg_terminate_backend(pid)
+                    FROM pg_stat_activity
+                    WHERE datname = $1 AND pid <> pg_backend_pid()
+                    """,
+                    target_db_name,
+                )
+                done(msg)
+
+                msg = f"Dropping existing database '{target_db_name}'"
+                step(msg, 45)
+                if progress and terminated:
+                    progress.set_status(
+                        "running", f"{msg} ({len(terminated)} session(s) disconnected)"
+                    )
+                # FORCE so a reconnecting client cannot block the drop.
+                await conn.execute(f'DROP DATABASE "{target_db_name}" WITH (FORCE)')
+                done(msg)
+
+            if template_db_name:
+                msg = f"Copying '{template_db_name}' into '{target_db_name}'"
+                step(msg, 60)
+                if progress:
+                    progress.set_status(
+                        "running", f"{msg} - this can take a while for a large template"
+                    )
                 await conn.execute(
                     f'CREATE DATABASE "{target_db_name}" TEMPLATE "{template_db_name}"'
                 )
+                done(msg)
             else:
-                # Empty database
+                msg = f"Creating empty database '{target_db_name}'"
+                step(msg, 60)
                 await conn.execute(f'CREATE DATABASE "{target_db_name}"')
-            
-            await conn.close()
-            
-            # Update workflow - set directly, no state machine checks
+                done(msg)
+
+            msg = "Recording workflow state"
+            step(msg, 90)
             workflow.current_step = MigrationStep.DB_CREATED
             workflow.db_created_at = datetime.now()
             workflow.source_db_name = target_db_name
             workflow.template_db_used = template_db_name
             await self.db.commit()
-            
+            done(msg)
+
+            verb = "recreated" if was_recreated else "created"
+            final = (
+                f"Database '{target_db_name}' {verb}"
+                + (f" from template '{template_db_name}'" if template_db_name else "")
+            )
+            if progress:
+                progress.percent = 100
+                progress.set_status("complete", final)
+
             return {
                 "success": True,
                 "database": target_db_name,
                 "template": template_db_name,
-                "message": f"Database '{target_db_name}' recreated successfully" if existing else f"Database '{target_db_name}' created successfully",
-                "recreated": existing is not None and len(existing) > 0
+                "message": final,
+                "recreated": was_recreated,
             }
-            
+
         except Exception as e:
+            if progress:
+                progress.set_error(str(e))
             workflow.last_error = str(e)
             workflow.last_error_step = MigrationStep.DB_CREATED
             await self.db.commit()
             return {"success": False, "error": str(e)}
-    
+        finally:
+            if conn is not None:
+                try:
+                    await conn.close()
+                except Exception:
+                    pass
+
     async def prepare_database(
         self,
         project_id: int,

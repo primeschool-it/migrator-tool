@@ -39,9 +39,20 @@
                     
                     <div id="stage-setup-content" class="mt-3">
                         <div class="bg-amber-50 border border-amber-200 p-4 rounded-lg">
+                            <!-- Progress -->
+                            <div id="setup-progress" class="mb-3 hidden">
+                                <div class="flex justify-between text-xs text-slate-600 mb-1">
+                                    <span id="setup-progress-label">Starting...</span>
+                                    <span id="setup-progress-percent">0%</span>
+                                </div>
+                                <div class="w-full bg-slate-200 rounded-full h-2">
+                                    <div id="setup-progress-bar" class="bg-indigo-600 h-2 rounded-full transition-all duration-300" style="width: 0%"></div>
+                                </div>
+                            </div>
+
                             <!-- Status/Log Area -->
                             <div id="setup-log" class="mb-3 hidden">
-                                <div class="bg-white border border-slate-200 rounded p-3 font-mono text-xs text-slate-700 max-h-32 overflow-y-auto">
+                                <div class="bg-white border border-slate-200 rounded p-3 font-mono text-xs text-slate-700 max-h-32 overflow-y-auto whitespace-pre-wrap">
                                     <!-- Log messages go here -->
                                 </div>
                             </div>
@@ -341,24 +352,91 @@ async function createTargetDatabase() {
         logContent.scrollTop = logContent.scrollHeight;
     };
     
+    const bar = document.getElementById('setup-progress-bar');
+    const barWrap = document.getElementById('setup-progress');
+    const pct = document.getElementById('setup-progress-percent');
+    const label = document.getElementById('setup-progress-label');
+    const okBox = document.getElementById('setup-success');
+    const errBox = document.getElementById('setup-error');
+
+    okBox.classList.add('hidden');
+    errBox.classList.add('hidden');
+    barWrap.classList.remove('hidden');
+    bar.style.width = '0%';
+    bar.className = 'bg-indigo-600 h-2 rounded-full transition-all duration-300';
+
+    const setProgress = (percent, message) => {
+        bar.style.width = `${percent}%`;
+        pct.textContent = `${percent}%`;
+        label.textContent = message || '';
+    };
+
+    const finish = (ok, message) => {
+        btn.disabled = false;
+        btn.textContent = 'Create / Recreate Database';
+        bar.className = `${ok ? 'bg-green-600' : 'bg-red-600'} h-2 rounded-full transition-all duration-300`;
+        if (ok) {
+            setProgress(100, 'Done');
+            document.getElementById('setup-success-message').textContent = message;
+            okBox.classList.remove('hidden');
+            notify('Database ready', message);
+            setTimeout(() => loadProjectStatus(), 300);
+        } else {
+            document.getElementById('setup-error-message').textContent = message;
+            errBox.classList.remove('hidden');
+            notify('Database creation failed', message);
+        }
+    };
+
     try {
-        log('Creating database...');
+        setProgress(0, 'Starting...');
+        log('Starting...');
         const url = `/api/workflow/projects/{{ project.id }}/create-database?target_db_name={{ project.target_db }}&template_db={{ project.template_db or "" }}`;
         const response = await fetch(url, {method: 'POST'});
         const data = await response.json();
-        
-        if (data.success) {
-            log(data.recreated ? 'Database recreated!' : 'Database created!');
-            setTimeout(() => loadProjectStatus(), 500);
-        } else {
+
+        if (!data.success || !data.operation_id) {
+            finish(false, data.error || 'Could not start');
             log('ERROR: ' + (data.error || 'Unknown'));
+            return;
+        }
+
+        // The work runs in the background so a big template copy doesn't look
+        // frozen; poll until it reports complete or error.
+        const seen = new Set();
+        for (;;) {
+            await new Promise(r => setTimeout(r, 500));
+            const p = await fetch(`/api/workflow/operations/${data.operation_id}`);
+            if (!p.ok) { finish(false, 'Lost track of the operation'); return; }
+            const prog = await p.json();
+
+            for (const s of prog.steps || []) {
+                if (!seen.has(s.message)) { seen.add(s.message); log(s.message); }
+            }
+            setProgress(prog.percent || 0, prog.message || prog.current_step || '');
+
+            if (prog.status === 'complete') { finish(true, prog.message || 'Database ready'); return; }
+            if (prog.status === 'error')    { log('ERROR: ' + prog.error); finish(false, prog.error || 'Failed'); return; }
         }
     } catch (e) {
         log('ERROR: ' + e.message);
-    } finally {
-        btn.disabled = false;
-        btn.textContent = 'Create / Recreate Database';
+        finish(false, e.message);
     }
+}
+
+// Desktop notification for steps long enough that the user has tabbed away.
+// Falls back silently when not granted - the on-page banner is the real signal.
+function notify(title, body) {
+    try {
+        if (!('Notification' in window)) return;
+        if (Notification.permission === 'granted') {
+            new Notification(title, {body: (body || '').slice(0, 180)});
+        } else if (Notification.permission !== 'denied') {
+            Notification.requestPermission().then(p => {
+                if (p === 'granted') new Notification(title, {body: (body || '').slice(0, 180)});
+            });
+        }
+    } catch (e) { /* notifications are a bonus, never a failure path */ }
 }
 
 async function prepareDatabase(dryRun) {

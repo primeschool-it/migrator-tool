@@ -1,7 +1,9 @@
 """Migration workflow API routes."""
 
 from typing import Optional, List
-from fastapi import APIRouter, Depends
+from uuid import uuid4
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
@@ -10,6 +12,7 @@ from src.models.project import Project
 from src.models.mapping import TableMapping
 from src.services.workflow_service import WorkflowService
 from src.services.database import DatabaseService
+from src.core.progress import create_progress, get_progress
 
 router = APIRouter(tags=["workflow"])
 
@@ -29,39 +32,69 @@ async def get_workflow_status(
 async def create_database_step(
     project_id: int,
     target_db_name: str,
+    background_tasks: BackgroundTasks,
     template_db: Optional[str] = None,
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Step 1: Create target database from template.
-    
-    If database exists, it will be dropped and recreated.
-    
-    Args:
-        target_db_name: Name for the new database
-        template_db: Template database name (optional)
+    Step 1: Create the target database from a template. Drops it if it exists.
+
+    Returns immediately with an operation_id; poll
+    GET /api/workflow/operations/{operation_id} for progress. Copying a template
+    database is slow enough that a blocking request just looks frozen.
     """
-    # Get project for PG credentials
-    result = await db.execute(
-        select(Project).where(Project.id == project_id)
-    )
+    result = await db.execute(select(Project).where(Project.id == project_id))
     project = result.scalar_one_or_none()
     if not project:
         return {"success": False, "error": "Project not found"}
-    
-    service = WorkflowService(db)
-    result = await service.create_database_from_template(
-        project_id=project_id,
-        target_db_name=target_db_name,
-        template_db_name=template_db,
-        pg_host=project.target_host,
-        pg_port=project.target_port,
-        pg_user=project.pg_superuser or project.target_user,
-        pg_password=project.pg_superpass or project.target_password
-    )
-    
-    # Always return JSON - don't raise HTTPException for expected errors
-    return result
+
+    operation_id = f"create-db-{project_id}-{uuid4().hex[:8]}"
+    tracker = create_progress(operation_id)
+    tracker.set_status("pending", "Queued...")
+
+    pg_host = project.target_host
+    pg_port = project.target_port
+    pg_user = project.pg_superuser or project.target_user
+    pg_password = project.pg_superpass or project.target_password
+
+    async def run():
+        # A fresh session: the request-scoped one from Depends(get_db) is closed
+        # as soon as the response is sent, which is before this task runs.
+        from src.db.session import get_db_context
+
+        try:
+            async with get_db_context() as bg_db:
+                service = WorkflowService(bg_db)
+                await service.create_database_from_template(
+                    project_id=project_id,
+                    target_db_name=target_db_name,
+                    template_db_name=template_db or None,
+                    pg_host=pg_host,
+                    pg_port=pg_port,
+                    pg_user=pg_user,
+                    pg_password=pg_password,
+                    progress=tracker,
+                )
+        except Exception as e:
+            tracker.set_error(str(e))
+
+    background_tasks.add_task(run)
+
+    return {
+        "success": True,
+        "started": True,
+        "operation_id": operation_id,
+        "message": f"Creating database '{target_db_name}'...",
+    }
+
+
+@router.get("/operations/{operation_id}")
+async def get_operation_progress(operation_id: str):
+    """Poll progress of a long-running workflow operation."""
+    tracker = get_progress(operation_id)
+    if not tracker:
+        raise HTTPException(status_code=404, detail="Unknown operation")
+    return tracker.to_dict()
 
 
 @router.post("/projects/{project_id}/prepare")

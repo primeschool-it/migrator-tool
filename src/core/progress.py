@@ -51,9 +51,20 @@ class ProgressTracker:
         self.updated_at = time.time()
         
     def set_error(self, error: str):
-        """Set error state."""
+        """Set error state.
+
+        Also overwrites `message` and marks the in-flight step failed: otherwise
+        `message` keeps whatever step was running, so a UI showing `message`
+        reports "Checking template database..." as the outcome of a failure
+        instead of the error itself.
+        """
         self.status = "error"
         self.error = error
+        self.message = error
+        for step in self.steps:
+            if step.status == "running":
+                step.status = "error"
+                step.timestamp = time.time()
         self.updated_at = time.time()
         
     def to_dict(self) -> dict:
