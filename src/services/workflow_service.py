@@ -12,7 +12,19 @@ class WorkflowService:
     
     def __init__(self, db):
         self.db = db
-    
+
+    async def _get_project(self, project_id: int):
+        """Load the project row (connection details, superuser credentials)."""
+        from sqlalchemy import select
+
+        from src.models.project import Project
+
+        result = await self.db.execute(select(Project).where(Project.id == project_id))
+        project = result.scalar_one_or_none()
+        if not project:
+            raise ValueError(f"Project {project_id} not found")
+        return project
+
     async def get_or_create_workflow(self, project_id: int) -> MigrationWorkflow:
         """Get existing workflow or create new one."""
         from sqlalchemy import select
@@ -124,73 +136,55 @@ class WorkflowService:
         dry_run: bool = False
     ) -> Dict[str, Any]:
         """
-        Step 2: Prepare database by shuffling IDs.
-        Works from any state - no restrictions.
+        Step 2: Prepare the target database.
+
+        Adds the x_legacy_id tracking column (left NULL) and computes the FK-safe
+        migration order. Ids are no longer shuffled: primary keys are
+        project-specific and the target already holds template rows, so source
+        ids cannot be reserved. Rows get fresh ids and are tied back to their
+        origin via x_legacy_id, with FKs remapped from that map after each parent
+        is migrated.
         """
-        from src.services.id_shuffle import IDShuffler
-        
+        from src.services.fk_graph import fetch_foreign_keys, migration_order
+        from src.services.migration import PrepareDatabaseService
+
         workflow = await self.get_or_create_workflow(project_id)
-        
+        tables = [c['table'] for c in tables_config]
+
         try:
-            shuffler = IDShuffler(target_db)
-            results = []
-            prepared_tables = []
-            
-            for config in tables_config:
-                table = config['table']
-                matching_columns = config.get('matching_columns')
-                source_table = config.get('source_table', table)
-                
-                # Build ID mapping
-                id_mapping, match_method = await shuffler.get_id_mapping_from_matching(
-                    source_db, target_db,
-                    source_table, table,
-                    matching_columns
-                )
-                
-                # Shuffle IDs
-                result = await shuffler.shuffle_table_ids(table, id_mapping, dry_run)
-                
-                if match_method == 'criteria':
-                    result.criteria_matches = len(id_mapping)
-                elif match_method == 'xml_id':
-                    result.xml_id_matches = len(id_mapping)
-                
-                results.append(result)
-                prepared_tables.append(table)
-            
+            fks = await fetch_foreign_keys(target_db)
+            order, cycles = migration_order(fks, tables=set(tables))
+
             if not dry_run:
-                # Update workflow - set directly, no state machine checks
+                project = await self._get_project(project_id)
+                prep = PrepareDatabaseService(
+                    project,
+                    superuser=project.pg_superuser or project.target_user,
+                    superpass=project.pg_superpass or project.target_password,
+                )
+                await prep.create_legacy_id_columns()
+
                 workflow.current_step = MigrationStep.DB_PREPARED
                 workflow.db_prepared_at = datetime.now()
-                workflow.prepared_tables = prepared_tables
+                workflow.prepared_tables = order
                 workflow.total_tables = len(tables_config)
                 await self.db.commit()
-            
+
             return {
                 "success": True,
                 "dry_run": dry_run,
-                "tables_processed": len(results),
-                "tables": [r.table for r in results],
-                "results": [
-                    {
-                        "table": r.table,
-                        "aligned": r.aligned,
-                        "shuffled": r.shuffled,
-                        "xml_id_matches": r.xml_id_matches,
-                        "criteria_matches": r.criteria_matches,
-                        "errors": r.errors
-                    }
-                    for r in results
-                ]
+                "tables_processed": len(tables),
+                "tables": order,
+                "migration_order": order,
+                "circular_dependencies": cycles,
             }
-            
+
         except Exception as e:
             workflow.last_error = str(e)
             workflow.last_error_step = MigrationStep.DB_PREPARED
             await self.db.commit()
             return {"success": False, "error": str(e)}
-    
+
     async def start_migration(self, project_id: int) -> Dict[str, Any]:
         """Step 3a: Mark migration as started. Works from any state."""
         workflow = await self.get_or_create_workflow(project_id)

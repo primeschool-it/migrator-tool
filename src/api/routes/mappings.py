@@ -176,95 +176,6 @@ async def auto_map_table_columns(
 
 # ID Shuffle endpoints (Legacy migration approach)
 
-@router.post("/tables/{table_name}/shuffle-ids")
-async def shuffle_table_ids(
-    table_name: str,
-    project_id: int,
-    dry_run: bool = False,
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    Shuffle destination IDs to make room for source IDs.
-    
-    This implements the legacy migration approach:
-    1. Matched records: Update dest PK to match source PK
-    2. Unmatched records: Move to temp high IDs
-    
-    After shuffle, migration can insert source records at original IDs.
-    """
-    from src.services.id_shuffle import IDShuffler
-    from src.services.database import DatabaseService
-    
-    # Get project
-    result = await db.execute(
-        select(Project).where(Project.id == project_id)
-    )
-    project = result.scalar_one_or_none()
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-    
-    # Get mapping
-    result = await db.execute(
-        select(TableMapping).where(
-            TableMapping.target_table == table_name,
-            TableMapping.project_id == project_id
-        )
-    )
-    mapping = result.scalar_one_or_none()
-    if not mapping:
-        raise HTTPException(status_code=404, detail="Mapping not found")
-    
-    if not mapping.matching_columns:
-        return {"error": "No matching columns configured. Set matching criteria first."}
-    
-    try:
-        # Connect to databases
-        source_conn = (
-            f"postgresql://{project.source_user}:{project.source_password}"
-            f"@{project.source_host}:{project.source_port}/{project.source_db}"
-        )
-        target_conn = (
-            f"postgresql://{project.target_user}:{project.target_password}"
-            f"@{project.target_host}:{project.target_port}/{project.target_db}"
-        )
-        
-        source_db = DatabaseService(source_conn)
-        target_db = DatabaseService(target_conn)
-        
-        await source_db.connect()
-        await target_db.connect()
-        
-        # Build ID mapping from matching criteria
-        shuffler = IDShuffler(target_db)
-        id_mapping, match_method = await shuffler.get_id_mapping_from_matching(
-            source_db, target_db,
-            mapping.source_table or table_name,
-            table_name,
-            mapping.matching_columns
-        )
-        
-        # Shuffle IDs
-        result = await shuffler.shuffle_table_ids(table_name, id_mapping, dry_run)
-        
-        await source_db.disconnect()
-        await target_db.disconnect()
-        
-        return {
-            "success": len(result.errors) == 0,
-            "dry_run": dry_run,
-            "table": result.table,
-            "match_method": match_method,
-            "matched_records": len(id_mapping),
-            "records_aligned": result.aligned,
-            "records_shuffled": result.shuffled,
-            "errors": result.errors
-        }
-        
-    except Exception as e:
-        import traceback
-        return {"error": str(e), "traceback": traceback.format_exc()}
-
-
 @router.post("/projects/{project_id}/prepare-database")
 async def prepare_database(
     project_id: int,
@@ -272,146 +183,159 @@ async def prepare_database(
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Prepare entire database for migration by shuffling IDs for all tables.
-    
-    This is the legacy migration approach - shuffle all IDs before migrating.
+    Prepare the target database for migration.
+
+    Adds the x_legacy_id tracking column (left NULL - it is stamped only when a
+    source row is actually written) and reports the FK-safe migration order.
+
+    Note: this no longer shuffles ids. Primary keys are project-specific and the
+    target already holds the template's rows, so source ids cannot be reserved.
+    Migrated rows get fresh ids, record their origin in x_legacy_id, and their
+    children's FK columns are rewritten from that map after each parent lands.
     """
-    from src.services.id_shuffle import prepare_database_for_migration, COMMON_TABLE_CONFIGS
+    from src.services.migration import PrepareDatabaseService
+    from src.services.fk_graph import fetch_foreign_keys, migration_order
     from src.services.database import DatabaseService
-    
-    # Get project
-    result = await db.execute(
-        select(Project).where(Project.id == project_id)
-    )
+
+    result = await db.execute(select(Project).where(Project.id == project_id))
     project = result.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    
+
+    # Tables the operator intends to migrate.
+    result_mappings = await db.execute(
+        select(TableMapping.target_table)
+        .where(
+            TableMapping.project_id == project_id,
+            TableMapping.skip == False,
+            TableMapping.source_table != None,
+            TableMapping.source_table != '',
+        )
+    )
+    eligible = [row.target_table for row in result_mappings.all()]
+
+    if not eligible:
+        return {
+            "error": "No tables eligible for migration",
+            "message": "Tables must be (1) not skipped and (2) have a source table mapped.",
+        }
+
+    if not dry_run and project.is_prepared:
+        return {
+            "warning": "Database was already prepared!",
+            "prepared_at": project.prepared_at.isoformat() if project.prepared_at else None,
+            "prepared_tables": project.prepared_tables_count,
+            "message": "Preparing again is safe but unnecessary. Reset first to force.",
+            "can_proceed": False,
+        }
+
+    target_conn = (
+        f"postgresql://{project.target_user}:{project.target_password}"
+        f"@{project.target_host}:{project.target_port}/{project.target_db}"
+    )
+    target_db = DatabaseService(target_conn)
+
     try:
-        # Connect to databases
-        source_conn = (
-            f"postgresql://{project.source_user}:{project.source_password}"
-            f"@{project.source_host}:{project.source_port}/{project.source_db}"
-        )
-        target_conn = (
-            f"postgresql://{project.target_user}:{project.target_password}"
-            f"@{project.target_host}:{project.target_port}/{project.target_db}"
-        )
-        
-        source_db = DatabaseService(source_conn)
-        target_db = DatabaseService(target_conn)
-        
-        await source_db.connect()
         await target_db.connect()
-        
-        # Filter configs to only tables that will be migrated
-        # - Not skipped
-        # - Has source table mapped
-        # - Has matching columns configured
-        result_mappings = await db.execute(
-            select(TableMapping.target_table, TableMapping.source_table, TableMapping.matching_columns)
-            .where(
-                TableMapping.project_id == project_id,
-                TableMapping.skip == False,  # Not skipped
-                TableMapping.source_table != None,  # Has source table
-                TableMapping.source_table != '',  # Not empty
-                TableMapping.matching_columns != None  # Has matching criteria
-            )
-        )
-        mappings = result_mappings.all()
-        
-        # Build configs from actual mappings
-        configs = []
-        skipped_count = 0
-        no_source_count = 0
-        no_matching_count = 0
-        
-        for mapping in mappings:
-            if mapping.matching_columns and mapping.source_table:
-                configs.append({
-                    'table': mapping.target_table,
-                    'source_table': mapping.source_table,
-                    'matching_columns': mapping.matching_columns
-                })
-        
-        # Get counts for info
-        all_mappings = await db.execute(
-            select(TableMapping.target_table, TableMapping.skip, TableMapping.source_table, TableMapping.matching_columns)
-            .where(TableMapping.project_id == project_id)
-        )
-        all_m = all_mappings.all()
-        skipped_tables = [m.target_table for m in all_m if m.skip]
-        no_source_tables = [m.target_table for m in all_m if not m.skip and not m.source_table]
-        no_matching_tables = [m.target_table for m in all_m if not m.skip and m.source_table and not m.matching_columns]
-        
-        if not configs:
-            return {
-                "error": "No tables eligible for shuffling",
-                "details": {
-                    "skipped_tables": skipped_tables,
-                    "no_source_mapped": no_source_tables,
-                    "no_matching_criteria": no_matching_tables
-                },
-                "message": "Tables must be: (1) not skipped, (2) have source table mapped, (3) have matching criteria configured"
-            }
-        
-        # Check if already prepared (only for actual run, not dry run)
-        if not dry_run and project.is_prepared:
-            return {
-                "warning": "Database was already prepared!",
-                "prepared_at": project.prepared_at.isoformat() if project.prepared_at else None,
-                "prepared_tables": project.prepared_tables_count,
-                "message": "Preparing again may cause issues. Consider resetting first or use 'Force Prepare'.",
-                "can_proceed": False
-            }
-        
-        # Shuffle all tables
-        results = await prepare_database_for_migration(
-            source_db, target_db, configs, dry_run
-        )
-        
-        # A table that errored was left half-renumbered - it is not prepared, and
-        # marking the project prepared would both lie to the operator and block the
-        # retry via the is_prepared guard above.
-        failed_results = [r for r in results if r.errors]
-        succeeded_results = [r for r in results if not r.errors]
 
-        # Update project status (only for actual run, and only if nothing failed)
-        if not dry_run and not failed_results:
-            project.is_prepared = True
-            project.prepared_at = datetime.now()
-            project.prepared_tables_count = len(succeeded_results)
-            await db.commit()
+        fks = await fetch_foreign_keys(target_db)
+        order, cycles = migration_order(fks, tables=set(eligible))
 
-        await source_db.disconnect()
-        await target_db.disconnect()
+        if dry_run:
+            return {
+                "success": True,
+                "dry_run": True,
+                "tables_to_prepare": len(eligible),
+                "migration_order": order,
+                "circular_dependencies": cycles,
+                "message": "Dry run - no changes written.",
+            }
+
+        # Superuser on the target is required: this ALTERs every table.
+        prep = PrepareDatabaseService(
+            project,
+            superuser=project.pg_superuser or project.target_user,
+            superpass=project.pg_superpass or project.target_password,
+        )
+        await prep.create_legacy_id_columns()
+
+        project.is_prepared = True
+        project.prepared_at = datetime.now()
+        project.prepared_tables_count = len(eligible)
+        await db.commit()
 
         return {
-            "success": len(failed_results) == 0,
-            "tables_failed": [
-                {"table": r.table, "errors": r.errors} for r in failed_results
-            ],
-            "dry_run": dry_run,
-            "tables_processed": len(results),
-            "tables_skipped": skipped_tables,
-            "tables_no_source": no_source_tables,
-            "tables_no_matching": no_matching_tables,
-            "project_prepared": not dry_run and project.is_prepared,
-            "prepared_at": project.prepared_at.isoformat() if project.prepared_at and not dry_run else None,
-            "results": [
-                {
-                    "table": r.table,
-                    "aligned": r.aligned,
-                    "shuffled": r.shuffled,
-                    "errors": r.errors
-                }
-                for r in results
-            ]
+            "success": True,
+            "dry_run": False,
+            "tables_prepared": len(eligible),
+            "migration_order": order,
+            "circular_dependencies": cycles,
+            "prepared_at": project.prepared_at.isoformat(),
+            "message": (
+                "x_legacy_id tracking ready. Migrate tables in the order given; "
+                "FKs are remapped from each parent's x_legacy_id map."
+                + (
+                    f" {len(cycles)} circular FK group(s) need a second remap pass "
+                    "once all their tables are loaded."
+                    if cycles else ""
+                )
+            ),
         }
-        
+
     except Exception as e:
         import traceback
         return {"error": str(e), "traceback": traceback.format_exc()}
+    finally:
+        try:
+            await target_db.disconnect()
+        except Exception:
+            pass
+
+
+@router.get("/projects/{project_id}/migration-order")
+async def get_migration_order(
+    project_id: int,
+    db: AsyncSession = Depends(get_db)
+):
+    """The FK-safe order to migrate this project's tables, from the target catalog."""
+    from src.services.fk_graph import fetch_foreign_keys, migration_order
+    from src.services.database import DatabaseService
+
+    result = await db.execute(select(Project).where(Project.id == project_id))
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    result_mappings = await db.execute(
+        select(TableMapping.target_table)
+        .where(
+            TableMapping.project_id == project_id,
+            TableMapping.skip == False,
+            TableMapping.source_table != None,
+            TableMapping.source_table != '',
+        )
+    )
+    eligible = {row.target_table for row in result_mappings.all()}
+    if not eligible:
+        return {"migration_order": [], "circular_dependencies": []}
+
+    target_conn = (
+        f"postgresql://{project.target_user}:{project.target_password}"
+        f"@{project.target_host}:{project.target_port}/{project.target_db}"
+    )
+    target_db = DatabaseService(target_conn)
+    try:
+        await target_db.connect()
+        fks = await fetch_foreign_keys(target_db)
+        order, cycles = migration_order(fks, tables=eligible)
+        return {"migration_order": order, "circular_dependencies": cycles}
+    except Exception as e:
+        return {"error": str(e)}
+    finally:
+        try:
+            await target_db.disconnect()
+        except Exception:
+            pass
 
 
 @router.get("/projects/{project_id}/preparation-status")

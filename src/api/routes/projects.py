@@ -27,6 +27,18 @@ async def get_project_or_404(
     return project
 
 
+@router.get("/count", response_class=HTMLResponse)
+async def count_projects(db: AsyncSession = Depends(get_db)):
+    """Project count for the dashboard tile (HTMX loads this as a fragment).
+
+    Must stay declared above `/{project_id}` - otherwise "count" is matched as a
+    project id and fails int validation with a 422.
+    """
+    repo = ProjectRepository(db)
+    projects = await repo.get_all()
+    return HTMLResponse(content=str(len(projects)))
+
+
 @router.get("")
 async def list_projects(
     request: Request,

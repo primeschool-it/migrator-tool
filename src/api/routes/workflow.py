@@ -71,10 +71,8 @@ async def prepare_database_step(
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Step 2: Prepare database by shuffling IDs.
+    Step 2: Prepare database - add x_legacy_id tracking and compute FK-safe order.
     """
-    from src.services.id_shuffle import IDShuffler
-    
     # Get project
     result = await db.execute(
         select(Project).where(Project.id == project_id)
@@ -108,16 +106,15 @@ async def prepare_database_step(
                 TableMapping.skip == False,
                 TableMapping.source_table != None,
                 TableMapping.source_table != '',
-                TableMapping.matching_columns != None
             )
         )
         mappings = result_mappings.scalars().all()
-        
+
         if not mappings:
             return {
                 "success": False,
-                "error": "No tables with matching criteria",
-                "message": "Go to table mappings and set matching criteria (e.g., code+company_id) for tables you want to shuffle"
+                "error": "No tables mapped to a source table",
+                "message": "Go to table mappings and pick a source table for the tables you want to migrate"
             }
         
         # Build configs

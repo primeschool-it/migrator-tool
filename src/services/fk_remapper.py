@@ -1,40 +1,54 @@
-"""Foreign Key remapping service.
+"""Foreign key remapping.
 
-After migrating parent tables (like account_account), child tables (like account_move)
-need their FK columns updated to point to the new destination IDs.
+Migrated rows are inserted with fresh target ids (the target already holds the
+template's rows, and primary keys are project-specific, so source ids cannot be
+preserved). Each migrated row records where it came from in x_legacy_id.
 
-This uses the x_legacy_id tracking to find correct mappings.
+A child row copied from the source still carries the *source's* parent ids in
+its FK columns. This module rewrites those to the parent's new target ids, using
+the parent's {x_legacy_id -> id} map.
+
+The critical rule: only rows that were themselves migrated may be remapped.
+A template-origin row's FK column already holds a valid target id, and that id
+can easily collide with some source row's legacy id - rewriting it would
+silently re-point a template record at the wrong parent. `x_legacy_id IS NOT
+NULL` is what separates the two, which is why it must never be seeded onto
+template rows (see PrepareDatabaseService.create_legacy_id_columns).
 """
 
-from typing import Dict, List, Tuple, Optional, Any
 from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
+
+from src.services.fk_graph import fetch_foreign_keys, fks_referencing
 
 
 @dataclass
 class FKRemapInfo:
     """Info about a foreign key relationship to remap."""
+
     child_table: str
     fk_column: str
     parent_table: str
     parent_table_legacy_col: str = "x_legacy_id"
 
 
+def _quote_ident(name: str) -> str:
+    """Quote a SQL identifier. Names come from the catalog, but they are still
+    interpolated into SQL, so quote them properly rather than trusting them."""
+    return '"' + name.replace('"', '""') + '"'
+
+
 class FKRemapper:
-    """Remap foreign key columns after parent table migration.
-    
+    """Remap foreign key columns after a parent table has been migrated.
+
     Usage:
-        1. Migrate account_account (creates x_legacy_id tracking)
-        2. Create remapper: remapper = FKRemapper(target_db)
-        3. Remap FKs: await remapper.remap_fk(
-               child_table='account_move_line',
-               fk_column='account_id', 
-               parent_table='account_account'
-           )
+        remapper = FKRemapper(target_db)
+        await remapper.discover_and_remap_fks('account_account')
     """
-    
+
     def __init__(self, db):
         self.db = db
-    
+
     async def get_fk_constraints(self, child_table: str) -> List[Dict[str, Any]]:
         """Get all FK constraints for a table."""
         query = """
@@ -54,229 +68,155 @@ class FKRemapper:
             AND tc.table_name = $1
         """
         return await self.db.fetch(query, child_table)
-    
+
+    async def _has_column(self, table: str, column: str) -> bool:
+        rows = await self.db.fetch(
+            """SELECT 1 FROM information_schema.columns
+               WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2""",
+            table,
+            column,
+        )
+        return bool(rows)
+
     async def remap_fk(
         self,
         child_table: str,
         fk_column: str,
         parent_table: str,
-        parent_table_legacy_col: str = "x_legacy_id"
-    ) -> Dict[str, int]:
+        parent_table_legacy_col: str = "x_legacy_id",
+    ) -> Dict[str, Any]:
+        """Rewrite child_table.fk_column from source parent ids to target parent ids.
+
+        Only rows with a non-NULL x_legacy_id are touched - see the module
+        docstring for why that guard is load-bearing.
+
+        Returns {'updated': int, 'unmapped': int, 'errors': [str]}.
         """
-        Remap FK column to point to new parent IDs.
-        
-        Updates child_table.fk_column to reference the correct parent record
-        based on the parent's x_legacy_id.
-        
-        Returns stats: {'updated': int, 'skipped': int, 'errors': List[str]}
-        """
-        stats = {'updated': 0, 'skipped': 0, 'errors': []}
-        
+        stats: Dict[str, Any] = {"updated": 0, "unmapped": 0, "errors": []}
+
         try:
-            # Build mapping from old parent_id to new parent_id
-            # Parent table has: id (new), x_legacy_id (old source id)
-            # Child table has: fk_column (points to old parent id)
-            
-            # Get the mapping: old_parent_id -> new_parent_id
+            if not await self._has_column(child_table, fk_column):
+                stats["errors"].append(f"Column {fk_column} not found in {child_table}")
+                return stats
+
+            # Without a marker on the child we cannot tell a migrated row from a
+            # template row, and remapping would corrupt template data. M2M tables
+            # (no id, so x_legacy_id is never stamped) land here by design.
+            if not await self._has_column(child_table, "x_legacy_id"):
+                stats["errors"].append(
+                    f"{child_table} has no x_legacy_id column - cannot distinguish "
+                    f"migrated rows from template rows, refusing to remap"
+                )
+                return stats
+
+            # Build {source_id -> new target id} from the parent.
+            legacy_col = _quote_ident(parent_table_legacy_col)
             mapping_rows = await self.db.fetch(
-                f'SELECT id, {parent_table_legacy_col} FROM "{parent_table}" WHERE {parent_table_legacy_col} IS NOT NULL'
+                f"SELECT id, {legacy_col} AS legacy_id FROM {_quote_ident(parent_table)} "
+                f"WHERE {legacy_col} IS NOT NULL"
             )
-            
-            id_mapping = {}
-            for row in mapping_rows:
-                new_id = row['id']
-                old_id = row[parent_table_legacy_col]
-                if old_id is not None:
-                    id_mapping[int(old_id)] = new_id
-            
-            if not id_mapping:
-                stats['errors'].append(f"No x_legacy_id found in {parent_table}")
+            if not mapping_rows:
+                stats["errors"].append(
+                    f"No migrated rows found in {parent_table} "
+                    f"(x_legacy_id all NULL) - migrate it before remapping its children"
+                )
                 return stats
-            
-            # Check if FK column exists in child table
-            col_check = await self.db.fetch(
-                """SELECT column_name 
-                   FROM information_schema.columns 
-                   WHERE table_name = $1 AND column_name = $2""",
-                child_table, fk_column
+
+            old_ids = [int(r["legacy_id"]) for r in mapping_rows]
+            new_ids = [int(r["id"]) for r in mapping_rows]
+
+            child = _quote_ident(child_table)
+            col = _quote_ident(fk_column)
+
+            # Set-based, parameterised, and safe for large maps. The previous
+            # implementation built a CASE arm per mapped id and inlined every
+            # value into the SQL text.
+            updated_rows = await self.db.fetch(
+                f"""
+                UPDATE {child} AS c
+                SET {col} = m.new_id
+                FROM (
+                    SELECT unnest($1::bigint[]) AS old_id,
+                           unnest($2::bigint[]) AS new_id
+                ) AS m
+                WHERE c.{col} = m.old_id
+                  AND c.x_legacy_id IS NOT NULL
+                  AND c.{col} IS DISTINCT FROM m.new_id
+                RETURNING 1
+                """,
+                old_ids,
+                new_ids,
             )
-            
-            if not col_check:
-                stats['errors'].append(f"Column {fk_column} not found in {child_table}")
-                return stats
-            
-            # Update child records in batches
-            # Use CASE statement for efficient batch update
-            case_conditions = []
-            old_ids = []
-            for old_id, new_id in id_mapping.items():
-                case_conditions.append(f"WHEN {old_id} THEN {new_id}")
-                old_ids.append(str(old_id))
-            
-            if not case_conditions:
-                return stats
-            
-            # Build and execute update
-            # Handle records that reference old parent IDs
-            case_sql = f"CASE {fk_column} " + " ".join(case_conditions) + f" ELSE {fk_column} END"
-            
-            result = await self.db.execute(
-                f'''UPDATE "{child_table}" 
-                   SET {fk_column} = {case_sql}
-                   WHERE {fk_column} IN ({','.join(old_ids)})
-                   AND ({fk_column} != {case_sql})'''
+            stats["updated"] = len(updated_rows)
+
+            # Migrated child rows still pointing at a parent id we have no
+            # mapping for: the parent row was never migrated. Surfacing this
+            # matters - these are the rows that will fail FK validation.
+            unmapped_rows = await self.db.fetch(
+                f"""
+                SELECT COUNT(*) AS cnt FROM {child} AS c
+                WHERE c.x_legacy_id IS NOT NULL
+                  AND c.{col} IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM {_quote_ident(parent_table)} AS p
+                      WHERE p.id = c.{col}
+                  )
+                """
             )
-            
-            # Get count of affected rows
-            count_result = await self.db.fetch(
-                f"SELECT COUNT(*) as cnt FROM \"{child_table}\" WHERE {fk_column} = ANY($1::int[])",
-                list(id_mapping.values())
-            )
-            
-            stats['updated'] = count_result[0]['cnt'] if count_result else 0
-            
+            stats["unmapped"] = unmapped_rows[0]["cnt"] if unmapped_rows else 0
+
         except Exception as e:
-            stats['errors'].append(str(e))
-        
+            stats["errors"].append(str(e))
+
         return stats
-    
+
     async def remap_all_fks_for_table(
-        self,
-        parent_table: str,
-        child_tables_info: List[FKRemapInfo]
-    ) -> Dict[str, Dict[str, int]]:
-        """
-        Remap all FKs pointing to a parent table.
-        
-        Args:
-            parent_table: The table that was migrated (e.g., 'account_account')
-            child_tables_info: List of FKRemapInfo for child tables
-        
-        Returns:
-            Dict mapping child_table -> stats
-        """
+        self, parent_table: str, child_tables_info: List[FKRemapInfo]
+    ) -> Dict[str, Dict[str, Any]]:
+        """Remap an explicit list of FKs pointing at parent_table."""
         results = {}
-        
         for info in child_tables_info:
             if info.parent_table == parent_table:
-                stats = await self.remap_fk(
+                results[f"{info.child_table}.{info.fk_column}"] = await self.remap_fk(
                     info.child_table,
                     info.fk_column,
-                    info.parent_table
+                    info.parent_table,
+                    info.parent_table_legacy_col,
                 )
-                results[info.child_table] = stats
-        
         return results
-    
-    async def discover_and_remap_fks(self, parent_table: str) -> Dict[str, Dict[str, int]]:
+
+    async def discover_and_remap_fks(
+        self, parent_table: str, fks: Optional[List] = None
+    ) -> Dict[str, Dict[str, Any]]:
+        """Find every FK pointing at parent_table in the catalog and remap it.
+
+        Schema-agnostic: no table is special-cased. Pass `fks` to reuse an
+        already-fetched graph instead of re-reading the catalog per table.
         """
-        Auto-discover all FKs pointing to parent_table and remap them.
-        
-        This finds all tables that have FK columns referencing parent_table.
-        """
-        results = {}
-        
+        results: Dict[str, Dict[str, Any]] = {}
         try:
-            # Find all tables with FKs to parent_table
-            fk_rows = await self.db.fetch(
-                """
-                SELECT
-                    tc.table_name as child_table,
-                    kcu.column_name as fk_column,
-                    ccu.table_name as parent_table
-                FROM information_schema.table_constraints AS tc
-                JOIN information_schema.key_column_usage AS kcu
-                    ON tc.constraint_name = kcu.constraint_name
-                JOIN information_schema.constraint_column_usage AS ccu
-                    ON ccu.constraint_name = tc.constraint_name
-                WHERE tc.constraint_type = 'FOREIGN KEY'
-                AND ccu.table_name = $1
-                """,
-                parent_table
-            )
-            
-            for row in fk_rows:
-                child_table = row['child_table']
-                fk_column = row['fk_column']
-                
-                stats = await self.remap_fk(
-                    child_table=child_table,
-                    fk_column=fk_column,
-                    parent_table=parent_table
+            if fks is None:
+                fks = await fetch_foreign_keys(self.db)
+
+            for fk in fks_referencing(fks, parent_table):
+                results[f"{fk.child_table}.{fk.fk_column}"] = await self.remap_fk(
+                    child_table=fk.child_table,
+                    fk_column=fk.fk_column,
+                    parent_table=parent_table,
                 )
-                results[f"{child_table}.{fk_column}"] = stats
-        
         except Exception as e:
-            results['error'] = {'errors': [str(e)]}
-        
+            results["error"] = {"errors": [str(e)]}
+
         return results
-
-
-# Predefined FK relationships for common Odoo tables
-
-COMMON_ACCOUNT_FKS = [
-    FKRemapInfo('account_move_line', 'account_id', 'account_account'),
-    FKRemapInfo('account_move_line', 'tax_line_id', 'account_account'),
-    FKRemapInfo('account_journal', 'default_account_id', 'account_account'),
-    FKRemapInfo('account_journal', 'suspense_account_id', 'account_account'),
-    FKRemapInfo('account_journal', 'profit_account_id', 'account_account'),
-    FKRemapInfo('account_journal', 'loss_account_id', 'account_account'),
-    FKRemapInfo('account_payment', 'destination_account_id', 'account_account'),
-]
-
-COMMON_PARTNER_FKS = [
-    FKRemapInfo('account_move', 'partner_id', 'res_partner'),
-    FKRemapInfo('account_move_line', 'partner_id', 'res_partner'),
-    FKRemapInfo('account_payment', 'partner_id', 'res_partner'),
-    FKRemapInfo('sale_order', 'partner_id', 'res_partner'),
-    FKRemapInfo('purchase_order', 'partner_id', 'res_partner'),
-]
-
-COMMON_PRODUCT_FKS = [
-    FKRemapInfo('sale_order_line', 'product_id', 'product_product'),
-    FKRemapInfo('purchase_order_line', 'product_id', 'product_product'),
-    FKRemapInfo('account_move_line', 'product_id', 'product_product'),
-    FKRemapInfo('stock_move', 'product_id', 'product_product'),
-]
-
-COMMON_JOURNAL_FKS = [
-    FKRemapInfo('account_move', 'journal_id', 'account_journal'),
-    FKRemapInfo('account_move_line', 'journal_id', 'account_journal'),
-    FKRemapInfo('account_payment', 'journal_id', 'account_journal'),
-]
 
 
 async def remap_after_migration(
-    db,
-    migrated_table: str,
-    related_tables: List[str] = None
+    db, migrated_table: str, related_tables: List[str] = None
 ) -> Dict[str, Any]:
-    """
-    Convenience function to remap FKs after migrating a table.
-    
+    """Remap every FK pointing at `migrated_table`, discovered from the catalog.
+
     Usage:
-        # After migrating account_account:
         results = await remap_after_migration(target_db, 'account_account')
     """
     remapper = FKRemapper(db)
-    
-    # Use predefined FKs if available
-    if migrated_table == 'account_account':
-        return await remapper.remap_all_fks_for_table(
-            migrated_table, COMMON_ACCOUNT_FKS
-        )
-    elif migrated_table == 'res_partner':
-        return await remapper.remap_all_fks_for_table(
-            migrated_table, COMMON_PARTNER_FKS
-        )
-    elif migrated_table == 'product_product':
-        return await remapper.remap_all_fks_for_table(
-            migrated_table, COMMON_PRODUCT_FKS
-        )
-    elif migrated_table == 'account_journal':
-        return await remapper.remap_all_fks_for_table(
-            migrated_table, COMMON_JOURNAL_FKS
-        )
-    else:
-        # Auto-discover
-        return await remapper.discover_and_remap_fks(migrated_table)
+    return await remapper.discover_and_remap_fks(migrated_table)

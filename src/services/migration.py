@@ -279,6 +279,7 @@ class PrepareDatabaseService:
                 
                 conn = await asyncpg.connect(
                     host=self.project.target_host,
+                    port=self.project.target_port,
                     database="postgres",
                     user=self.superuser,
                     password=self.superpass,
@@ -402,6 +403,7 @@ class PrepareDatabaseService:
             # Connect to target with timeout
             conn = await asyncpg.connect(
                 host=self.project.target_host,
+                port=self.project.target_port,
                 database=self.project.target_db,
                 user=self.superuser,
                 password=self.superpass,
@@ -485,6 +487,7 @@ class PrepareDatabaseService:
             # Connect with timeout
             conn = await asyncpg.connect(
                 host=self.project.target_host,
+                port=self.project.target_port,
                 database=self.project.target_db,
                 user=self.superuser,
                 password=self.superpass,
@@ -540,17 +543,27 @@ class PrepareDatabaseService:
                         table_name
                     )
                     
-                    # Add x_legacy_id column
+                    # Add x_legacy_id column.
+                    #
+                    # It is deliberately left NULL. x_legacy_id means "this row came
+                    # from source row N" and is stamped only when a source row is
+                    # actually written into it. Seeding it to `id` would make every
+                    # pre-existing template row claim to be the source row with the
+                    # same id, and migrate_table's lookup
+                    # (target_lookup[x_legacy_id] = id) would then match unrelated
+                    # source records onto template rows and overwrite them.
                     await conn.execute(
                         f'ALTER TABLE "{table_name}" ADD COLUMN IF NOT EXISTS x_legacy_id INTEGER'
                     )
-                    
-                    # Only copy if id column exists
+
+                    # Lookups are keyed on x_legacy_id for every row of every
+                    # migrated table, so the index is not optional.
                     if has_id:
                         await conn.execute(
-                            f'UPDATE "{table_name}" SET x_legacy_id = id'
+                            f'CREATE INDEX IF NOT EXISTS "{table_name}_x_legacy_id_idx" '
+                            f'ON "{table_name}" (x_legacy_id)'
                         )
-                    
+
                     processed += 1
                     
                     # Progress update every 50 tables
@@ -567,7 +580,7 @@ class PrepareDatabaseService:
                     continue
             
             if skipped_tables:
-                logger.warning(f"Skipped {len(skipped)} tables")
+                logger.warning(f"Skipped {len(skipped_tables)} tables: {skipped_tables}")
             
             if self.progress:
                 self.progress.update_step(f"Creating x_legacy_id columns", "complete")
