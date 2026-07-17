@@ -36,13 +36,13 @@
             </svg>
             Auto-Map Matching Tables
         </button>
-        <button id="prep-btn" onclick="prepareDatabase()" class="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 flex items-center gap-2" title="Shuffle IDs to align with source database">
+        <button id="prep-btn" onclick="prepareDatabase()" class="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 flex items-center gap-2" title="Add x_legacy_id tracking to the target and compute the FK-safe migration order">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/>
             </svg>
             🎯 Prepare Database
         </button>
-        <button onclick="prepareDatabaseDryRun()" class="px-4 py-2 bg-purple-100 text-purple-700 border border-purple-300 rounded-lg hover:bg-purple-200" title="Preview ID shuffle without making changes">
+        <button onclick="prepareDatabaseDryRun()" class="px-4 py-2 bg-purple-100 text-purple-700 border border-purple-300 rounded-lg hover:bg-purple-200" title="Preview the migration order without writing anything">
             Dry Run
         </button>
         <button id="reset-prep-btn" onclick="resetPreparation()" class="hidden px-4 py-2 bg-amber-100 text-amber-700 border border-amber-300 rounded-lg hover:bg-amber-200" title="Reset preparation status">
@@ -434,57 +434,53 @@ function autoMapAll() {
 }
 
 function prepareDatabase(dryRun = false) {
-    const action = dryRun ? 'preview' : 'shuffle';
-    if (!dryRun && !confirm('This will shuffle IDs in the target database to match source IDs.\n\nMake sure you have a backup!\n\nContinue?')) {
+    if (!dryRun && !confirm('This adds the x_legacy_id tracking column to every table in the TARGET database and works out the FK-safe migration order.\n\nNo rows are moved and no IDs are changed.\n\nContinue?')) {
         return;
     }
-    
+
     const btn = document.querySelector(`button[onclick="prepareDatabase(${dryRun})"]`);
     const originalText = btn.innerHTML;
     btn.disabled = true;
     btn.innerHTML = dryRun ? 'Analyzing...' : '<span class="animate-spin">⟳</span> Preparing...';
-    
+
     fetch(`/api/mappings/projects/{{ project.id }}/prepare-database?dry_run=${dryRun}`, {
         method: 'POST'
     })
     .then(r => r.json())
     .then(data => {
         if (data.error) {
-            let msg = 'Error: ' + data.error;
-            if (data.details) {
-                if (data.details.skipped_tables?.length) {
-                    msg += `\nSkipped tables: ${data.details.skipped_tables.join(', ')}`;
-                }
-                if (data.details.no_source_mapped?.length) {
-                    msg += `\nNo source mapped: ${data.details.no_source_mapped.join(', ')}`;
-                }
-                if (data.details.no_matching_criteria?.length) {
-                    msg += `\nNo matching criteria: ${data.details.no_matching_criteria.join(', ')}`;
-                }
-            }
-            showStatus(msg, true);
-        } else {
-            const totalAligned = data.results.reduce((sum, r) => sum + (r.aligned || 0), 0);
-            const totalShuffled = data.results.reduce((sum, r) => sum + (r.shuffled || 0), 0);
-            
-            let msg = dryRun 
-                ? `DRY RUN: Would align ${totalAligned} records, shuffle ${totalShuffled} records across ${data.tables_processed} tables`
-                : `✓ Database prepared! Aligned ${totalAligned} records, shuffled ${totalShuffled} records across ${data.tables_processed} tables`;
-            
-            // Show info about skipped tables
-            if (data.tables_skipped?.length) {
-                msg += `\n(Skipped ${data.tables_skipped.length} tables marked as skipped)`;
-            }
-            if (data.tables_no_source?.length) {
-                msg += `\n(${data.tables_no_source.length} tables have no source mapped)`;
-            }
-            if (data.tables_no_matching?.length) {
-                msg += `\n(${data.tables_no_matching.length} tables have no matching criteria)`;
-            }
-            
-            showStatus(msg);
-            console.log('Prepare Database Results:', data);
+            showStatus('Error: ' + data.error, true);
+            console.error('Prepare failed:', data);
+            return;
         }
+        if (data.warning) {
+            showStatus(`${data.warning} ${data.message || ''}`, true);
+            return;
+        }
+
+        const order = data.migration_order || [];
+        const cycles = data.circular_dependencies || [];
+        const count = dryRun ? data.tables_to_prepare : data.tables_prepared;
+
+        let msg = dryRun
+            ? `DRY RUN: would prepare ${count} tables. Nothing was written.`
+            : `✓ Database prepared. x_legacy_id tracking ready on ${count} tables.`;
+
+        if (order.length) {
+            // Parents must be migrated before children: a child's FK columns are
+            // remapped from its parent's x_legacy_id map, which has to exist first.
+            msg += `\n\nMigrate in this order (parents first):\n${order.join(' → ')}`;
+        }
+        if (cycles.length) {
+            // Odoo genuinely has circular FKs (res_company ↔ res_partner). Not an
+            // error - they just need a second FK remap once all of them are loaded.
+            msg += `\n\n${cycles.length} circular FK group(s) need a second remap pass after loading:\n`
+                 + cycles.map(c => c.join(' ↔ ')).join('\n');
+        }
+
+        showStatus(msg);
+        console.log('Prepare Database Results:', data);
+        if (typeof checkPreparationStatus === 'function') checkPreparationStatus();
     })
     .catch(e => showStatus('Error: ' + e.message, true))
     .finally(() => {
@@ -560,7 +556,7 @@ async function checkPreparationStatus() {
 }
 
 async function resetPreparation() {
-    if (!confirm('Reset preparation status?\n\nThis allows you to prepare the database again. It does NOT undo the ID shuffle.')) {
+    if (!confirm('Reset preparation status?\n\nThis allows you to prepare the database again. It does NOT remove x_legacy_id or any migrated data.')) {
         return;
     }
     

@@ -61,16 +61,17 @@
                 </div>
                 <div class="flex-1">
                     <h3 class="text-lg font-semibold text-slate-900">Prepare Database</h3>
-                    <p class="text-slate-600 text-sm mt-1">Shuffle target IDs to match source IDs</p>
+                    <p class="text-slate-600 text-sm mt-1">Add x_legacy_id tracking and work out the FK-safe migration order</p>
                     
                     <div id="step-1-content" class="mt-4 hidden">
                         <div class="bg-slate-50 p-4 rounded-lg">
                             <div class="mb-4">
                                 <div class="text-sm font-medium text-slate-700 mb-2">What this does:</div>
                                 <ul class="text-sm text-slate-600 space-y-1 list-disc list-inside">
-                                    <li>Matches records by your criteria (code, company_id, etc.)</li>
-                                    <li>Updates target IDs to match source IDs</li>
-                                    <li>Moves unmatched records to temporary IDs (90M+ range)</li>
+                                    <li>Adds the x_legacy_id tracking column to every table (left empty)</li>
+                                    <li>Works out the FK-safe migration order: parents before children</li>
+                                    <li>Reports circular FKs, which need a second remap pass</li>
+                                    <li>Does not move rows or change any IDs</li>
                                 </ul>
                             </div>
                             
@@ -322,14 +323,22 @@ async function prepareDatabase(dryRun) {
         const data = await response.json();
         
         if (data.success) {
-            const totalAligned = data.results.reduce((sum, r) => sum + (r.aligned || 0), 0);
-            const msg = dryRun 
-                ? `Dry run: Would align ${totalAligned} records`
-                : `Prepared! Aligned ${totalAligned} records`;
+            const order = data.migration_order || [];
+            const cycles = data.circular_dependencies || [];
+            let msg = dryRun
+                ? `Dry run: would prepare ${data.tables_processed} tables. Nothing written.`
+                : `Prepared! x_legacy_id tracking ready on ${data.tables_processed} tables.`;
+            if (order.length) {
+                msg += `\n\nMigrate in this order (parents first):\n${order.join(' → ')}`;
+            }
+            if (cycles.length) {
+                msg += `\n\n${cycles.length} circular FK group(s) need a second remap pass:\n`
+                     + cycles.map(c => c.join(' ↔ ')).join('\n');
+            }
             alert(msg);
             if (!dryRun) loadWizardState();
         } else {
-            alert('Error: ' + data.error);
+            alert('Error: ' + data.error + (data.message ? '\n\n' + data.message : ''));
         }
     } catch (e) {
         alert('Error: ' + e.message);

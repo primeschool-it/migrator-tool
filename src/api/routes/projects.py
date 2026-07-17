@@ -66,19 +66,11 @@ async def list_projects(
                         <h3 class="text-lg font-semibold text-slate-900">{p.name}</h3>
                         <p class="text-sm text-slate-500 mt-1">{p.description or ""}</p>
                         <div class="flex items-center gap-4 mt-3 text-sm">
-                            <span class="flex items-center gap-1 text-green-600">
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 10l7-7m0 0l7 7m-7-7v18"/>
-                                </svg>
-                                {p.source_version}
-                            </span>
-                            <span class="text-slate-400">→</span>
-                            <span class="flex items-center gap-1 text-amber-600">
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 14l-7 7m0 0l-7-7m7 7V3"/>
-                                </svg>
-                                {p.target_version}
-                            </span>
+                            <span class="text-slate-500">{p.source_version}</span>
+                            <svg class="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"/>
+                            </svg>
+                            <span class="font-medium text-green-600">{p.target_version}</span>
                         </div>
                     </div>
                     <div class="flex items-center gap-2">
