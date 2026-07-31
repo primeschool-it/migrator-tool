@@ -50,6 +50,19 @@ class TableResult:
         }
 
 
+def _update_existing(target_table: str) -> bool:
+    """Should a matched row in the target be overwritten by the source's version?
+
+    Defaults to yes. The matching-rule library can say otherwise per table
+    (`on_existing="skip"`), which is how "this row already exists, leave it alone"
+    is expressed for tables whose target values belong to the new version.
+    """
+    from defaults_library.matching_rules import library
+
+    rule = library.find_rule(target_table)
+    return not (rule and rule.on_existing == "skip")
+
+
 async def build_column_mapping(
     db, mapping: TableMapping, source_db, target_db
 ) -> Dict[str, Any]:
@@ -146,7 +159,10 @@ async def migrate_mapped_table(
             defaults=built["defaults"],
             id_mapping=mapping.id_mapping or {},
             matching_columns=mapping.matching_columns or [],
-            update_existing=True,
+            # Some tables must not have the template's row overwritten by the source's:
+            # ir_config_parameter's value and ir_model_data's external ids belong to the
+            # new version. The library rule carries that decision per table.
+            update_existing=_update_existing(mapping.target_table),
             dry_run=dry_run,
             source_version=project.source_version,
             target_version=project.target_version,

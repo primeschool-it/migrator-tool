@@ -299,13 +299,13 @@ async function createTargetDatabase() {
         const data = await response.json();
 
         if (data.success) {
-            alert('Database created!');
+            await uiAlert({title: 'Database created', tone: 'success'});
             loadWizardState();
         } else {
-            alert('Error: ' + data.error);
+            await uiAlert({title: 'Could not create the database', message: data.error, tone: 'danger'});
         }
     } catch (e) {
-        alert('Error: ' + e.message);
+        await uiAlert({title: 'Could not create the database', message: e.message, tone: 'danger'});
     } finally {
         btn.disabled = false;
         btn.innerHTML = originalText;
@@ -337,13 +337,18 @@ async function prepareDatabase(dryRun) {
                 msg += `\n\n${cycles.length} circular FK group(s) need a second remap pass:\n`
                      + cycles.map(c => c.join(' ↔ ')).join('\n');
             }
-            alert(msg);
+            await uiAlert({
+                title: dryRun ? 'Dry run complete' : 'Target prepared',
+                message: msg.split('\n\n')[0],
+                detail: msg.split('\n\n').slice(1).join('\n\n'),
+                tone: 'success',
+            });
             if (!dryRun) loadWizardState();
         } else {
-            alert('Error: ' + data.error + (data.message ? '\n\n' + data.message : ''));
+            await uiAlert({title: 'Prepare failed', message: data.error, detail: data.message || '', tone: 'danger'});
         }
     } catch (e) {
-        alert('Error: ' + e.message);
+        await uiAlert({title: 'Prepare failed', message: e.message, tone: 'danger'});
     } finally {
         btn.disabled = false;
         btn.innerHTML = originalText;
@@ -361,10 +366,10 @@ async function startMigration() {
             loadWizardState();
             pollMigrationProgress();
         } else {
-            alert('Error: ' + data.error);
+            await uiAlert({title: 'Could not start the migration', message: data.error, tone: 'danger'});
         }
     } catch (e) {
-        alert('Error: ' + e.message);
+        await uiAlert({title: 'Could not start the migration', message: e.message, tone: 'danger'});
     }
 }
 
@@ -391,7 +396,13 @@ async function pollMigrationProgress() {
 }
 
 async function resetWorkflow() {
-    if (!confirm('Reset workflow? This will allow you to start over.')) return;
+    const ok = await uiConfirm({
+        title: 'Reset the workflow?',
+        message: 'Clears the recorded progress so you can start over. The databases themselves are not touched.',
+        confirmLabel: 'Reset',
+        tone: 'warning',
+    });
+    if (!ok) return;
     
     try {
         const response = await fetch(`/api/workflow/projects/{{ project.id }}/reset`, {
@@ -400,11 +411,11 @@ async function resetWorkflow() {
         const data = await response.json();
         
         if (data.success) {
-            alert('Workflow reset');
+            showToast('Workflow reset');
             loadWizardState();
         }
     } catch (e) {
-        alert('Error: ' + e.message);
+        await uiAlert({title: 'Reset failed', message: e.message, tone: 'danger'});
     }
 }
 </script>

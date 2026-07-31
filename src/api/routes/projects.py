@@ -232,6 +232,103 @@ async def test_connections(
     return results
 
 
+@router.get("/{project_id}/test-odoo")
+async def test_odoo_connection(
+    project_id: int,
+    db: AsyncSession = Depends(get_db)
+):
+    """Authenticate against the configured live Odoo and report what answered.
+
+    Separate from `test-connections`, which tests Postgres. This one exists so a
+    typo in the URL or login is found on the settings page rather than at the moment
+    someone asks for field defaults.
+    """
+    repo = ProjectRepository(db)
+    project = await repo.get_by_id(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    if not project.target_odoo_url:
+        return {"connected": False, "error": "No Odoo URL configured"}
+
+    from src.services.odoo_defaults import OdooDefaultsService
+    import asyncio
+
+    database = project.target_odoo_db or project.target_db
+    login = project.target_odoo_user or "admin"
+
+    def connect():
+        # xmlrpc is blocking; keep it off the event loop.
+        svc = OdooDefaultsService(
+            url=project.target_odoo_url,
+            db=database,
+            username=login,
+            password=project.target_odoo_password or "",
+        )
+        return svc.uid
+
+    try:
+        uid = await asyncio.to_thread(connect)
+        return {"connected": True, "uid": uid, "database": database, "login": login}
+    except Exception as e:  # noqa: BLE001 - report, do not 500 a settings page
+        return {"connected": False, "error": str(e), "database": database, "login": login}
+
+
+@router.get("/{project_id}/odoo-report")
+async def odoo_report(
+    project_id: int,
+    db: AsyncSession = Depends(get_db)
+):
+    """Read-only report on the source and target: modules, size, tables, rows.
+
+    The question this answers is "can the target actually hold the source's data" -
+    a module installed in the source and missing from the target has nowhere to put
+    its tables, and that is far easier to read here than to infer from an unmapped
+    table three stages later. Nothing is written; no Odoo needs to be running.
+    """
+    from src.services.database import DatabaseService
+    from src.services import odoo_report as report
+
+    repo = ProjectRepository(db)
+    project = await repo.get_by_id(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    async def look_at(user, password, host, port, database, label, version):
+        svc = DatabaseService(
+            f"postgresql://{user}:{password}@{host}:{port}/{database}"
+        )
+        try:
+            await svc.connect()
+        except Exception as e:
+            return {
+                "label": label, "version": version, "database": database,
+                "error": f"Cannot connect: {e}", "modules": [], "module_count": 0,
+                "tables": 0, "size": None, "total_rows": 0, "biggest_tables": [],
+            }
+        try:
+            summary = await report.summarise(svc, label, version)
+            summary["database"] = database
+            return summary
+        finally:
+            await svc.disconnect()
+
+    source = await look_at(
+        project.source_user, project.source_password, project.source_host,
+        project.source_port, project.source_db, "Source", project.source_version,
+    )
+    target = await look_at(
+        project.target_user, project.target_password, project.target_host,
+        project.target_port, project.target_db, "Target", project.target_version,
+    )
+
+    return {
+        "source": source,
+        "target": target,
+        "modules": report.compare_modules(source, target),
+    }
+
+
 @router.post("/{project_id}/tables/load")
 async def load_source_tables(
     project_id: int,
@@ -535,10 +632,29 @@ async def auto_map_tables(
                 # Skip tables that can't be mapped
                 continue
         
+        # Pre-fill the matching criteria from the global rule library, so a choice
+        # made once ("res_users matches on login") applies to every project after it
+        # instead of being re-picked table by table. Only fills gaps: a criterion
+        # already chosen for this project always wins.
+        from defaults_library.matching_rules import library
+
+        rules_applied = 0
+        for mapping in matched_mappings:
+            if mapping.skip or mapping.matching_columns:
+                continue
+            rule = library.find_rule(mapping.target_table)
+            if rule:
+                mapping.matching_columns = list(rule.columns)
+                rules_applied += 1
+
         await source_db.disconnect()
         await db.commit()
-        
-        return {"tables_matched": tables_matched, "columns_mapped": columns_mapped}
+
+        return {
+            "tables_matched": tables_matched,
+            "columns_mapped": columns_mapped,
+            "rules_applied": rules_applied,
+        }
         
     except Exception as e:
         return {"error": str(e)}

@@ -5,6 +5,7 @@ from typing import Optional, List, Dict, Any
 from datetime import datetime
 
 from src.models.workflow import MigrationWorkflow, MigrationStep
+from src.services.pg_admin import copy_database, describe_sessions
 
 
 class WorkflowService:
@@ -136,15 +137,27 @@ class WorkflowService:
                 done(msg)
 
             if template_db_name:
+                # A running Odoo keeps a pool of idle connections open on the template,
+                # and CREATE DATABASE ... TEMPLATE refuses to copy a database anything is
+                # connected to. Terminating those sessions is not enough on its own - the
+                # pool reconnects within milliseconds - so copy_database blocks new
+                # connections for the duration, clears the existing ones, retries the copy,
+                # and always unblocks afterwards. The operator never has to stop the
+                # server or run SQL by hand.
+                msg = f"Clearing sessions on template '{template_db_name}'"
+                step(msg, 55)
+                if progress:
+                    holders = await describe_sessions(conn, template_db_name)
+                    progress.set_status("running", f"{msg}: {holders}")
+                done(msg)
+
                 msg = f"Copying '{template_db_name}' into '{target_db_name}'"
                 step(msg, 60)
                 if progress:
                     progress.set_status(
                         "running", f"{msg} - this can take a while for a large template"
                     )
-                await conn.execute(
-                    f'CREATE DATABASE "{target_db_name}" TEMPLATE "{template_db_name}"'
-                )
+                await copy_database(conn, template_db_name, target_db_name)
                 done(msg)
             else:
                 msg = f"Creating empty database '{target_db_name}'"

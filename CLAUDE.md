@@ -48,7 +48,7 @@ read.
 ### Verify the machine can actually run a migration
 
 ```bash
-pytest tests/                                    # 27 tests
+pytest tests/                                    # 40 tests
 pytest tests/test_integration_new_project.py -v  # needs a real postgres superuser
 ```
 
@@ -121,7 +121,8 @@ get **fresh target ids**, and `x_legacy_id` is what ties a target row back to th
 source row it came from. That column is the identity spine of the whole system.
 
 1. **Create target from template** — `CREATE DATABASE ... TEMPLATE`. Unconditionally
-   destructive. (`PrepareDatabaseService.recreate_from_template`.)
+   destructive. (`PrepareDatabaseService.recreate_from_template`.) Never issue that statement
+   directly: go through `pg_admin.copy_database`, which owns the quiescing described in Traps.
 2. **Prepare** — `create_legacy_id_columns` adds `x_legacy_id INTEGER` (nullable) plus
    an index to every table with an `id`. **It is deliberately left NULL**; see Traps.
 3. **Migrate a table** (`MigrationService.migrate_table`, `src/services/migration_service.py`)
@@ -144,6 +145,63 @@ ids could be inserted verbatim, which cannot work when ids are project-specific 
 dropped the very FK constraints whose `ON UPDATE CASCADE` it depended on. If you find a
 reference to it, it is stale.
 
+### The operator sequence — four stages, and mapping is one of them
+
+`/projects/{id}` drives the run: **0 Create Target Database → 1 Map Tables → 2 Prepare Database →
+3 Migrate Data**. Mapping is not optional tidying: `prepare` derives the FK-safe order from the
+`TableMapping` rows and returns `No tables mapped to a source table` when there are none, so a
+project that skips it cannot be prepared. Stage 1 is `POST .../tables/load-both` (compare the two
+catalogs, create mapping rows) followed by `POST .../tables/auto-map` (match by name); the full
+editor is `/projects/{id}/tables`.
+
+Note the asymmetry: `create_legacy_id_columns` ALTERs **every** table in the target regardless of
+what is mapped, so only the ordering half of prepare actually needs the mappings. The gate is
+therefore stricter than the work — worth remembering before concluding the error is wrong.
+
+### Skipping Odoo's own tables
+
+The target came from a fresh template, so every table the framework builds for itself is already
+present and correct there — copying the source's v12 versions over them is at best a no-op and at
+worst destructive. `src/services/system_tables.py` classifies them, and
+`POST /api/mappings/projects/{id}/skip-system-tables` (with `dry_run`) marks them skipped. Three
+rules in priority order: `KEEP_ALWAYS` (tables that *look* like framework and are not —
+`ir_attachment` holds client files, `ir_property` their defaults, `ir_sequence` their numbering)
+beats `SKIP_EXACT` beats `SKIP_PATTERNS`. **Unrecognised tables are kept**: a table wrongly skipped
+is silent data loss, one wrongly migrated is visible and fixable. On a base+mail+faturaqui v16
+target this skips 124 of 199.
+
+### Reading the two databases
+
+`GET /api/projects/{id}/odoo-report` (UI: "Database Report" on the project page) reports each side's
+size, table count, installed modules and estimated rows, and diffs the module lists. Modules
+installed in the source and missing from the target are the actionable finding — their tables have
+nowhere to go — and it is far easier to read there than to infer from an unmapped table three stages
+later. Row counts come from `pg_class.reltuples`, an estimate: exact `count(*)` over hundreds of
+tables would scan the whole database on every page load.
+
+### Type coercion — v16 turned translated fields into jsonb
+
+`src/services/pg_coerce.py` reshapes a source value to fit the target column before asyncpg sees
+it. The big case: Odoo 16 moved every `translate=True` field from `varchar` + `ir_translation` rows
+to a single `jsonb` column keyed by language, so v12's `name = 'Access Rights'` must become
+`{"en_US": "Access Rights"}`. Without it `res_groups`, `mail_template`, `mail_message_subtype`,
+`mail_activity_type` and `ir_cron` all fail with `invalid input syntax for type json - Token "..."
+is invalid`. It also fixes `int` into a `text` column, whose error names an argument position
+(`invalid input for query argument $16`) rather than a column. Re-running is safe: a value that
+already parses as a JSON *object* is passed through, not double-wrapped.
+
+Only lossless, unambiguous conversions belong there. Anything requiring a decision about *meaning*
+— a renamed column, a v12 boolean becoming a v16 rank — is a transformation in `src/transformations/`.
+
+### `on_existing` — when the template's row should win
+
+A matching rule may set `on_existing="skip"` so a source row that matches an existing target row
+leaves it alone instead of overwriting it. `ir_config_parameter` and `ir_model_data` use it: their
+target values belong to the new version. Note `ir_config_parameter` must match on `key` **alone** —
+that is its unique constraint (`ir_config_parameter_key_uniq`). Matching on key+value fails to
+recognise a parameter whose value differs and then inserts a duplicate key, which is the exact error
+the rule exists to prevent.
+
 ### Ordering constraints — violating these corrupts data
 
 1. Template→target copy precedes everything.
@@ -164,6 +222,18 @@ coincide with some source row's legacy id, and rewriting it would re-point it at
 parent. M2M tables have no `id`, so they never get stamped — the remapper **refuses** them
 rather than guessing.
 
+**The copy needs the *template* free of connections, not just the target.** `CREATE DATABASE ...
+TEMPLATE t` fails with `source database "t" is being accessed by other users` if anything at all is
+connected to `t`, and a running Odoo holds an idle pool open on it — so in practice the template is
+never idle. Terminating its backends is not enough either: the pool reconnects within milliseconds
+and the copy loses the race. `src/services/pg_admin.py` is the answer — `copy_database` sets
+`ALLOW_CONNECTIONS false`, terminates, copies with retries, and **always** restores the flag in a
+`finally`. Both live callers (`workflow_service.recreate_target_database` and
+`PrepareDatabaseService.recreate_from_template`) go through it. Two consequences: if that process is
+killed mid-copy the template stays unreachable until someone runs
+`ALTER DATABASE ... ALLOW_CONNECTIONS true`; and blocking requires database-owner or superuser
+rights, so without them it degrades to terminate-and-retry rather than failing.
+
 **The `id_mapping` direction is inverted between subsystems:**
 - `TableMapping.id_mapping` is persisted as `{str(target_id): source_id}` and inverted on
   read in `migration_service.py`.
@@ -183,6 +253,14 @@ Check the direction every single time.
   prepare set `is_prepared = True` (showing "✓ ready", blocking retry) when every table errored.
 - `create_legacy_id_columns` raised `NameError` (`len(skipped)` vs `skipped_tables`).
 - `GET /api/projects/count` → 422; the route now exists and is declared above `/{project_id}`.
+- `POST /projects/{id}/edit` 500'd with `UnboundLocalError: templates` for any missing project. The
+  handler rebound `templates = request.app.state.templates` near its end, which made the name local
+  for the *whole* function, so the earlier 404 branch referenced it before assignment. The route
+  functions are nested inside `create_app` and already close over `templates` — never rebind it.
+- Create/Recreate Database died on `source database "..." is being accessed by other users` whenever
+  an Odoo was running against the template. `pg_admin.py` had been written to solve exactly this but
+  was imported by nothing; both callers now use it. Verified against a template with 30 live Odoo
+  sessions: the copy succeeds and the template is left accepting connections again.
 
 **Still live:**
 - **No transactions.** Every statement autocommits on its own pooled connection; a mid-table
@@ -207,13 +285,47 @@ Check the direction every single time.
 - **`src/services/migration.py::MigrationService` (Polars/`COPY`) is dead in the web app** — superseded by `migration_service.py` and semantically incompatible with it (writes `id`, no upsert, no `x_legacy_id`, no transformations, no M2M). Reachable only via the CLI and the unused `/api/migrations/*` router. **But `PrepareDatabaseService` in that same file is live and essential** — it owns steps 1–2. Don't delete the file.
 - **`/api/migrations/*` is abandoned.** The UI only calls `/api/mappings/*` and `/api/workflow/*`. Prepare-database and auto-map/migrate each exist in *three* routers.
 - **`odoo-migration/` is a dead vendored predecessor** — the old script-based tool from a different org (`gitlab.com/tkopen/odoo-migration`), imported by nothing. It's wired in as a **broken gitlink with no `.gitmodules`**, so a fresh clone gets an empty directory and `git status` shows it permanently dirty. **Never import it**: its `config.py` opens Postgres connections at import time and contains hardcoded superuser passwords. Do not confuse it with the live top-level `defaults_library/`.
-- `pyproject.toml` is broken: `[project.scripts] migrator = "app.cli.main:app"` points at a non-existent package (should be `src.cli.main:app`), hatchling has no packages config, and `pytest`/`alembic` are declared but **there are no tests and no alembic migrations**. Schema changes have no migration path.
+- `pyproject.toml` is broken: `[project.scripts] migrator = "app.cli.main:app"` points at a non-existent package (should be `src.cli.main:app`), hatchling has no packages config, and `alembic` is declared but **there are no alembic migrations**. Schema changes have no migration path.
 - `server.log` is tracked in git despite being gitignored (ignore rules don't apply to already-tracked files).
+- **`templates/setup.html` is dead** — nothing in `src/` renders it. It carries its own Source /
+  Target / Template connection blocks, so it looks like a live page when you grep for form fields.
+  The two live pages with those blocks are `project_edit.html` (`/projects/{id}/edit`, editable) and
+  `project_detail.html` (`/projects/{id}`, read-only cards).
 
 ## Working here
 
+- **This is a tool for migrating databases, not the migration of one database.** Whatever project
+  is loaded while you work — FaturAqui, a v12→v16 pair, one client's data — is the case being
+  driven, never the specification. Fixing a failure by naming the table, database, company or id in
+  front of you looks like progress and is a regression: the next database hits the same failure
+  under a different name, with a special case now in the way. Solve at the level of the mechanism.
+  A jsonb column takes a wrapped value because *v16 stores translated fields as jsonb* — read the
+  target's column types and coerce; do not enumerate the five tables that failed today. Rules are
+  keyed on **table and column names only**: no ids, no database names, no credentials — that is
+  what makes the knowledge base portable between machines. Version-specific behaviour lives in
+  `src/transformations/` and nowhere else. Prefer defaults that degrade safely on an unfamiliar
+  database: unrecognised tables are migrated rather than skipped, unknown types pass through
+  untouched.
 - Declarative over imperative: mappings describe *what* to migrate; Python does the migrating. Keep logic in Python, not in DB fields.
 - Validation belongs in the UI; execution in Python.
+- **Never use `alert()` / `confirm()` / `prompt()`.** `base.html` defines `uiConfirm()` and
+  `uiAlert()` - one styled modal for the whole app, promise-returning so callers stay `await`-shaped,
+  with tones (danger / warning / info / success), Esc to cancel and Enter to confirm. Pass `items:
+  [{label, note}]` for a list of records: the identifier renders in mono and its explanation in
+  quieter prose underneath, which stays readable past a handful of entries where `detail` free text
+  does not.
+- Matching criteria are remembered. `TableMapping.matching_columns` is per project, so
+  `PATCH .../matching-criteria` also writes the choice to the global rule library
+  (`defaults_library/matching_rules.py` + `user_rules.json`) unless `remember=false`, and auto-map
+  fills any empty criteria from that library. Choosing "res_users matches on login" once makes it
+  the default in every project after it.
+- HTML forms post via htmx (`hx-post` + `hx-target="#form-result"`), so a successful save swaps a
+  partial in and **nothing else on the page changes** — no reload, no field reset. On the long
+  connection forms that reads as "the button does nothing". `partials/form_success.html` therefore
+  fires `showToast()` and scrolls itself into view; keep that when adding new form results.
 - Explicit SQL over dynamic cleverness.
-- There are no tests. Verify changes by driving the actual UI flow against a real source/target/template trio.
+- `tests/` holds 40 tests (`pytest tests/`). They cover the engine's pure logic — fk graph, remapper,
+  transformations, knowledge base, operations, progress — plus two integration tests that skip unless a
+  superuser Postgres is reachable. Nothing covers the HTML routes or the UI, so changes there still have
+  to be verified by driving the actual flow against a real source/target/template trio.
 - Secrets: project DB passwords are stored **in plaintext** in the tool's own database, and in `odoo-migration/config.py`. Don't propagate them into logs, commits, or new files.

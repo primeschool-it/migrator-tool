@@ -12,7 +12,7 @@ class MigrationStep(str, Enum):
     """Migration workflow steps."""
     NOT_STARTED = "not_started"
     DB_CREATED = "db_created"           # Database created from template
-    DB_PREPARED = "db_prepared"         # IDs shuffled, ready for migration
+    DB_PREPARED = "db_prepared"         # x_legacy_id added + FK order computed (no id shuffle)
     MIGRATING = "migrating"             # Migration in progress
     COMPLETED = "completed"             # All done
     FAILED = "failed"                   # Error occurred

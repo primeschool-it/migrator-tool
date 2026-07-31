@@ -1091,7 +1091,7 @@ async function saveManualMatches() {
         if (data.error) {
             console.error('Migration error:', data.error);
             showStatus(data.error, true);
-            alert('Error: ' + data.error);
+            await uiAlert({title: 'Migration error', message: data.error, tone: 'danger'});
         } else {
             showStatus(`Saved ${data.stored} matches!`);
             closeInteractiveMatcher();
@@ -1505,10 +1505,15 @@ function storeIdMapping() {
     .catch(e => showStatus('Error: ' + e.message, true));
 }
 
-function clearIdMapping() {
-    if (!confirm('Are you sure? This will clear all stored ID mappings for this table.')) {
-        return;
-    }
+async function clearIdMapping() {
+    const ok = await uiConfirm({
+        title: 'Clear the stored ID mappings?',
+        message: 'Discards every source-to-target match recorded for this table. '
+               + 'The matching criteria themselves are kept.',
+        confirmLabel: 'Clear Matches',
+        tone: 'danger',
+    });
+    if (!ok) return;
     
     fetch('/api/mappings/tables/{{ mapping.target_table }}/clear-matches?project_id={{ project.id }}', {
         method: 'POST'

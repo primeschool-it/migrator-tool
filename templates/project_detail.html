@@ -97,10 +97,53 @@
             </div>
         </div>
 
-        <!-- Stage 1: Prepare Database -->
-        <div id="stage-prepare" class="mb-6 pb-6 border-b border-slate-200">
+        <!-- Stage 1: Map Tables -->
+        <!-- Mandatory, not optional: Prepare computes the migration order from the
+             mapped tables and refuses to run with none, so this belongs in the stage
+             list rather than in Quick Links at the bottom of the page. -->
+        <div id="stage-map" class="mb-6 pb-6 border-b border-slate-200">
             <div class="flex items-start gap-4">
                 <div class="stage-number w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold flex-shrink-0">1</div>
+                <div class="flex-1">
+                    <h3 class="font-semibold text-slate-900">Map Tables</h3>
+                    <p class="text-slate-600 text-sm">Match each target table to the source table it is migrated from</p>
+
+                    <div id="stage-map-content" class="mt-3">
+                        <div class="bg-slate-50 p-4 rounded-lg">
+                            <p class="text-sm text-slate-600 mb-3">
+                                Compares the source and target catalogs, then matches tables by name.
+                                Nothing is written to either database - the mappings live in the tool.
+                            </p>
+                            <div id="map-counts" class="mb-3 text-sm text-slate-600">Checking mappings...</div>
+                            <div class="flex gap-2 flex-wrap">
+                                <button onclick="loadBothCatalogs()" id="load-both-btn" class="px-3 py-1.5 bg-indigo-600 text-white text-sm rounded hover:bg-indigo-700">
+                                    Map Sync Tables
+                                </button>
+                                <button onclick="autoMapTables()" id="auto-map-btn" class="px-3 py-1.5 bg-white text-slate-700 border border-slate-300 text-sm rounded hover:bg-slate-50">
+                                    Auto Map All
+                                </button>
+                                <a href="/projects/{{ project.id }}/tables" class="px-3 py-1.5 bg-white text-slate-700 border border-slate-300 text-sm rounded hover:bg-slate-50">
+                                    Review Mappings
+                                </a>
+                            </div>
+                            <div id="map-error" class="hidden mt-3 bg-red-50 border border-red-200 rounded p-3">
+                                <div class="text-red-700 text-sm font-medium">Error</div>
+                                <div id="map-error-message" class="text-red-600 font-mono text-xs mt-1 whitespace-pre-wrap"></div>
+                            </div>
+                            <div id="map-success" class="hidden mt-3 bg-green-50 border border-green-200 rounded p-3">
+                                <div class="text-green-700 text-sm font-medium">Success</div>
+                                <div id="map-success-message" class="text-green-600 text-sm mt-1"></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Stage 2: Prepare Database -->
+        <div id="stage-prepare" class="mb-6 pb-6 border-b border-slate-200">
+            <div class="flex items-start gap-4">
+                <div class="stage-number w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold flex-shrink-0">2</div>
                 <div class="flex-1">
                     <h3 class="font-semibold text-slate-900">Prepare Database</h3>
                     <p class="text-slate-600 text-sm">Add x_legacy_id tracking and compute the migration order</p>
@@ -148,10 +191,10 @@
             </div>
         </div>
 
-        <!-- Stage 2: Migrate Data -->
+        <!-- Stage 3: Migrate Data -->
         <div id="stage-migrate" class="mb-6 pb-6 border-b border-slate-200">
             <div class="flex items-start gap-4">
-                <div class="stage-number w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold flex-shrink-0">2</div>
+                <div class="stage-number w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold flex-shrink-0">3</div>
                 <div class="flex-1">
                     <h3 class="font-semibold text-slate-900">Migrate Data</h3>
                     <p class="text-slate-600 text-sm">Transfer data from source to target</p>
@@ -211,9 +254,10 @@
         </div>
 
         <!-- Stage 3: Complete -->
+        <!-- Stage 4: Complete -->
         <div id="stage-complete" class="opacity-50">
             <div class="flex items-start gap-4">
-                <div class="stage-number w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold flex-shrink-0">3</div>
+                <div class="stage-number w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold flex-shrink-0">4</div>
                 <div class="flex-1">
                     <h3 class="font-semibold text-slate-900">Complete</h3>
                     <p class="text-slate-600 text-sm">Migration finished</p>
@@ -284,6 +328,22 @@
         </div>
     </div>
 
+    <!-- Database Report -->
+    <!-- Loaded on demand: it opens both databases and reads their catalogs, which is
+         a second or two and not something every page view should pay for. -->
+    <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-8">
+        <div class="flex items-center justify-between mb-4">
+            <div>
+                <h2 class="text-lg font-semibold">Database Report</h2>
+                <p class="text-sm text-slate-600">What is in each database, and which modules the target is missing</p>
+            </div>
+            <button onclick="loadOdooReport()" id="report-btn" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 text-sm">
+                Run Report
+            </button>
+        </div>
+        <div id="report-body" class="text-sm text-slate-500">Not run yet.</div>
+    </div>
+
     <!-- Quick Links -->
     <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
         <h2 class="text-lg font-semibold mb-4">Quick Links</h2>
@@ -327,12 +387,75 @@ async function loadProjectStatus() {
 }
 
 function updateUI(connData, wfData, eligibleTables) {
-    // Just update the eligible tables count, buttons always visible
-    if (eligibleTables) {
-        const list = eligibleTables.slice(0, 5).map(t => t.target_table).join(', ');
-        document.getElementById('eligible-tables').textContent = 
-            eligibleTables.length + ' tables ready: ' + list;
+    const mapped = eligibleTables || [];
+
+    // Stage 1 - Map Tables. Prepare derives the migration order from these, so with
+    // none mapped it can only fail; say so here instead of letting the operator find
+    // out from "No tables mapped to a source table" two stages later.
+    const counts = document.getElementById('map-counts');
+    if (mapped.length) {
+        const list = mapped.slice(0, 5).map(t => t.target_table).join(', ');
+        counts.innerHTML = `<b>${mapped.length}</b> table(s) mapped to a source table: ${list}` +
+            (mapped.length > 5 ? ', ...' : '');
+        showStage('stage-map', 'done');
+    } else {
+        counts.innerHTML = '<span class="text-amber-700">No tables mapped yet. ' +
+            'Run <b>Map Sync Tables</b>, then <b>Auto Map All</b>, before preparing.</span>';
+        showStage('stage-map', 'active');
     }
+
+    // Stage 2 - Prepare. Disabled until stage 1 has produced something to order.
+    const list = mapped.slice(0, 5).map(t => t.target_table).join(', ');
+    document.getElementById('eligible-tables').textContent =
+        mapped.length + ' tables ready' + (mapped.length ? ': ' + list : '');
+    document.querySelectorAll('#stage-prepare button').forEach(btn => {
+        btn.disabled = mapped.length === 0;
+        btn.classList.toggle('opacity-50', mapped.length === 0);
+        btn.classList.toggle('cursor-not-allowed', mapped.length === 0);
+        btn.title = mapped.length === 0 ? 'Map tables first (stage 1)' : '';
+    });
+}
+
+function showMapResult(message, isError) {
+    const okBox = document.getElementById('map-success');
+    const errBox = document.getElementById('map-error');
+    okBox.classList.toggle('hidden', isError);
+    errBox.classList.toggle('hidden', !isError);
+    document.getElementById(isError ? 'map-error-message' : 'map-success-message').textContent = message;
+}
+
+async function runMapStep(btnId, url, label, describe) {
+    const btn = document.getElementById(btnId);
+    const original = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = label;
+    try {
+        const r = await fetch(url, {method: 'POST'});
+        const d = await r.json();
+        if (d.error) {
+            showMapResult(d.error, true);
+        } else {
+            showMapResult(describe(d), false);
+            await loadProjectStatus();   // refresh counts and re-gate Prepare
+        }
+    } catch (e) {
+        showMapResult(String(e), true);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = original;
+    }
+}
+
+function loadBothCatalogs() {
+    return runMapStep('load-both-btn', '/api/projects/{{ project.id }}/tables/load-both',
+        'Comparing...',
+        d => `${d.mappings_created || 0} new table(s), ${d.columns_added || 0} new column(s).`);
+}
+
+function autoMapTables() {
+    return runMapStep('auto-map-btn', '/api/projects/{{ project.id }}/tables/auto-map',
+        'Matching...',
+        d => `${d.tables_matched || 0} table(s) matched, ${d.columns_mapped || 0} column(s) mapped.`);
 }
 
 function showStage(stageId, state) {
@@ -506,14 +629,20 @@ async function prepareDatabase(dryRun) {
 
 
 async function startMigration(dryRun = false) {
-    if (!dryRun && !confirm(
-        'This writes data into the TARGET database:\n\n' +
-        '  1. loads every mapped table from the source\n' +
-        '  2. repairs foreign keys from each table\'s x_legacy_id map\n\n' +
-        'There is no transaction around this - a failure part way through leaves ' +
-        'the rows already written in place. Make sure you can recreate the target ' +
-        'from its template.\n\nContinue?'
-    )) return;
+    if (!dryRun) {
+        const ok = await uiConfirm({
+            title: 'Start the migration?',
+            message: 'This writes data into the TARGET database.',
+            detail: '1. loads every mapped table from the source\n'
+                  + '2. repairs foreign keys from each table\'s x_legacy_id map\n\n'
+                  + 'There is no transaction around this - a failure part way through '
+                  + 'leaves the rows already written in place. Make sure you can '
+                  + 'recreate the target from its template.',
+            confirmLabel: 'Start Migration',
+            tone: 'danger',
+        });
+        if (!ok) return;
+    }
 
     const btn = document.getElementById('migrate-btn');
     const originalText = btn.textContent;
@@ -608,14 +737,98 @@ async function pollMigrationProgress() {
 }
 
 async function resetWorkflow() {
-    if (!confirm('Reset workflow to start over?')) return;
-    
+    const ok = await uiConfirm({
+        title: 'Reset the workflow?',
+        message: 'Clears the recorded progress so you can start over. The databases '
+               + 'themselves are not touched.',
+        confirmLabel: 'Reset',
+        tone: 'warning',
+    });
+    if (!ok) return;
+
     try {
         await fetch('/api/workflow/projects/{{ project.id }}/reset', {method: 'POST'});
-        alert('Workflow reset');
+        showToast('Workflow reset');
         loadProjectStatus();
     } catch (e) {
-        alert('Error: ' + e.message);
+        await uiAlert({title: 'Reset failed', message: e.message, tone: 'danger'});
+    }
+}
+
+function fmt(n) { return (n || 0).toLocaleString(); }
+
+function reportColumn(d) {
+    if (d.error) {
+        return `<div class="p-4 rounded-lg bg-red-50 border border-red-200">
+                  <div class="font-semibold text-red-800">${d.label} (${d.version})</div>
+                  <div class="text-xs font-mono text-red-600 mt-1">${d.error}</div>
+                </div>`;
+    }
+    const rows = (d.biggest_tables || []).slice(0, 8).map(t =>
+        `<div class="flex justify-between gap-4 py-1 border-b border-slate-100 last:border-0">
+           <span class="font-mono text-xs text-slate-700 truncate">${t.table}</span>
+           <span class="text-xs text-slate-500 tabular-nums">${fmt(t.rows)}</span>
+         </div>`).join('');
+    return `<div class="p-4 rounded-lg bg-slate-50 border border-slate-200">
+              <div class="font-semibold text-slate-900">${d.label} (${d.version})</div>
+              <div class="font-mono text-xs text-slate-500 truncate mb-3">${d.database}</div>
+              <div class="grid grid-cols-2 gap-3 mb-3">
+                <div><div class="text-xl font-bold text-slate-900">${d.size || '-'}</div><div class="text-xs text-slate-500">on disk</div></div>
+                <div><div class="text-xl font-bold text-slate-900">${fmt(d.tables)}</div><div class="text-xs text-slate-500">tables</div></div>
+                <div><div class="text-xl font-bold text-slate-900">${fmt(d.module_count)}</div><div class="text-xs text-slate-500">modules installed</div></div>
+                <div><div class="text-xl font-bold text-slate-900">${fmt(d.total_rows)}</div><div class="text-xs text-slate-500">rows (estimated)</div></div>
+              </div>
+              <div class="text-xs font-medium text-slate-600 mb-1">Biggest tables</div>
+              ${rows || '<div class="text-xs text-slate-400">none</div>'}
+            </div>`;
+}
+
+function moduleList(names, tone) {
+    if (!names.length) return `<div class="text-xs text-slate-400">none</div>`;
+    return `<div class="flex flex-wrap gap-1.5">` + names.map(n =>
+        `<span class="px-2 py-0.5 rounded font-mono text-xs ${tone}">${n}</span>`).join('') + `</div>`;
+}
+
+async function loadOdooReport() {
+    const btn = document.getElementById('report-btn');
+    const body = document.getElementById('report-body');
+    btn.disabled = true;
+    const original = btn.textContent;
+    btn.textContent = 'Reading...';
+    body.innerHTML = '<span class="text-slate-500">Opening both databases...</span>';
+    try {
+        const d = await (await fetch('/api/projects/{{ project.id }}/odoo-report')).json();
+        const m = d.modules;
+        // The missing list is the one that decides whether this migration can work at
+        // all, so it leads and is the only one styled as a warning.
+        body.innerHTML = `
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-5">
+            ${reportColumn(d.source)}
+            ${reportColumn(d.target)}
+          </div>
+          <div class="p-4 rounded-lg ${m.missing_in_target.length ? 'bg-amber-50 border border-amber-200' : 'bg-green-50 border border-green-200'} mb-3">
+            <div class="font-semibold ${m.missing_in_target.length ? 'text-amber-800' : 'text-green-800'} mb-1">
+              ${m.missing_in_target.length
+                ? `${m.missing_in_target.length} module(s) installed in the source but not in the target`
+                : 'Every module installed in the source is installed in the target'}
+            </div>
+            <div class="text-xs text-slate-600 mb-2">
+              ${m.missing_in_target.length
+                ? 'Their tables have nowhere to go. Install them in the template, recreate the target, then re-map.'
+                : `${m.common} module(s) in common.`}
+            </div>
+            ${m.missing_in_target.length ? moduleList(m.missing_in_target, 'bg-amber-100 text-amber-800') : ''}
+          </div>
+          <div class="p-4 rounded-lg bg-slate-50 border border-slate-200">
+            <div class="font-medium text-slate-700 mb-1">${m.extra_in_target.length} module(s) only in the target</div>
+            <div class="text-xs text-slate-500 mb-2">Usually harmless - a newer Odoo splits and renames modules.</div>
+            ${moduleList(m.extra_in_target, 'bg-slate-200 text-slate-700')}
+          </div>`;
+    } catch (e) {
+        body.innerHTML = `<span class="text-red-600">${e.message}</span>`;
+    } finally {
+        btn.disabled = false;
+        btn.textContent = original;
     }
 }
 
@@ -640,11 +853,17 @@ function testConnections() {
         });
 }
 
-function confirmDelete() {
-    if (confirm('Delete this project? This cannot be undone.')) {
-        fetch('/api/projects/{{ project.id }}', {method: 'DELETE'})
-            .then(() => window.location.href = '/projects');
-    }
+async function confirmDelete() {
+    const ok = await uiConfirm({
+        title: 'Delete this project?',
+        message: 'Removes the project and its stored mappings from the tool. '
+               + 'This cannot be undone. The source and target databases are not touched.',
+        confirmLabel: 'Delete Project',
+        tone: 'danger',
+    });
+    if (!ok) return;
+    await fetch('/api/projects/{{ project.id }}', {method: 'DELETE'});
+    window.location.href = '/projects';
 }
 </script>
 {% endblock %}

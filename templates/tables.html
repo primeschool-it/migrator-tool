@@ -36,6 +36,12 @@
             </svg>
             Auto-Map Matching Tables
         </button>
+        <button onclick="skipSystemTables()" id="skip-system-btn" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 flex items-center gap-2" title="Skip Odoo's own tables - registry, views, actions, module list, test fixtures, wizards - which the template already provides correctly">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+            </svg>
+            Skip System Tables
+        </button>
         <button id="prep-btn" onclick="prepareDatabase()" class="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 flex items-center gap-2" title="Add x_legacy_id tracking to the target and compute the FK-safe migration order">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/>
@@ -411,6 +417,47 @@ function loadBothDatabases() {
         });
 }
 
+// Odoo's own tables are already correct in the target (it came from a fresh template),
+// so they are skipped rather than overwritten with the source's v12 versions. Previewed
+// first: the operator sees exactly what is about to be dropped from the run, and why.
+async function skipSystemTables() {
+    const btn = document.getElementById('skip-system-btn');
+    const original = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="animate-spin">⟳</span> Checking...';
+    try {
+        const preview = await (await fetch(
+            '/api/mappings/projects/{{ project.id }}/skip-system-tables?dry_run=true',
+            {method: 'POST'})).json();
+        if (preview.error) { showStatus(preview.error, true); return; }
+        if (!preview.skipped) { showStatus('No system tables left to skip.'); return; }
+
+        // Every table listed with its reason - the point of the styled dialog is that
+        // the whole list stays readable and scrollable instead of being truncated.
+        const ok = await uiConfirm({
+            title: `Skip ${preview.skipped} system table(s)?`,
+            message: `${preview.still_mapped} table(s) would stay mapped. `
+                   + `These are Odoo's own tables - the template already provides them `
+                   + `correctly. You can unskip any of them afterwards.`,
+            items: preview.tables.map(t => ({label: t.table, note: t.reason})),
+            confirmLabel: `Skip ${preview.skipped} table(s)`,
+            tone: 'warning',
+        });
+        if (!ok) return;
+
+        const res = await (await fetch(
+            '/api/mappings/projects/{{ project.id }}/skip-system-tables',
+            {method: 'POST'})).json();
+        showStatus(`Skipped ${res.skipped} system table(s); ${res.still_mapped} still mapped.`);
+        setTimeout(() => location.reload(), 1200);
+    } catch (e) {
+        showStatus(e.message, true);
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = original;
+    }
+}
+
 function autoMapAll() {
     const btn = document.querySelector('button[onclick="autoMapAll()"]');
     btn.disabled = true;
@@ -433,9 +480,17 @@ function autoMapAll() {
         });
 }
 
-function prepareDatabase(dryRun = false) {
-    if (!dryRun && !confirm('This adds the x_legacy_id tracking column to every table in the TARGET database and works out the FK-safe migration order.\n\nNo rows are moved and no IDs are changed.\n\nContinue?')) {
-        return;
+async function prepareDatabase(dryRun = false) {
+    if (!dryRun) {
+        const ok = await uiConfirm({
+            title: 'Prepare the target database?',
+            message: 'Adds the x_legacy_id tracking column to every table in the TARGET '
+                   + 'database and works out the FK-safe migration order.\n\n'
+                   + 'No rows are moved and no IDs are changed.',
+            confirmLabel: 'Prepare Database',
+            tone: 'info',
+        });
+        if (!ok) return;
     }
 
     const btn = document.querySelector(`button[onclick="prepareDatabase(${dryRun})"]`);
@@ -556,9 +611,14 @@ async function checkPreparationStatus() {
 }
 
 async function resetPreparation() {
-    if (!confirm('Reset preparation status?\n\nThis allows you to prepare the database again. It does NOT remove x_legacy_id or any migrated data.')) {
-        return;
-    }
+    const ok = await uiConfirm({
+        title: 'Reset preparation status?',
+        message: 'Lets you prepare the database again. It does NOT remove x_legacy_id '
+               + 'or any migrated data.',
+        confirmLabel: 'Reset',
+        tone: 'warning',
+    });
+    if (!ok) return;
     
     try {
         const response = await fetch('/api/mappings/projects/{{ project.id }}/reset-preparation', {

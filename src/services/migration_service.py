@@ -388,14 +388,21 @@ class MigrationService:
         """Insert multiple records."""
         if not records:
             return
-        
+
+        from src.services.pg_coerce import coerce_row, fetch_column_types
+
+        # Read once per table, not per row. Odoo 16 turned every translated field into
+        # jsonb, so a v12 varchar value has to be reshaped before asyncpg will send it.
+        column_types = await fetch_column_types(db, table)
+
         # Get columns from first record
         cols = list(records[0]['values'].keys())
         cols_str = ', '.join(f'"{c}"' for c in cols)
         placeholders = ', '.join(f'${i+1}' for i in range(len(cols)))
-        
+
         for record in records:
-            values = [record['values'][c] for c in cols]
+            row = coerce_row(record['values'], column_types)
+            values = [row[c] for c in cols]
             await db.execute(
                 f'INSERT INTO "{table}" ({cols_str}) VALUES ({placeholders})',
                 *values
@@ -405,7 +412,11 @@ class MigrationService:
         """Update multiple records."""
         if not records:
             return
-        
+
+        from src.services.pg_coerce import coerce_row, fetch_column_types
+
+        column_types = await fetch_column_types(db, table)
+
         # Check if table has 'id' column
         id_check = await db.fetch(
             """
@@ -421,7 +432,8 @@ class MigrationService:
         
         for record in records:
             set_clause = ', '.join([f'"{c}" = ${i+1}' for i, c in enumerate(cols)])
-            values = [record['values'][c] for c in cols]
+            row = coerce_row(record['values'], column_types)
+            values = [row[c] for c in cols]
             
             if has_id:
                 # Regular table - update by id

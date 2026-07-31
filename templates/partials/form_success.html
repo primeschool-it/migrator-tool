@@ -14,3 +14,9 @@
         </a>
     </div>
 </div>
+<script>
+    // Swapped in by htmx at the very bottom of a long form, where it is easy to miss
+    // and the page does not visibly change. Announce the save instead of relying on it.
+    showToast({{ message | tojson }});
+    document.getElementById('form-result')?.scrollIntoView({behavior: 'smooth', block: 'center'});
+</script>

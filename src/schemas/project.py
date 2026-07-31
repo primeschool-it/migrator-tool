@@ -101,6 +101,12 @@ class ProjectUpdate(BaseModel):
     # Admin
     pg_superpass: Optional[str] = Field(default=None)
 
+    # Live Odoo, used only for the field-defaults lookup
+    target_odoo_url: Optional[str] = Field(default=None)
+    target_odoo_db: Optional[str] = Field(default=None)
+    target_odoo_user: Optional[str] = Field(default=None)
+    target_odoo_password: Optional[str] = Field(default=None)
+
 
 class ProjectResponse(ProjectBase):
     """Project response with all data."""

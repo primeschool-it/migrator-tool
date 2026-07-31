@@ -186,6 +186,10 @@ def create_app() -> FastAPI:
         template_user: str = Form(...),
         template_password: str = Form(""),
         admin_password: str = Form(""),
+        target_odoo_url: str = Form(""),
+        target_odoo_db: str = Form(""),
+        target_odoo_user: str = Form(""),
+        target_odoo_password: str = Form(""),
         db: AsyncSession = Depends(get_db)
     ):
         """Handle project edit form submission."""
@@ -229,12 +233,22 @@ def create_app() -> FastAPI:
             update_data["template_password"] = template_password
         if admin_password:
             update_data["pg_superpass"] = admin_password  # Map admin_password to pg_superpass
+
+        # Live-Odoo settings. Blank URL/db/login clear the setting (they are optional and
+        # the operator must be able to unset them); a blank password keeps the stored one,
+        # like every other password on this form.
+        update_data["target_odoo_url"] = target_odoo_url or None
+        update_data["target_odoo_db"] = target_odoo_db or None
+        update_data["target_odoo_user"] = target_odoo_user or None
+        if target_odoo_password:
+            update_data["target_odoo_password"] = target_odoo_password
         
         data = ProjectUpdate(**update_data)
         project = await repo.update(existing, data)
         
-        # Return success message with redirect button
-        templates = request.app.state.templates
+        # Return success message with redirect button.
+        # Do NOT rebind `templates` here: assigning it anywhere in this function makes
+        # every reference to it local, so the 404 branch above dies with UnboundLocalError.
         return templates.TemplateResponse(
             "partials/form_success.html",
             {

@@ -13,6 +13,12 @@ class MatchingRule(BaseModel):
     columns: List[str]  # Columns to match on (same in target and source)
     description: str  # Human-readable explanation
     priority: int = 0  # Higher = more specific, checked first
+
+    # What to do when a source row matches a row that already exists in the target.
+    # "update" overwrites it with the source's values; "skip" leaves the target's row
+    # alone. Skip is right where the template's value is the correct one for the new
+    # version - system parameters and external ids are the clear cases.
+    on_existing: str = "update"
     
     def matches_table(self, table_name: str) -> bool:
         """Check if this rule applies to a given table."""
@@ -53,6 +59,28 @@ DEFAULT_MATCHING_RULES = [
         priority=100
     ),
     MatchingRule(
+        table_pattern="ir_config_parameter",
+        columns=["key"],
+        description=(
+            "Match system parameters by key, and keep the target's value. `key` alone "
+            "is the unique constraint (ir_config_parameter_key_uniq); matching on "
+            "key+value would fail to recognise a parameter whose value differs and "
+            "then insert a duplicate key, which is the error this rule exists to stop."
+        ),
+        priority=100,
+        on_existing="skip",
+    ),
+    MatchingRule(
+        table_pattern="ir_model_data",
+        columns=["module", "name"],
+        description=(
+            "Match external ids by module+name (their unique index) and keep the "
+            "target's, which points at the v16 record"
+        ),
+        priority=100,
+        on_existing="skip",
+    ),
+    MatchingRule(
         table_pattern="ir_sequence",
         columns=["code", "company_id"],
         description="Match sequences by code within company",
@@ -76,12 +104,11 @@ DEFAULT_MATCHING_RULES = [
         description="Match companies by name",
         priority=100
     ),
-    MatchingRule(
-        table_pattern="*",
-        columns=["id"],
-        description="Fallback: match by ID (only works if IDs are preserved)",
-        priority=0
-    ),
+    # No catch-all fallback rule. There used to be `* -> ["id"]`, which contradicts the
+    # premise of the whole tool: primary keys are project-specific and the target already
+    # holds the template's rows, so a source id never identifies the same record in the
+    # target. It also made find_rule() answer every table, so "is there a rule for this?"
+    # could not be asked. Tables with no rule are left for the operator to decide.
 ]
 
 

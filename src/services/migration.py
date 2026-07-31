@@ -12,6 +12,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 from src.core.config import get_settings
 from src.core.logging import get_logger
 from src.services.database import DatabaseService
+from src.services.pg_admin import copy_database
 
 logger = get_logger(__name__)
 settings = get_settings()
@@ -343,10 +344,14 @@ class PrepareDatabaseService:
                     self.progress.set_status("running", f"Creating database from template...")
                 
                 logger.info(f"Creating database {self.project.target_db} from template")
-                await conn.execute(
-                    f'CREATE DATABASE "{self.project.target_db}" '
-                    f'WITH TEMPLATE "{self.project.template_db}" '
-                    f'OWNER "{self.project.target_user}"'
+                # Clearing the target is not enough: the copy also needs the *template*
+                # free of connections, and a running Odoo holds an idle pool on it.
+                # copy_database blocks, terminates, copies and unblocks. See pg_admin.
+                await copy_database(
+                    conn,
+                    self.project.template_db,
+                    self.project.target_db,
+                    owner=self.project.target_user,
                 )
                 
                 if self.progress:

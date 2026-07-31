@@ -430,6 +430,59 @@ async def bulk_skip_tables(
     return {"updated": len(mappings)}
 
 
+@router.post("/projects/{project_id}/skip-system-tables")
+async def skip_system_tables(
+    project_id: int,
+    dry_run: bool = False,
+    db: AsyncSession = Depends(get_db),
+):
+    """Mark Odoo's own furniture as skipped, leaving the client's data mapped.
+
+    The target came from a fresh template, so the framework's tables - registry,
+    views, actions, module list, test fixtures, transient wizards - are already
+    correct there and must not be overwritten with the source's versions.
+
+    Conservative by design: only tables `system_tables.classify` recognises are
+    touched, tables already skipped are left alone, and `dry_run=true` returns the
+    verdicts without writing. See `src/services/system_tables.py` for the rules and
+    the reason attached to each table.
+    """
+    from src.services.system_tables import classify
+
+    result = await db.execute(
+        select(TableMapping).where(TableMapping.project_id == project_id)
+    )
+    mappings = result.scalars().all()
+    if not mappings:
+        return {
+            "error": "No table mappings for this project",
+            "message": "Run Map Sync Tables first",
+        }
+
+    decided = []
+    for mapping in mappings:
+        verdict = classify(mapping.target_table)
+        if not verdict.skip or mapping.skip:
+            continue
+        decided.append({"table": mapping.target_table, "reason": verdict.reason})
+        if not dry_run:
+            mapping.skip = True
+
+    if not dry_run and decided:
+        await db.commit()
+
+    kept = len(mappings) - sum(1 for m in mappings if m.skip) - (
+        len(decided) if dry_run else 0
+    )
+    return {
+        "dry_run": dry_run,
+        "skipped": len(decided),
+        "still_mapped": kept,
+        "total": len(mappings),
+        "tables": decided,
+    }
+
+
 @router.patch("/columns/{column_id}")
 async def update_column_mapping(
     column_id: int,
@@ -465,9 +518,19 @@ async def save_matching_criteria(
     table_name: str,
     project_id: int,
     data: MatchingCriteriaRequest,
+    remember: bool = True,
     db: AsyncSession = Depends(get_db)
 ):
-    """Save matching columns for ID mapping."""
+    """Save matching columns for ID mapping, and remember them for next time.
+
+    `TableMapping.matching_columns` is per project, so choosing "match res_users by
+    login" here would otherwise have to be chosen again in every other project. With
+    `remember` (the default) the choice is also written to the global matching-rule
+    library, keyed on the table name, so auto-map pre-fills it from then on. Pass
+    `remember=false` for a one-off that should not become the standing rule.
+    """
+    from defaults_library.matching_rules import library, MatchingRule
+
     result = await db.execute(
         select(TableMapping).where(
             TableMapping.target_table == table_name,
@@ -477,11 +540,24 @@ async def save_matching_criteria(
     mapping = result.scalar_one_or_none()
     if not mapping:
         raise HTTPException(status_code=404, detail="Mapping not found")
-    
+
     mapping.matching_columns = data.matching_columns
     await db.commit()
-    
-    return {"matching_columns": mapping.matching_columns}
+
+    remembered = False
+    if remember and data.matching_columns:
+        library.add_rule(MatchingRule(
+            table_pattern=mapping.target_table,
+            columns=data.matching_columns,
+            description=(
+                f"Match {mapping.target_table} by "
+                f"{' + '.join(data.matching_columns)}"
+            ),
+            priority=100,
+        ))
+        remembered = True
+
+    return {"matching_columns": mapping.matching_columns, "remembered": remembered}
 
 
 class PreviewMatchingRequest(BaseModel):
