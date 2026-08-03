@@ -17,6 +17,7 @@ class MigrationStats:
     duplicates_detected: int = 0  # Records that matched existing by criteria
     matched_by_criteria: int = 0  # Records matched by matching_columns
     match_lookup_size: int = 0    # Size of target match lookup
+    stale_id_mappings: int = 0    # Saved matches whose target row no longer exists
     errors: List[str] = field(default_factory=list)
     transformations_applied: List[str] = field(default_factory=list)
 
@@ -37,7 +38,7 @@ class MigrationService:
         target_db,
         source_table: str,
         target_table: str,
-        column_mapping: Dict[str, str],  # source_col -> target_col
+        column_mapping,  # {source_col: target_col} or [(source_col, target_col), ...]
         defaults: Dict[str, str] = None,  # target_col -> default_value
         id_mapping: Dict[str, int] = None,  # {str(target_id): source_id} - as persisted on TableMapping
         matching_columns: List[str] = None,  # Columns to match existing records (e.g., ['code', 'company_id'])
@@ -62,8 +63,20 @@ class MigrationService:
         defaults = defaults or {}
         
         # Get column lists
-        source_cols = list(column_mapping.keys())
-        target_cols = list(column_mapping.values())
+        # One source column can feed more than one target column - a field that was
+        # renamed and kept, or split in two. A {source: target} dict cannot say that:
+        # the second pair overwrites the first and one of the target columns silently
+        # stops being filled. Pairs can, so the mapping is normalised to pairs here and
+        # a dict is still accepted for callers that have no duplicates.
+        pairs: List[Tuple[str, str]] = (
+            list(column_mapping.items())
+            if isinstance(column_mapping, dict)
+            else [tuple(p) for p in column_mapping]
+        )
+
+        # Each source column is read once however many targets it feeds.
+        source_cols = list(dict.fromkeys(src for src, _ in pairs))
+        target_cols = [tgt for _, tgt in pairs]
         matching_columns = matching_columns or []
         
         # Check for transformation and get required source fields
@@ -183,16 +196,28 @@ class MigrationService:
         # Method 2: By stored id_mapping (from matching criteria UI)
         # id_mapping is stored as: {target_id: source_id}
         # We need: target_lookup[source_id] = target_id
-        if id_mapping:
+        #
+        # It was computed against the target as it stood when the operator saved the
+        # matching criteria, so some of those target ids may be gone - the database was
+        # recreated from the template, or the rows were deleted. A stale entry is worse
+        # than no entry: the source row is treated as already present and turned into an
+        # UPDATE of an id that does not exist, which changes nothing and reports no
+        # error. Only ids the target actually holds are honoured.
+        if id_mapping and has_id_column:
+            live_ids = {row['id'] for row in target_rows}
             for tgt_id_str, src_id in id_mapping.items():
-                target_lookup[src_id] = int(tgt_id_str)
+                tgt_id = int(tgt_id_str)
+                if tgt_id in live_ids:
+                    target_lookup[src_id] = tgt_id
+                else:
+                    stats.stale_id_mappings += 1
         
         # Method 3: By matching columns (e.g., code + company_id)
         # Build lookup: tuple(match_values) -> target_id
         match_lookup = {}
         
         # Build reverse mapping: target_col -> source_col
-        target_to_source = {tgt: src for src, tgt in column_mapping.items()}
+        target_to_source = {tgt: src for src, tgt in pairs}
         
         if matching_columns:
             # Build lookup from target records
@@ -258,7 +283,7 @@ class MigrationService:
             
             # Build value dict (exclude id, include x_legacy_id)
             values = {}
-            for src_col, tgt_col in column_mapping.items():
+            for src_col, tgt_col in pairs:
                 if tgt_col != 'id':  # Never map ID column
                     values[tgt_col] = row[src_col]
 
@@ -269,9 +294,13 @@ class MigrationService:
                 if tgt_col != 'id' and tgt_col in row:
                     values[tgt_col] = row[tgt_col]
 
-            # Apply default values for columns not mapped to source
+            # Apply defaults to columns nothing else filled. A mapped column whose
+            # source value is NULL counts as unfilled: a default exists precisely so a
+            # NOT NULL target column has something to hold, and "the column was mapped"
+            # is no help when the row it was mapped from is empty. A default never
+            # overrides a value that is actually there.
             for tgt_col, default_val in defaults.items():
-                if tgt_col != 'id' and tgt_col not in values:
+                if tgt_col != 'id' and values.get(tgt_col) is None:
                     values[tgt_col] = default_val
             
             # Only add x_legacy_id for tables with 'id' column (not M2M)

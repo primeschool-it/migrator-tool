@@ -45,7 +45,19 @@ class FakeDB:
 
 
 def run(coro):
-    return asyncio.get_event_loop().run_until_complete(coro)
+    """Drive one coroutine to completion on a loop of its own.
+
+    `asyncio.get_event_loop()` only works here while nothing else has run: once
+    pytest-asyncio has opened and closed a loop for another test file, it raises
+    "there is no current event loop" and these tests fail for a reason that has
+    nothing to do with FK remapping. Owning the loop keeps them independent of what
+    ran before them.
+    """
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
 
 
 def test_only_migrated_rows_are_remapped():

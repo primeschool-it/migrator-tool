@@ -183,6 +183,16 @@ class WorkflowService:
             workflow.last_error = None
             workflow.last_error_step = None
 
+            # Prepared state is recorded in two places and both must be cleared. The
+            # project's flag is the one Prepare itself checks: left set, it refuses the
+            # fresh database with "already prepared" and the operator has to hunt for
+            # Reset Preparation before they can go on. The table and column mappings are
+            # deliberately left alone - they describe the two schemas, not this copy.
+            project = await self._get_project(project_id)
+            project.is_prepared = False
+            project.prepared_at = None
+            project.prepared_tables_count = 0
+
             await self.db.commit()
             done(msg)
 

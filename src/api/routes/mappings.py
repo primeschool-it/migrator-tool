@@ -145,26 +145,33 @@ async def auto_map_table_columns(
             if target_name == "x_legacy_id":
                 continue
             
-            if target_name in existing:
-                col_map = existing[target_name]
-            else:
+            is_new = target_name not in existing
+            if is_new:
                 col_map = ColumnMapping(
                     table_mapping_id=mapping.id,
                     target_column=target_name
                 )
                 db.add(col_map)
-            
+            else:
+                col_map = existing[target_name]
+
             # Store target column metadata
             col_map.is_nullable = tcol.get("is_nullable", True)
             col_map.data_type = tcol.get("data_type", "unknown")
-            
-            # Auto-match by name
-            if target_name in source_cols:
-                col_map.source_column = target_name
-                col_map.skip = False
-            else:
-                col_map.skip = True
-            
+
+            # Auto-match by name, but never overwrite a decision the operator made.
+            # Re-syncing used to reset skip on every column: un-skip a column, give it a
+            # default, press Refresh from Database, and it was silently skipped again -
+            # the mapping on screen no longer matched the one that would run.
+            if is_new:
+                col_map.source_column = target_name if target_name in source_cols else None
+                col_map.skip = target_name not in source_cols
+            elif not col_map.source_column and not col_map.default_value:
+                # Untouched by the operator: keep following the schema, which may have
+                # gained the matching column since the last sync.
+                col_map.source_column = target_name if target_name in source_cols else None
+                col_map.skip = target_name not in source_cols
+
             mapped += 1
         
         await db.commit()
@@ -499,11 +506,19 @@ async def update_column_mapping(
     
     if data.source is not None:
         col.source_column = data.source if data.source else None
+        # Choosing a source column is the operator saying "fill this one". Every column
+        # with no same-named source starts out skipped, which is precisely the set that
+        # needs a hand-picked source - leaving skip set would have accepted the choice,
+        # shown it, and quietly left the column out of the migration.
+        if col.source_column:
+            col.skip = False
     if data.default is not None:
         col.default_value = data.default if data.default else None
+        if col.default_value:
+            col.skip = False
     if data.skip is not None:
         col.skip = data.skip
-    
+
     await db.commit()
     await db.refresh(col)
     
