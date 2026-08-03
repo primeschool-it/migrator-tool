@@ -449,7 +449,15 @@ async function runMapStep(btnId, url, label, describe) {
 function loadBothCatalogs() {
     return runMapStep('load-both-btn', '/api/projects/{{ project.id }}/tables/load-both',
         'Comparing...',
-        d => `${d.mappings_created || 0} new table(s), ${d.columns_added || 0} new column(s).`);
+        d => {
+            // A re-sync creates nothing once it is in step with the target, so the
+            // delta alone reads as a failure. Lead with the resulting state.
+            const delta = (d.mappings_created || d.columns_added)
+                ? `Added ${d.mappings_created || 0} table(s) and ${d.columns_added || 0} column(s).`
+                : `Already in step with the target - nothing new to add.`;
+            return `${delta} ${d.total_mappings} table(s) mapped, `
+                 + `${d.with_source} with a source table, ${d.skipped} skipped.`;
+        });
 }
 
 function autoMapTables() {

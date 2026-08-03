@@ -530,11 +530,23 @@ async def load_both_databases(
         
         await target_db.disconnect()
         await db.commit()
-        
+
+        # Report the resulting state, not only the delta. This endpoint is a
+        # re-sync: on every run after the first it legitimately creates nothing,
+        # and "0 new tables" alone reads as a failure rather than as "already in
+        # step with the target".
+        result = await db.execute(
+            select(TableMapping).where(TableMapping.project_id == project_id)
+        )
+        all_mappings = result.scalars().all()
+
         return {
             "mappings_created": created,
             "columns_added": columns_added,
-            "total_tables": len(target_tables)
+            "total_tables": len(target_tables),
+            "total_mappings": len(all_mappings),
+            "with_source": sum(1 for m in all_mappings if m.source_table),
+            "skipped": sum(1 for m in all_mappings if m.skip),
         }
         
     except Exception as e:

@@ -405,7 +405,10 @@ function loadBothDatabases() {
             if (data.error) {
                 showStatus('Error: ' + data.error, true);
             } else {
-                const msg = `New tables: ${data.mappings_created}, New columns: ${data.columns_added}`;
+                const msg = (data.mappings_created || data.columns_added)
+                    ? `Added ${data.mappings_created} table(s), ${data.columns_added} column(s).`
+                    : `Already in step with the target - ${data.total_mappings} table(s) mapped, `
+                      + `${data.with_source} with a source table, ${data.skipped} skipped.`;
                 showStatus(msg);
                 setTimeout(() => location.reload(), 1000);
             }
