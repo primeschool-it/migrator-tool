@@ -1726,12 +1726,29 @@ async function fetchOdooDefaults() {
                 label: f,
                 note: 'NOT NULL with no default - must be mapped or given a value',
             }));
+            // Don't show a green tick over "0 found" - that reads as "this table needs
+            // no defaults" when one of the two sources may simply have refused. Say
+            // which source answered and which did not.
+            const missingRequired = (data.required_no_default || []).length;
+            const odooFailed = !!data.odoo_warning;
+            const lines = [
+                data.defaults_found
+                    ? `${data.defaults_found} found, ${data.defaults_applied} applied to unmapped columns.`
+                    : `The target database declares no defaults for ${data.table}. `
+                      + `Odoo keeps most of them in Python rather than in the schema, `
+                      + `so this is normal for business models.`,
+            ];
+            if (odooFailed) lines.push(`Live Odoo could not be asked: ${data.odoo_warning}`);
+            if (missingRequired) lines.push(`${missingRequired} NOT NULL column(s) have no default at all.`);
+
             await uiAlert({
-                title: `${data.defaults_applied} default(s) applied`,
-                message: `${data.defaults_found} found for ${data.table}`
-                       + (data.odoo_warning ? `\n\nLive Odoo: ${data.odoo_warning}` : ''),
+                title: data.defaults_found
+                    ? `${data.defaults_applied} default(s) applied`
+                    : `No defaults found for ${data.table}`,
+                message: lines.join('\n\n'),
                 items,
-                tone: data.required_no_default && data.required_no_default.length ? 'warning' : 'success',
+                tone: (missingRequired || odooFailed) ? 'warning'
+                    : (data.defaults_applied ? 'success' : 'info'),
             });
             location.reload();
         }
