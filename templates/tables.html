@@ -42,6 +42,12 @@
             </svg>
             Verify Migration
         </button>
+        <button onclick="verifyReferences()" id="verify-refs-btn" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 flex items-center gap-2" title="Check that migrated rows still point at the same records - compared by the parent's code or name, not by id">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 010 5.656l-3 3a4 4 0 01-5.656-5.656l1.5-1.5m4.5-4.5l1.5-1.5a4 4 0 015.656 5.656l-3 3a4 4 0 01-5.656 0"/>
+            </svg>
+            Verify References
+        </button>
         <button onclick="fetchAllDefaults()" id="defaults-btn" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 flex items-center gap-2" title="Fill empty defaults for every mapped table from the target's schema and Odoo's source">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/>
@@ -466,6 +472,54 @@ async function verifyMigration() {
                       + (t.exact ? '' : ' (no x_legacy_id: row counts only, approximate)'),
             })),
             tone: short.length ? 'warning' : 'success',
+        });
+    } catch (e) {
+        showStatus(e.message, true);
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = original;
+    }
+}
+
+// Counting rows proves they arrived; it says nothing about what their foreign keys
+// mean. A parent table nobody migrates keeps whatever ids the new version ships, and
+// those move between versions - so the comparison is on the parent's code or name.
+async function verifyReferences() {
+    const btn = document.getElementById('verify-refs-btn');
+    const original = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="animate-spin">\u27f3</span> Following references...';
+    try {
+        const d = await (await fetch('/api/mappings/projects/{{ project.id }}/verify-references')).json();
+        if (d.error) { showStatus(d.error, true); return; }
+
+        const bad = d.problems || [];
+        const lines = [
+            `${d.references_checked} foreign key column(s) examined, `
+            + `${d.rows_checked.toLocaleString()} migrated row(s) followed to what they point at.`,
+        ];
+        if (d.mismatched) {
+            lines.push(`${d.mismatched.toLocaleString()} row(s) now point at a different record `
+                     + `than they did in the source.`);
+        }
+        if (d.unresolved) {
+            lines.push(`${d.unresolved.toLocaleString()} row(s) point at an id the target does not have.`);
+        }
+        if (!bad.length) lines.push('Every reference resolves to the same record it did in the source.');
+
+        await uiAlert({
+            title: bad.length
+                ? `${bad.length} column(s) point somewhere else now`
+                : 'Every reference still means the same thing',
+            message: lines.join('\n\n'),
+            items: bad.map(v => ({
+                label: `${v.table}.${v.column} \u2192 ${v.parent_table}.${v.key_column}`,
+                note: (v.mismatched ? `${v.mismatched.toLocaleString()} of ${v.checked.toLocaleString()} row(s) changed meaning` : '')
+                    + (v.unresolved ? ` ${v.unresolved.toLocaleString()} point at nothing` : '')
+                    + (v.examples || []).slice(0, 2).map(e =>
+                        ` \u00b7 source row ${e.source_row}: ${e.source} \u2192 ${e.target === null ? 'missing' : e.target}`).join(''),
+            })),
+            tone: bad.length ? 'warning' : 'success',
         });
     } catch (e) {
         showStatus(e.message, true);

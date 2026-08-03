@@ -244,3 +244,49 @@ error, and stale entries in the saved id matches.
 - **Odoo's own tables are skipped** by rule, not by name-by-name choice.
   [system_tables.py](src/services/system_tables.py)
 - **Batch size is a project setting**, default 10,000 rows per `executemany`.
+
+---
+
+## 2026-08-03 — verifying what a reference *means*, not what id it holds
+
+**Verify References** (on the tables page) follows every foreign key of every migrated
+row and compares what it points at — by the parent's own `code`, `login`, `key` or
+`name`, never by id.
+
+**Why id comparison is worthless here.** A parent table nobody migrates keeps whatever
+ids the new version ships, and those move. Measured on the real pair:
+
+```
+res_country_state    v12: 709 rows     v16: 1667 rows
+ids present in both: 709
+  identical:                     633
+  SAME id, DIFFERENT state:       76      (~11%)
+```
+
+v16 inserted three Papua provinces at ids 637–639 and every Indonesian state after them
+slid along — `id 640` was Sulawesi Tengah and is now Riau. A partner carried across with
+`state_id = 640` is silently in the wrong country: no error, no constraint violated, and
+a row-count verification passes.
+
+**What it found on the first run.** `res_partner`, 15 foreign key columns, 175 rows
+followed:
+
+```
+OK  company_id      -> res_company.name          51 rows
+OK  country_id      -> res_country.code          36 rows
+OK  state_id        -> res_country_state.code    15 rows   <- Lisboa and Madeira, correct
+OK  parent_id       -> res_partner.name          13 rows
+!!  external_report_layout_id -> ir_ui_view.key  51 of 51 wrong
+        source row 54: 'web.external_layout_standard' -> 'web.benchmark_suite'
+```
+
+Every migrated partner's report layout points at a completely unrelated view. Nothing
+would ever have reported it.
+
+It is a check, not a repair: what it finds needs a decision — remap the column, migrate
+the parent table too, or accept it — and that decision is the operator's.
+
+**Test** — [test_verify_refs.py](tests/test_verify_refs.py), including that `code` wins
+over `name` (names are translated and became jsonb in v16), that a v16 `{"en_US": ...}`
+compares equal to a v12 string, and that a parent with no natural key is skipped rather
+than guessed at.
