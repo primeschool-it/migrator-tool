@@ -11,7 +11,7 @@ for the module lists, `pg_class.reltuples` for row counts. Nothing is written an
 needs to be running.
 """
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 # Modules Odoo installs into every database. Listing them as "missing" would bury the
 # handful of module differences that actually matter under noise.
@@ -40,26 +40,30 @@ async def database_size(db) -> str:
     return row["size"] if row else "unknown"
 
 
-async def row_counts(db, limit: int = 25) -> List[Dict[str, Any]]:
-    """The biggest tables by estimated row count.
+async def row_counts(db, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Every table by estimated row count, biggest first. `limit` truncates.
 
     `reltuples` is the planner's estimate, not a `count(*)`: exact counts over a few
     hundred tables would mean a sequential scan of the whole database every time this
     page loads. Estimates are accurate enough to compare source and target, and are
     labelled as estimates in the UI. Freshly restored databases read -1 until analyzed.
+
+    The full list is returned by default. It is one index scan of pg_class either way,
+    and "the 8 biggest tables" answers a question nobody asked - the operator wants to
+    find *their* table, which is usually not in the top eight.
     """
-    rows = await db.fetch(
-        """
+    sql = """
         SELECT c.relname AS table_name,
                GREATEST(c.reltuples, 0)::bigint AS rows
         FROM pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND c.relkind = 'r'
-        ORDER BY c.reltuples DESC
-        LIMIT $1
-        """,
-        limit,
-    )
+        ORDER BY c.reltuples DESC, c.relname
+    """
+    if limit is None:
+        rows = await db.fetch(sql)
+    else:
+        rows = await db.fetch(sql + " LIMIT $1", limit)
     return [{"table": r["table_name"], "rows": int(r["rows"])} for r in rows]
 
 

@@ -103,3 +103,47 @@ async def test_only_actionable_rules_are_collected_from_the_database():
         "mail_channel",
     )
     assert [r.name for r in rules] == ["mail_channel_group_public_id_check"]
+
+
+NO_SPACES = "CHECK (((name)::text !~~ '% %'::text))"
+
+
+# v13 forbade spaces in an external id's name: it is referenced as `module.name`, so a
+# space breaks the reference. The constraint names no replacement value, but the value
+# it objects to is still the value to keep - minus the character it forbids. Applies to
+# any table with such a constraint, not to ir_model_data by name.
+
+
+def test_a_space_is_removed_from_the_value_the_rule_forbids():
+    row, repaired = _conform({"name": "state_mx_q roo"}, NO_SPACES, "nospaces")
+    assert row["name"] == "state_mx_qroo"
+    assert repaired == ["nospaces"]
+
+
+def test_a_leading_space_is_removed_too():
+    row, _ = _conform({"name": " access_faturaqui_series"}, NO_SPACES)
+    assert row["name"] == "access_faturaqui_series"
+
+
+def test_a_value_with_no_space_is_untouched():
+    row, repaired = _conform({"name": "access_faturaqui_series"}, NO_SPACES)
+    assert row["name"] == "access_faturaqui_series"
+    assert repaired == []
+
+
+def test_a_null_is_not_a_violation_of_a_nospaces_rule():
+    row, repaired = _conform({"name": None}, NO_SPACES)
+    assert row["name"] is None
+    assert repaired == []
+
+
+def test_the_rule_is_read_from_any_column_of_any_table():
+    rule = parse_check("c", "CHECK ((code NOT LIKE '% %'))")
+    assert rule.atoms[0].column == "code"
+    row, _ = conform_row({"code": "a b c"}, [rule])
+    assert row["code"] == "abc"
+
+
+def test_a_single_atom_check_with_no_derivable_repair_is_still_declined():
+    # `CHECK (amount > 0)` states a condition and no way to reach it.
+    assert parse_check("c", "CHECK ((amount > (0)::numeric))") is None

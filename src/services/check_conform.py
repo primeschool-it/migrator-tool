@@ -23,6 +23,16 @@ Both are safe in the only way that matters: the value being replaced has no mean
 under the new rule. `group_public_id` on a `chat` is never read by v16; `inbox` on a
 user with no inbox was already inert.
 
+One rule stands alone rather than as a disjunction and is still repairable:
+
+    CHECK (X NOT LIKE '% %')  ->  set X to its value with the spaces removed
+
+It names no value to write, but the value it objects to is still the value to keep,
+minus the character it forbids. v13 added exactly this to `ir_model_data.name` because
+an external id is referenced as `module.name` and a space breaks the reference; the
+spaces in a v12 database are typos in module XML, not information. It is written
+generally - any table, any column with that constraint.
+
 Everything else is left alone, deliberately:
 
     ... OR X IS NOT NULL    -  would mean inventing a value
@@ -49,13 +59,18 @@ IS_NOT_NULL = re.compile(r"^\(?(?P<col>\w+)\s+IS\s+NOT\s+NULL\)?$", re.I)
 NOT_COL = re.compile(r"^\(?NOT\s+(?P<col>\w+)\)?$", re.I)
 TRUTHY = re.compile(r"^\(?(?P<col>\w+)\)?$")
 NE = re.compile(r"^\(?(?:\()?(?P<col>\w+)\)?(?:::\w+)?\s*<>\s*'(?P<lit>[^']*)'(?:::[\w ]+)?\)?$")
+#: `(name)::text !~~ '% %'::text` - Postgres's rendering of NOT LIKE '% %'.
+NO_SPACES = re.compile(
+    r"^\(?(?:\()?(?P<col>\w+)\)?(?:::\w+)?\s*(?:!~~|NOT\s+LIKE)\s*'% %'(?:::[\w ]+)?\)?$",
+    re.I,
+)
 
 
 @dataclass(frozen=True)
 class Atom:
     """One side of a disjunction: what it tests, and whether it can be made true."""
 
-    kind: str          # eq | ne | is_null | is_not_null | not_col | truthy
+    kind: str          # eq | ne | is_null | is_not_null | not_col | truthy | no_spaces
     column: str
     literal: Optional[str] = None
 
@@ -64,6 +79,8 @@ class Atom:
         if self.column not in row:
             return None
         value = row[self.column]
+        if self.kind == "no_spaces":
+            return value is None or " " not in str(value)
         if self.kind == "is_null":
             return value is None
         if self.kind == "is_not_null":
@@ -91,6 +108,21 @@ class Atom:
             return (self.column, self.literal)
         return None
 
+    def derive(self, row: Dict[str, Any]) -> Optional[Tuple[str, Any]]:
+        """A repair computed from the row's own value, rather than a fixed one.
+
+        `NOT LIKE '% %'` says only what is forbidden, so there is no single literal to
+        write - but the value the rule objects to is still the value to keep, minus the
+        spaces. Odoo's own upgrade does the same to external ids: the space is a typo in
+        a module's XML, not information.
+        """
+        if self.kind != "no_spaces" or self.column not in row:
+            return None
+        value = row[self.column]
+        if value is None or " " not in str(value):
+            return None
+        return (self.column, str(value).replace(" ", ""))
+
 
 @dataclass(frozen=True)
 class CheckRule:
@@ -113,15 +145,20 @@ class CheckRule:
         return None if undecidable else False
 
     def repair(self, row: Dict[str, Any]) -> Optional[Tuple[str, Any]]:
-        """The one assignment that satisfies this rule, or None if there is no safe one.
+        """The one change that satisfies this rule, or None if there is no safe one.
 
         `IS NULL` is preferred over a literal: clearing a value the rule says must not
-        be there changes less than writing one in.
+        be there changes less than writing one in. A repair derived from the row's own
+        value comes last, since it is the only one that keeps the value at all.
         """
         for wanted in ("is_null", "eq"):
             for atom in self.atoms:
                 if atom.kind == wanted and atom.column in row:
                     return atom.assignment
+        for atom in self.atoms:
+            derived = atom.derive(row)
+            if derived is not None:
+                return derived
         return None
 
 
@@ -165,6 +202,7 @@ def _strip_wrapping(text: str) -> str:
 def _atom(text: str) -> Optional[Atom]:
     text = _strip_wrapping(text)
     for pattern, kind in (
+        (NO_SPACES, "no_spaces"),
         (IS_NOT_NULL, "is_not_null"),
         (IS_NULL, "is_null"),
         (NOT_COL, "not_col"),
@@ -188,8 +226,11 @@ def parse_check(name: str, definition: str) -> Optional[CheckRule]:
     body = _strip_wrapping(body[len("CHECK"):])
 
     sides = _split_or(body)
-    if len(sides) < 2:
-        return None  # a single-atom check has no alternative to satisfy
+    if len(sides) == 1:
+        # A single-atom check normally has no alternative to satisfy - except one that
+        # forbids a character, where the repair is the value without it.
+        only = _atom(sides[0])
+        return CheckRule(name, (only,)) if only and only.kind == "no_spaces" else None
 
     atoms = []
     for side in sides:
@@ -213,7 +254,7 @@ async def fetch_check_rules(db, table: str) -> List[CheckRule]:
     rules = []
     for row in rows:
         rule = parse_check(row["conname"], row["def"])
-        if rule and any(a.assignment for a in rule.atoms):
+        if rule and any(a.assignment or a.kind == "no_spaces" for a in rule.atoms):
             rules.append(rule)
     return rules
 

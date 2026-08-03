@@ -851,8 +851,12 @@ function reportColumn(d) {
                   <div class="text-xs font-mono text-red-600 mt-1">${d.error}</div>
                 </div>`;
     }
-    const rows = (d.biggest_tables || []).slice(0, 8).map(t =>
-        `<div class="flex justify-between gap-4 py-1 border-b border-slate-100 last:border-0">
+    // Every table, not the top handful: the one being looked for is rarely the
+    // biggest. The list scrolls inside the card and the filter above narrows it.
+    const tables = d.biggest_tables || [];
+    const rows = tables.map(t =>
+        `<div class="report-row flex justify-between gap-4 py-1 border-b border-slate-100 last:border-0"
+              data-table="${t.table}">
            <span class="font-mono text-xs text-slate-700 truncate">${t.table}</span>
            <span class="text-xs text-slate-500 tabular-nums">${fmt(t.rows)}</span>
          </div>`).join('');
@@ -865,14 +869,27 @@ function reportColumn(d) {
                 <div><div class="text-xl font-bold text-slate-900">${fmt(d.module_count)}</div><div class="text-xs text-slate-500">modules installed</div></div>
                 <div><div class="text-xl font-bold text-slate-900">${fmt(d.total_rows)}</div><div class="text-xs text-slate-500">rows (estimated)</div></div>
               </div>
-              <div class="text-xs font-medium text-slate-600 mb-1">Biggest tables</div>
-              ${rows || '<div class="text-xs text-slate-400">none</div>'}
+              <div class="text-xs font-medium text-slate-600 mb-1">Tables by size
+                <span class="text-slate-400 font-normal">· ${fmt(tables.length)}</span></div>
+              <div class="max-h-64 overflow-y-auto pr-1 rounded border border-slate-200 bg-white px-2">
+                ${rows || '<div class="text-xs text-slate-400 py-1">none</div>'}
+              </div>
             </div>`;
+}
+
+function filterReportTables(term) {
+    // One box for both columns: the question is almost always "is this table on both
+    // sides, and with how many rows".
+    const needle = (term || '').trim().toLowerCase();
+    document.querySelectorAll('.report-row').forEach(row => {
+        const hit = !needle || row.dataset.table.toLowerCase().includes(needle);
+        row.classList.toggle('hidden', !hit);
+    });
 }
 
 function moduleList(names, tone) {
     if (!names.length) return `<div class="text-xs text-slate-400">none</div>`;
-    return `<div class="flex flex-wrap gap-1.5">` + names.map(n =>
+    return `<div class="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto">` + names.map(n =>
         `<span class="px-2 py-0.5 rounded font-mono text-xs ${tone}">${n}</span>`).join('') + `</div>`;
 }
 
@@ -889,6 +906,10 @@ async function loadOdooReport() {
         // The missing list is the one that decides whether this migration can work at
         // all, so it leads and is the only one styled as a warning.
         body.innerHTML = `
+          <input id="report-filter" type="text" placeholder="Filter tables on both sides..."
+                 oninput="filterReportTables(this.value)"
+                 class="w-full mb-3 px-3 py-1.5 text-sm border border-slate-300 rounded-lg
+                        focus:outline-none focus:ring-2 focus:ring-blue-500">
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-5">
             ${reportColumn(d.source)}
             ${reportColumn(d.target)}
