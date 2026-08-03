@@ -70,10 +70,14 @@ class OdooDefaultsService:
             for field_name, value in default_vals.items():
                 if value is not False and value is not None and value != []:
                     defaults[field_name] = value
-                    
+
         except Exception as e:
-            print(f"Error getting defaults for {model}: {e}")
-        
+            # Do not swallow this. Returning {} makes a refused RPC call
+            # ("RPC call on res.users is not allowed") indistinguishable from a model
+            # that genuinely has no defaults, and the caller then reports success with
+            # nothing applied. The operator needs to see which it was.
+            raise RuntimeError(f"Odoo refused the defaults lookup for {model}: {e}") from e
+
         return defaults
     
     def get_required_fields_without_defaults(self, model: str) -> List[str]:
@@ -124,8 +128,12 @@ class OdooDefaultsService:
                         required_no_default.append(field_name)
                         
         except Exception as e:
-            print(f"Error getting required fields for {model}: {e}")
-        
+            # Same reasoning as get_field_defaults: an empty list must mean "nothing
+            # required is unmapped", never "the call failed and nobody noticed".
+            raise RuntimeError(
+                f"Odoo refused the required-fields lookup for {model}: {e}"
+            ) from e
+
         return required_no_default
     
     def get_field_info(self, model: str) -> Dict[str, Dict[str, Any]]:

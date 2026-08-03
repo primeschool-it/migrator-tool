@@ -90,8 +90,8 @@
                 <button onclick="autoMapColumns()" class="px-3 py-1.5 bg-white text-slate-600 border border-slate-300 rounded-lg hover:bg-slate-50 text-sm">
                     Auto-Map Columns
                 </button>
-                <button onclick="fetchOdooDefaults()" class="px-3 py-1.5 bg-purple-50 text-purple-700 border border-purple-300 rounded-lg hover:bg-purple-100 text-sm" title="Fetch default values from target Odoo">
-                    🎯 Fetch Odoo Defaults
+                <button onclick="fetchOdooDefaults()" class="px-3 py-1.5 bg-purple-50 text-purple-700 border border-purple-300 rounded-lg hover:bg-purple-100 text-sm" title="Read defaults the target database declares, plus any a live Odoo can add">
+                    🎯 Fetch Defaults
                 </button>
             </div>
         </div>
@@ -1705,21 +1705,35 @@ async function fetchOdooDefaults() {
     btn.innerHTML = '⏳ Fetching...';
     
     try {
-        const response = await fetch(`/api/mappings/tables/{{ mapping.target_table }}/fetch-odoo-defaults?project_id={{ project.id }}`, {
+        // The target's own DDL first, then a live Odoo if one is configured. A refused
+        // or missing Odoo is a warning, not a failure - the schema defaults still apply.
+        const response = await fetch(`/api/mappings/tables/{{ mapping.target_table }}/fetch-defaults?project_id={{ project.id }}`, {
             method: 'POST'
         });
-        
+
         const data = await response.json();
-        
+
         if (data.error) {
-            showStatus('Error: ' + data.error, true);
+            await uiAlert({title: 'Could not read defaults', message: data.error, tone: 'danger'});
         } else {
-            let message = `✓ Fetched ${data.defaults_found} defaults, applied ${data.defaults_applied}.`;
-            if (data.required_no_default && data.required_no_default.length > 0) {
-                message += ` ⚠️ ${data.required_no_default.length} required fields need mapping: ${data.required_no_default.join(', ')}`;
-            }
-            showStatus(message, data.required_no_default && data.required_no_default.length > 0);
-            setTimeout(() => location.reload(), 2000);
+            const items = Object.entries(data.defaults).map(([field, value]) => ({
+                label: `${field} = ${value}`,
+                note: data.from_odoo.includes(field)
+                    ? 'from the live Odoo (computed in Python)'
+                    : 'declared by the target database',
+            }));
+            (data.required_no_default || []).forEach(f => items.push({
+                label: f,
+                note: 'NOT NULL with no default - must be mapped or given a value',
+            }));
+            await uiAlert({
+                title: `${data.defaults_applied} default(s) applied`,
+                message: `${data.defaults_found} found for ${data.table}`
+                       + (data.odoo_warning ? `\n\nLive Odoo: ${data.odoo_warning}` : ''),
+                items,
+                tone: data.required_no_default && data.required_no_default.length ? 'warning' : 'success',
+            });
+            location.reload();
         }
     } catch (e) {
         showStatus('Error fetching defaults: ' + e.message, true);

@@ -1149,6 +1149,119 @@ async def apply_matching_rule(
     }
 
 
+@router.post("/tables/{table_name}/fetch-defaults")
+async def fetch_defaults(
+    table_name: str,
+    project_id: int,
+    use_odoo: bool = True,
+    db: AsyncSession = Depends(get_db)
+):
+    """Fill in field defaults, cheapest and most reliable source first.
+
+    1. The target database's own DDL (`information_schema.columns.column_default`).
+       Exact, needs no credentials, works offline, and cannot disagree with the target
+       because it comes from it.
+    2. A running Odoo via XML-RPC `default_get`, for the defaults Odoo computes in
+       Python and which therefore never reach the DDL. Optional: if it is not
+       configured, or refuses the call, the schema defaults still apply and the reason
+       is reported as a warning rather than failing the request.
+
+    Only fills gaps - a default already set, or a column with a source column mapped,
+    is left alone.
+    """
+    from src.services.database import DatabaseService
+    from src.services.schema_defaults import (
+        fetch_required_without_default,
+        fetch_schema_defaults,
+    )
+
+    result = await db.execute(select(Project).where(Project.id == project_id))
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    result = await db.execute(
+        select(TableMapping).where(
+            TableMapping.target_table == table_name,
+            TableMapping.project_id == project_id,
+        )
+    )
+    mapping = result.scalar_one_or_none()
+    if not mapping:
+        raise HTTPException(status_code=404, detail="Mapping not found")
+
+    target = DatabaseService(
+        f"postgresql://{project.target_user}:{project.target_password}"
+        f"@{project.target_host}:{project.target_port}/{project.target_db}"
+    )
+    try:
+        await target.connect()
+    except Exception as e:
+        return {"error": f"Cannot connect to target database: {e}"}
+
+    try:
+        defaults = await fetch_schema_defaults(target, table_name)
+        from_schema = set(defaults)
+        required_no_default = await fetch_required_without_default(target, table_name)
+    finally:
+        await target.disconnect()
+
+    # Layer Odoo on top. Its values win where both know a column: Odoo's is what the
+    # ORM would actually write.
+    odoo_warning = None
+    from_odoo = set()
+    if use_odoo and project.target_odoo_url:
+        import asyncio
+
+        from src.services.odoo_defaults import OdooDefaultsService
+
+        model_name = table_name.replace("_", ".")
+
+        def ask_odoo():
+            svc = OdooDefaultsService(
+                url=project.target_odoo_url,
+                db=project.target_odoo_db or project.target_db,
+                username=project.target_odoo_user or "admin",
+                password=project.target_odoo_password or "",
+            )
+            return svc.get_field_defaults(model_name)
+
+        try:
+            odoo_defaults = await asyncio.to_thread(ask_odoo)
+            from_odoo = set(odoo_defaults)
+            defaults.update(odoo_defaults)
+        except Exception as e:  # noqa: BLE001 - degrade to schema-only, but say so
+            odoo_warning = str(e)
+    elif use_odoo:
+        odoo_warning = "No live Odoo configured - schema defaults only"
+
+    result = await db.execute(
+        select(ColumnMapping).where(ColumnMapping.table_mapping_id == mapping.id)
+    )
+    applied = 0
+    for col in result.scalars().all():
+        if col.target_column in defaults and not col.default_value and not col.source_column:
+            col.default_value = str(defaults[col.target_column])
+            applied += 1
+    await db.commit()
+
+    return {
+        "success": True,
+        "table": table_name,
+        "defaults_found": len(defaults),
+        "defaults_applied": applied,
+        "from_schema": sorted(from_schema),
+        "from_odoo": sorted(from_odoo - from_schema),
+        "defaults": defaults,
+        "required_no_default": required_no_default,
+        "odoo_warning": odoo_warning,
+        "warning": (
+            f"{len(required_no_default)} column(s) are NOT NULL with no default - "
+            "they must be mapped or given a default"
+        ) if required_no_default else None,
+    }
+
+
 @router.post("/tables/{table_name}/fetch-odoo-defaults")
 async def fetch_odoo_defaults(
     table_name: str,

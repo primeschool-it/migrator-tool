@@ -202,6 +202,31 @@ that is its unique constraint (`ir_config_parameter_key_uniq`). Matching on key+
 recognise a parameter whose value differs and then inserts a duplicate key, which is the exact error
 the rule exists to prevent.
 
+### Field defaults — three sources, cheapest first
+
+`POST /api/mappings/tables/{table}/fetch-defaults` (UI: **🎯 Fetch Defaults** on a table's mapping
+page) fills empty `ColumnMapping.default_value` for columns with no source column.
+
+1. `src/services/schema_defaults.py` reads the target's own
+   `information_schema.columns.column_default`. Exact, no credentials, works offline, cannot
+   disagree with the target. Only fixed literals are used — a `nextval(...)` or `now()` describes
+   how to *make* a value and would otherwise be written into a mapping as the literal text.
+2. A live Odoo via XML-RPC `default_get`, for defaults computed in Python that never reach the DDL.
+   Optional and layered on top; if it is missing or refuses, the schema defaults still apply and the
+   reason is reported as `odoo_warning` rather than failing.
+3. Reading Odoo's source (not implemented). Use the local checkout matching the target version,
+   not GitHub.
+
+Expect little from source 1 on business models — Odoo declares almost all defaults in Python, so
+`res_partner` has none in DDL while `ir_module_module` has six. The endpoint also returns NOT NULL
+columns with no default at all, which are the ones that *must* be mapped.
+
+**`OdooDefaultsService` used to swallow every exception and return `{}`**, so a refused RPC call was
+indistinguishable from a model with no defaults and the UI reported success having done nothing. It
+now raises. Note `rpc_helper` (in `tkopen-tko-apps-private`) refuses all RPC for users who are
+neither `SUPERUSER_ID` nor in `rpc_helper.group_xmlrpc_access` — authentication succeeding says
+nothing about whether calls will be allowed.
+
 ### Ordering constraints — violating these corrupts data
 
 1. Template→target copy precedes everything.
