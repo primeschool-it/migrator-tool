@@ -186,6 +186,7 @@ def create_app() -> FastAPI:
         template_user: str = Form(...),
         template_password: str = Form(""),
         admin_password: str = Form(""),
+        batch_size: int = Form(10000),
         target_odoo_url: str = Form(""),
         target_odoo_db: str = Form(""),
         target_odoo_user: str = Form(""),
@@ -222,6 +223,7 @@ def create_app() -> FastAPI:
             "template_port": template_port,
             "template_db": template_db,
             "template_user": template_user,
+            "batch_size": batch_size,
         }
         
         # Only update passwords if provided

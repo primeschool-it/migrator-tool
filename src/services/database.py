@@ -104,6 +104,20 @@ class DatabaseService:
         async with self.pool.acquire() as conn:
             await conn.execute(query, *args)
     
+    async def executemany(self, query: str, args_list: List[tuple]) -> None:
+        """Run one statement over many argument sets on a single connection.
+
+        The point is the round trips: `execute` in a loop pays one network
+        round trip per row and holds the pool connection for the whole run,
+        which is what made a large table both slow and able to starve the rest
+        of the app. asyncpg prepares the statement once and pipelines the
+        arguments.
+        """
+        if not args_list:
+            return
+        async with self.pool.acquire() as conn:
+            await conn.executemany(query, args_list)
+
     async def fetch(self, query: str, *args) -> List[asyncpg.Record]:
         """Fetch rows."""
         async with self.pool.acquire() as conn:

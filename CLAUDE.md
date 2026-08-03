@@ -224,6 +224,33 @@ now raises. Note `rpc_helper` (in `tkopen-tko-apps-private`) refuses all RPC for
 neither `SUPERUSER_ID` nor in `rpc_helper.group_xmlrpc_access` — authentication succeeding says
 nothing about whether calls will be allowed.
 
+### One process, one loop — and what that costs
+
+The app is a single uvicorn worker and the migration runs as a background task on the same event
+loop, so a long run competes with the UI. Two consequences worth knowing before "the UI froze" is
+diagnosed as a bug:
+
+- **`reload` is off by default; opt in with `RELOAD=1`.** Saving any file mid-migration makes uvicorn
+  begin a graceful shutdown and refuse every request until the run finishes — the whole UI freezes
+  with no explanation.
+- **Adding workers is not the easy fix.** The operation registry behind the progress bar is an
+  in-memory dict, so a second worker would not see the first one's operation and polling would break.
+  Moving the run to a worker process means moving that state into Postgres.
+
+Loading is batched: `_bulk_insert`/`_bulk_update` use `executemany` in chunks of
+`Project.batch_size` (default 10000, editable per project under *Migration Tuning*). Bigger means
+fewer round trips; smaller bounds the memory of one batch and hands the loop back more often. Note
+`_drop_constraints`/`_recreate_constraints` take `ACCESS EXCLUSIVE` on the table, so anything else
+touching it blocks in Postgres regardless of what Python does.
+
+### Schema changes without alembic
+
+`init_db()` runs `create_all` and then `_add_missing_columns`, which adds model columns the live
+tables lack. It handles the only safe case — a **new nullable-or-defaulted column** — and
+deliberately does nothing else: no drops, no type changes, no renames, and it skips a NOT NULL
+column with no server default rather than failing on existing rows. Anything beyond that still
+needs a real migration and a decision about the existing data.
+
 ### Ordering constraints — violating these corrupts data
 
 1. Template→target copy precedes everything.

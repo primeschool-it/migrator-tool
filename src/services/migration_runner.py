@@ -123,8 +123,13 @@ async def run_migration(
             continue
 
         percent = 5 + int((i / total) * 60)  # phase 1 owns 5..65
-        msg = step(f"[{i}/{total}] Loading {table}")
-        say(msg, percent)
+
+        # "Loading X" goes to the status label, which is transient by nature. The
+        # log line is written *after* the table finishes and states the outcome:
+        # a red line reading "Loading fetchmail_server" tells the operator that
+        # something went wrong but not what, and the reason used to be visible
+        # only for the instant the status label held it.
+        say(f"[{i}/{total}] Loading {table}", percent)
 
         res = await migrate_mapped_table(
             db, project, mapping, source_db, target_db, dry_run=dry_run
@@ -132,21 +137,21 @@ async def run_migration(
 
         if res.skipped_reason:
             out.skipped.append(res.to_dict())
-            step_done(msg, "complete")
+            step_done(step(f"[{i}/{total}] {table} - skipped: {res.skipped_reason}"))
         elif res.ok:
             out.loaded.append(res.to_dict())
             out.rows_inserted += res.inserted
             out.rows_updated += res.updated
-            step_done(msg, "complete")
-            say(
-                f"[{i}/{total}] {table}: +{res.inserted} inserted, "
-                f"~{res.updated} updated",
-                percent,
+            step_done(
+                step(
+                    f"[{i}/{total}] {table}: +{res.inserted} inserted, "
+                    f"~{res.updated} updated"
+                )
             )
         else:
             out.failed.append(res.to_dict())
-            step_done(msg, "error")
-            say(f"[{i}/{total}] {table} FAILED: {res.errors[:1]}", percent)
+            reason = res.errors[0] if res.errors else "no reason reported"
+            step_done(step(f"[{i}/{total}] {table} FAILED: {reason}"), "error")
 
         if workflow_service is not None and not dry_run:
             try:

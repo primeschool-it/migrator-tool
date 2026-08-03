@@ -63,6 +63,11 @@ class Project(Base):
     target_odoo_user: Mapped[Optional[str]] = mapped_column(String(255), default=None)
     target_odoo_password: Mapped[Optional[str]] = mapped_column(String(255), default=None)
     
+    # How many rows go into one executemany when loading a table. Bigger means
+    # fewer round trips and a faster run; smaller means less memory per batch and
+    # more points where the event loop is handed back, so the UI stays answerable.
+    batch_size: Mapped[int] = mapped_column(Integer, default=10000, server_default="10000")
+
     # Database preparation status
     is_prepared: Mapped[bool] = mapped_column(Boolean, default=False)
     prepared_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), default=None)

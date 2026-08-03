@@ -21,6 +21,13 @@ class MigrationStats:
     transformations_applied: List[str] = field(default_factory=list)
 
 
+#: Rows per `executemany` when no project setting says otherwise. Ten thousand is a
+#: compromise: large enough that round trips stop dominating, small enough that one
+#: batch of a wide table is not a memory problem and the event loop is handed back
+#: often enough for the UI to answer during a long load. Override per project.
+DEFAULT_BATCH_SIZE = 10_000
+
+
 class MigrationService:
     """Service for migrating data between databases."""
     
@@ -37,7 +44,8 @@ class MigrationService:
         update_existing: bool = True,
         dry_run: bool = False,
         source_version: str = None,
-        target_version: str = None
+        target_version: str = None,
+        batch_size: int = DEFAULT_BATCH_SIZE
     ) -> MigrationStats:
         """
         Migrate data using dataframe approach.
@@ -324,12 +332,12 @@ class MigrationService:
         try:
             # 5. Bulk INSERT
             if to_insert:
-                await self._bulk_insert(target_db, target_table, to_insert)
+                await self._bulk_insert(target_db, target_table, to_insert, batch_size)
                 stats.inserted = len(to_insert)
             
             # 6. Bulk UPDATE  
             if to_update and update_existing:
-                await self._bulk_update(target_db, target_table, to_update)
+                await self._bulk_update(target_db, target_table, to_update, batch_size)
                 stats.updated = len(to_update)
             
             # 7. Get final count
@@ -384,7 +392,8 @@ class MigrationService:
             except Exception:
                 pass  # Constraint might fail if data is invalid
     
-    async def _bulk_insert(self, db, table: str, records: List[Dict]):
+    async def _bulk_insert(self, db, table: str, records: List[Dict],
+                           batch_size: int = DEFAULT_BATCH_SIZE):
         """Insert multiple records."""
         if not records:
             return
@@ -399,16 +408,20 @@ class MigrationService:
         cols = list(records[0]['values'].keys())
         cols_str = ', '.join(f'"{c}"' for c in cols)
         placeholders = ', '.join(f'${i+1}' for i in range(len(cols)))
+        sql = f'INSERT INTO "{table}" ({cols_str}) VALUES ({placeholders})'
 
-        for record in records:
-            row = coerce_row(record['values'], column_types)
-            values = [row[c] for c in cols]
-            await db.execute(
-                f'INSERT INTO "{table}" ({cols_str}) VALUES ({placeholders})',
-                *values
-            )
+        # Chunked rather than one giant executemany: it bounds the memory a wide
+        # table can take, and the await between chunks hands the event loop back
+        # so the UI stays answerable while a large table loads.
+        for start in range(0, len(records), batch_size):
+            batch = [
+                tuple(coerce_row(r['values'], column_types)[c] for c in cols)
+                for r in records[start:start + batch_size]
+            ]
+            await db.executemany(sql, batch)
     
-    async def _bulk_update(self, db, table: str, records: List[Dict]):
+    async def _bulk_update(self, db, table: str, records: List[Dict],
+                           batch_size: int = DEFAULT_BATCH_SIZE):
         """Update multiple records."""
         if not records:
             return
@@ -427,22 +440,19 @@ class MigrationService:
         )
         has_id = len(id_check) > 0
         
+        if not has_id:
+            # M2M table - nothing to update by. Matched rows are skipped upstream;
+            # re-inserting them is what would duplicate.
+            return
+
         # Get columns from first record
         cols = list(records[0]['values'].keys())
-        
-        for record in records:
-            set_clause = ', '.join([f'"{c}" = ${i+1}' for i, c in enumerate(cols)])
-            row = coerce_row(record['values'], column_types)
-            values = [row[c] for c in cols]
-            
-            if has_id:
-                # Regular table - update by id
-                values.append(record['target_id'])
-                await db.execute(
-                    f'UPDATE "{table}" SET {set_clause} WHERE id = ${len(values)}',
-                    *values
-                )
-            else:
-                # M2M table - delete and re-insert (no id to update by)
-                # This is a simplified approach for M2M tables
-                pass  # M2M updates are handled differently - typically delete+insert
+        set_clause = ', '.join([f'"{c}" = ${i+1}' for i, c in enumerate(cols)])
+        sql = f'UPDATE "{table}" SET {set_clause} WHERE id = ${len(cols) + 1}'
+
+        for start in range(0, len(records), batch_size):
+            batch = []
+            for record in records[start:start + batch_size]:
+                row = coerce_row(record['values'], column_types)
+                batch.append(tuple([row[c] for c in cols] + [record['target_id']]))
+            await db.executemany(sql, batch)

@@ -101,6 +101,9 @@ class ProjectUpdate(BaseModel):
     # Admin
     pg_superpass: Optional[str] = Field(default=None)
 
+    # Rows per executemany when loading a table
+    batch_size: Optional[int] = Field(default=None, ge=1, le=1000000)
+
     # Live Odoo, used only for the field-defaults lookup
     target_odoo_url: Optional[str] = Field(default=None)
     target_odoo_db: Optional[str] = Field(default=None)

@@ -128,7 +128,7 @@ async def migrate_mapped_table(
     A full run must not stop because one table failed, and the caller needs the
     reason for every table, so errors are returned rather than thrown.
     """
-    from src.services.migration_service import MigrationService
+    from src.services.migration_service import DEFAULT_BATCH_SIZE, MigrationService
 
     res = TableResult(table=mapping.target_table, source_table=mapping.source_table)
     started = time.time()
@@ -166,6 +166,7 @@ async def migrate_mapped_table(
             dry_run=dry_run,
             source_version=project.source_version,
             target_version=project.target_version,
+            batch_size=project.batch_size or DEFAULT_BATCH_SIZE,
         )
 
         res.source_count = stats.source_count
