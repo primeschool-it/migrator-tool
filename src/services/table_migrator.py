@@ -195,6 +195,11 @@ async def migrate_mapped_table(
             f"{c} is not a column of the target's {mapping.target_table} - left out"
             for c in stats.columns_not_in_target
         ]
+        res.warnings += [
+            f"{n} row(s) adjusted to satisfy {name}, a rule the source's version "
+            "did not have"
+            for name, n in sorted(stats.constraint_repairs.items())
+        ]
         if stats.stale_id_mappings:
             res.warnings.append(
                 f"{stats.stale_id_mappings} saved match(es) pointed at target rows that "

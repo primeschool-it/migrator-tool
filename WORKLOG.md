@@ -49,7 +49,7 @@ being discovered later in the data.
 
 **Test** — [test_columns_not_in_target.py](tests/test_columns_not_in_target.py)
 
-### Rules v16 enforces that v12 never did
+### Rules v16 enforces that v12 never did — read from the target, not hard-coded
 
 Two CHECK constraints, both added in v16, both against data v12 stored freely. The
 source is not wrong — the rules changed. One row that predates the rule failed the
@@ -58,18 +58,41 @@ entire table.
 - `mail_channel`: `CHECK (channel_type = 'channel' OR group_public_id IS NULL)`. v12
   defaults `group_public_id` to the Employee group on *every* channel, including the
   `chat` rows Odoo creates for direct messages — OdooBot's own is the first to fail.
-  Cleared for anything that is not a channel, where v16 never reads it anyway.
 - `res_users`: `CHECK (notification_type = 'email' OR NOT share)`. A share user has no
   Odoo inbox to receive anything in. v12 allowed `share = true, notification_type =
   'inbox'` and one real portal user had exactly that.
 
-Both live in [src/transformations/v12_to_v16/](src/transformations/v12_to_v16/), which
-is where a decision about *meaning* belongs — `pg_coerce` is only for conversions that
-lose nothing. **Note a default cannot fix either**: a default fills what is empty, and
-`'inbox'` is not empty. Overriding a real source value is a different instruction, and
-one you would not want applied to the rows that are already correct.
+I first wrote one transformation per table. That answers two tables in one database and
+nothing else, so it was replaced by [check_conform.py](src/services/check_conform.py),
+which derives the answer from the constraint itself. A row that fails `CHECK (A OR B)`
+has both sides false; the repair is whichever side is a **direct assignment**:
 
-**Test** — [test_v12_to_v16_check_constraints.py](tests/test_v12_to_v16_check_constraints.py)
+    ... OR X IS NULL       ->  set X to NULL
+    ... OR X = 'literal'   ->  set X to that literal
+
+Both are safe in the only way that matters: the value being replaced has no meaning
+under the new rule. What it will **not** do is as important:
+
+    ... OR X IS NOT NULL   -  would mean inventing a value
+    ... OR NOT flag        -  would reclassify the record (a share user is not made
+                              internal to satisfy a notification rule)
+    ... OR X <> 'literal'  -  a thousand values would satisfy it; none is *the* answer
+    AND, ANY(ARRAY[...]), function calls  -  not parsed at all
+
+Those still fail, and should. Checked against every OR-constraint in a real v16
+database: it acts on the two above and declines `ir_ui_view`, `ir_rule`, `res_partner`,
+`mail_notification`, `mail_channel_member`, `bus_presence` and the rest.
+
+Repairs are counted per constraint and reported — *"1 row(s) adjusted to satisfy
+res_users_notification_type, a rule the source's version did not have"* — never applied
+silently.
+
+**Note a default cannot fix either case**: a default fills what is empty, and `'inbox'`
+is not empty. Overriding a real source value is a different instruction, and not one
+you would want applied to the rows that are already correct.
+
+**Test** — [test_check_conform.py](tests/test_check_conform.py), including that a
+boolean is never flipped and that an unparseable constraint is left alone.
 
 **Verified on the real databases** — `res_users` went from *nothing migrated* (the
 target held only the template's five users, none stamped) to all **14** source users

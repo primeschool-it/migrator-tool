@@ -1,4 +1,4 @@
-"""Transformations for res_users: v12.0 -> v16.0."""
+"""Transformations for res_users table: v12.0 -> v16.0"""
 
 from ..base import BaseTransformation, FieldTransformation
 from ..registry import register_transformation
@@ -6,21 +6,13 @@ from ..registry import register_transformation
 
 @register_transformation
 class ResUsersTransformation(BaseTransformation):
-    """v16 rules about res_users that v12 did not enforce.
+    """Transformation for res_users from Odoo 12.0 to 16.0.
 
-    v16 adds:
-
-        CHECK (notification_type = 'email' OR NOT share)
-
-    A shared user - portal, public, anyone outside the Employee group - has no Odoo
-    inbox to receive anything in, so v16 requires their notifications to go by email.
-    v12 had no such rule and happily stored `share = true, notification_type = 'inbox'`
-    for real portal users. Copied across, the first one fails the check and the whole
-    table with it, which is how a database ends up with only the template's five users
-    and none of the customer's.
-
-    Nothing is lost by correcting it: 'inbox' on a share user was already a setting
-    with no effect, and v16 would have shown it as 'email' anyway.
+    Nothing here yet. v16's `notification_type = 'email' OR NOT share` rule used to be
+    handled by a field transformation on this table, but a CHECK constraint states its
+    own remedy, so `check_conform` derives it from the target for every table instead of
+    this doing it for one. Meaning changes that the constraint cannot express - a
+    renamed column, a value computed from two others - still belong here.
     """
 
     source_version = "12.0"
@@ -28,19 +20,4 @@ class ResUsersTransformation(BaseTransformation):
     table_name = "res_users"
 
     def get_field_transformations(self):
-        return {
-            "notification_type": FieldTransformation(
-                target_field="notification_type",
-                source_fields=["notification_type", "share"],
-                transform_fn=self.email_for_share_users,
-                description=(
-                    "v16 requires notification_type='email' for share users; v12 "
-                    "allowed 'inbox'"
-                ),
-            ),
-        }
-
-    def email_for_share_users(self, row: dict) -> str:
-        if row.get("share"):
-            return "email"
-        return row.get("notification_type") or "email"
+        return {}

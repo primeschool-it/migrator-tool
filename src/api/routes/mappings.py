@@ -1020,6 +1020,9 @@ async def migrate_single_table(
         "duplicates_detected": res.duplicates_detected,
         "matching_columns": mapping.matching_columns,
         "errors": res.errors[:10],
+        # A table that migrated with a column dropped or a value adjusted is not a
+        # failure, but the operator has to be told - a silent gap reads as success.
+        "warnings": res.warnings[:10],
     }
 
 

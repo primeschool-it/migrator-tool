@@ -20,6 +20,8 @@ class MigrationStats:
     stale_id_mappings: int = 0    # Saved matches whose target row no longer exists
     #: Mapped or defaulted columns the target table does not have - left out, not fatal.
     columns_not_in_target: List[str] = field(default_factory=list)
+    #: constraint name -> rows adjusted to satisfy a rule the source's version lacked.
+    constraint_repairs: Dict[str, int] = field(default_factory=dict)
     errors: List[str] = field(default_factory=list)
     transformations_applied: List[str] = field(default_factory=list)
 
@@ -70,7 +72,16 @@ class MigrationService:
         # (res_partner.customer_rank is the usual one) - and it used to fail the whole
         # table on the first row, losing every other column with it. The right response
         # is to leave that column out and say which, not to abandon the table.
+        from src.services.check_conform import conform_row, fetch_check_rules
         from src.services.pg_coerce import fetch_column_types
+
+        # Rules the target enforces that the source's version did not. Read from the
+        # target itself, so this needs no knowledge of which tables or versions are
+        # involved. See check_conform for what it will and will not act on.
+        try:
+            check_rules = await fetch_check_rules(target_db, target_table)
+        except Exception:  # noqa: BLE001 - a table with no readable constraints migrates
+            check_rules = []
 
         target_types = await fetch_column_types(target_db, target_table)
         if target_types:
@@ -319,7 +330,15 @@ class MigrationService:
             for tgt_col, default_val in defaults.items():
                 if tgt_col != 'id' and values.get(tgt_col) is None:
                     values[tgt_col] = default_val
-            
+
+            # Last, because it judges the row as it will actually be written: a value
+            # that arrives from the source, from a transformation or from a default is
+            # equally capable of breaking a rule the source's version never had.
+            if check_rules:
+                values, repaired = conform_row(values, check_rules)
+                for name in repaired:
+                    stats.constraint_repairs[name] = stats.constraint_repairs.get(name, 0) + 1
+
             # Only add x_legacy_id for tables with 'id' column (not M2M)
             if has_id_column:
                 values['x_legacy_id'] = source_id

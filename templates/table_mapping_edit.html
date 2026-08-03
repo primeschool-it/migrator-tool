@@ -1257,10 +1257,29 @@ function showMigrationResults(data, dryRun, isError) {
         warningsDiv.classList.add('hidden');
     }
     
+    // Adjustments: the table migrated, but something in it was changed or left out.
+    // Not an error, and not something to leave the operator to find in the data.
+    const warnings = data.warnings || [];
+    let warnDiv = document.getElementById('result-warnings');
+    if (!warnDiv) {
+        warnDiv = document.createElement('div');
+        warnDiv.id = 'result-warnings';
+        warnDiv.className = 'hidden mt-3 p-3 bg-amber-50 border border-amber-200 rounded-lg';
+        document.getElementById('result-errors').before(warnDiv);
+    }
+    if (warnings.length > 0) {
+        warnDiv.classList.remove('hidden');
+        warnDiv.innerHTML = '<p class="font-medium text-amber-800 mb-1">Migrated with adjustments</p>'
+            + '<ul class="text-sm text-amber-700 list-disc list-inside">'
+            + warnings.map(w => `<li>${escapeHtml(w)}</li>`).join('') + '</ul>';
+    } else {
+        warnDiv.classList.add('hidden');
+    }
+
     // Show errors if any
     const errorsDiv = document.getElementById('result-errors');
     const errorsList = document.getElementById('result-errors-list');
-    
+
     if (errors.length > 0) {
         errorsDiv.classList.remove('hidden');
         errorsList.innerHTML = errors.map(e => `<li>${escapeHtml(e)}</li>`).join('');
