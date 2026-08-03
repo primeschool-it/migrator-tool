@@ -146,7 +146,17 @@ class MigrationService:
             target_table
         )
         has_id_column = len(has_id_check) > 0
-        
+
+        # An M2M link table has no `id`, so it never gets an x_legacy_id stamp and
+        # nothing records that a row was already migrated. Re-running therefore tried
+        # to insert every link again, and only the primary key stopped it - the table
+        # failed with "duplicate key value violates unique constraint ..._pkey" instead
+        # of being a no-op. But such a row *is* its columns: the pair of foreign keys is
+        # the natural key. Matching on all of them makes the run idempotent through the
+        # same path regular tables use.
+        if not has_id_column and not matching_columns:
+            matching_columns = [c for c in target_cols if c != "id"]
+
         # 2. Read destination records
         target_col_list = ", ".join([f'"{c}"' for c in target_cols if c != "id"])
         

@@ -317,8 +317,10 @@ Check the direction every single time.
   is used by nothing.
 - `_bulk_insert`/`_bulk_update` are **not bulk** — one round-trip per row.
 - `_recreate_constraints` **swallows failures**; FK-violating data leaves the FK dropped silently.
-- M2M tables re-insert on every run (synthetic `_source_id` uses per-process-salted `hash()`),
-  and cannot be FK-remapped (no `x_legacy_id`).
+- M2M tables still cannot be FK-remapped (no `x_legacy_id`), and their synthetic `_source_id` uses
+  per-process-salted `hash()` so it means nothing across runs. Re-inserting is fixed: with no `id`
+  column, the mapped columns *are* the natural key, so `migrate_table` matches on all of them and a
+  second run recognises existing links instead of failing on the primary key.
 - Duplicate match keys collapse many source rows onto one target row, last-write-wins.
 - Matching keys are compared **as strings** in `migration_service.py`.
 - `BaseTransformation.transform` sets a field to `None` on exception and only `print`s.
