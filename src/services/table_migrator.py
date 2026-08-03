@@ -32,6 +32,8 @@ class TableResult:
     auto_mapped: bool = False
     elapsed: float = 0.0
     errors: List[str] = field(default_factory=list)
+    #: One `error_report.explain()` dict per error - what it means and what to do.
+    error_details: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -47,6 +49,7 @@ class TableResult:
             "auto_mapped": self.auto_mapped,
             "elapsed": round(self.elapsed, 2),
             "errors": self.errors[:10],
+            "error_details": self.error_details[:10],
         }
 
 
@@ -128,6 +131,7 @@ async def migrate_mapped_table(
     A full run must not stop because one table failed, and the caller needs the
     reason for every table, so errors are returned rather than thrown.
     """
+    from src.services.error_report import explain
     from src.services.migration_service import DEFAULT_BATCH_SIZE, MigrationService
 
     res = TableResult(table=mapping.target_table, source_table=mapping.source_table)
@@ -177,7 +181,14 @@ async def migrate_mapped_table(
         res.ok = not stats.errors
 
     except Exception as e:  # noqa: BLE001 - one bad table must not kill the run
+        # Explain from the exception, not its string: asyncpg carries the column,
+        # constraint and table as attributes, which regexes can only guess at.
         res.errors.append(str(e))
+        res.error_details.append(explain(e, mapping.target_table))
+
+    # Errors collected by the engine arrive as strings; explain those too.
+    if res.errors and not res.error_details:
+        res.error_details = [explain(msg, mapping.target_table) for msg in res.errors[:10]]
 
     res.elapsed = time.time() - started
 

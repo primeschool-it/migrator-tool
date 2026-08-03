@@ -712,10 +712,7 @@ async function startMigration(dryRun = false) {
         html += `<div class="text-amber-700 mt-1">${d.unmapped_fk_rows} row(s) point at a parent
             that was never migrated — those FKs could not be repaired.</div>`;
     }
-    if ((d.failed || []).length) {
-        html += `<div class="text-red-700 mt-1">Failed: ` +
-            d.failed.map(f => `${f.table} (${(f.errors || [])[0] || 'unknown'})`).join(', ') + `</div>`;
-    }
+    if ((d.failed || []).length) html += renderFailures(d.failed);
     document.getElementById('migrate-summary').innerHTML = html;
     okBox.classList.remove('hidden');
     notify(dryRun ? 'Dry run complete' : 'Migration complete', r.message || '');
@@ -764,6 +761,69 @@ async function resetWorkflow() {
 }
 
 function fmt(n) { return (n || 0).toLocaleString(); }
+
+function escapeHtml(s) {
+    const d = document.createElement('div');
+    d.textContent = s == null ? '' : String(s);
+    return d.innerHTML;
+}
+
+// One card per failed table: what happened, what it means, what to do. The raw
+// Postgres text is kept but folded away - it is the thing you read last, not first,
+// and pasting the whole failing row into the summary drowns everything else.
+const FAILURE_GROUPS = {
+    'missing-required-value': {label: 'Required value missing', tone: 'amber'},
+    'column-not-in-target':   {label: 'Column not in the target', tone: 'amber'},
+    'check-constraint':       {label: 'Value the new version rejects', tone: 'red'},
+    'duplicate':              {label: 'Row already present', tone: 'slate'},
+    'foreign-key':            {label: 'Points at a missing row', tone: 'red'},
+    'json-shape':             {label: 'Wrong value shape', tone: 'red'},
+    'type-mismatch':          {label: 'Wrong value type', tone: 'red'},
+    'other':                  {label: 'Other', tone: 'red'},
+};
+const TONE_CLASS = {
+    amber: 'bg-amber-50 border-amber-200',
+    red:   'bg-red-50 border-red-200',
+    slate: 'bg-slate-50 border-slate-200',
+};
+
+function renderFailures(failed) {
+    // Group by cause: eight tables failing for one reason is one problem to fix,
+    // not eight, and seeing that immediately is most of the value.
+    const groups = {};
+    failed.forEach(f => {
+        const detail = (f.error_details || [])[0]
+            || {kind: 'other', title: (f.errors || [])[0] || 'Unknown error', detail: '', fix: '', raw: ''};
+        (groups[detail.kind] = groups[detail.kind] || []).push({table: f.table, detail});
+    });
+
+    let html = `<div class="mt-4"><div class="font-semibold text-slate-900 mb-2">
+        ${failed.length} table(s) failed</div>`;
+
+    Object.entries(groups).forEach(([kind, entries]) => {
+        const meta = FAILURE_GROUPS[kind] || FAILURE_GROUPS.other;
+        html += `<div class="mb-3 rounded-lg border ${TONE_CLASS[meta.tone]} p-4">
+            <div class="font-medium text-slate-900">${meta.label}
+                <span class="text-slate-500 font-normal">· ${entries.length} table(s)</span></div>`;
+        entries.forEach(({table, detail}) => {
+            html += `<div class="mt-3">
+                <div class="font-mono text-sm text-slate-900">${escapeHtml(table)}</div>
+                <div class="text-sm text-slate-700">${escapeHtml(detail.title)}</div>`;
+            if (detail.detail) html += `<div class="text-xs text-slate-600 mt-1">${escapeHtml(detail.detail)}</div>`;
+            if (detail.fix) html += `<div class="text-xs text-slate-800 mt-1"><b>What to do:</b> ${escapeHtml(detail.fix)}</div>`;
+            if (detail.raw) {
+                html += `<details class="mt-1">
+                    <summary class="text-xs text-slate-500 cursor-pointer">Postgres said</summary>
+                    <pre class="text-xs text-slate-600 whitespace-pre-wrap mt-1 overflow-x-auto">${escapeHtml(detail.raw)}</pre>
+                </details>`;
+            }
+            html += `</div>`;
+        });
+        html += `</div>`;
+    });
+
+    return html + `</div>`;
+}
 
 function reportColumn(d) {
     if (d.error) {
