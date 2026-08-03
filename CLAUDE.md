@@ -319,6 +319,16 @@ Check the direction every single time.
 
 ## Working here
 
+- **Never fix the destination database. Fix the process that fills it.** When a migration fails or
+  produces something wrong, the repair belongs in the pipeline — a transformation, a coercion, a
+  matching rule, a skip rule, a default — never a hand-written `UPDATE`, `INSERT` or `ALTER` against
+  the target. The target is disposable by design: step 1 drops it and recreates it from the
+  template, so any manual repair is erased on the next run and, worse, hides the defect until the
+  same migration is run against a real client database where nobody knows to repeat the patch. The
+  test of a fix is: **drop the target, run create → map → prepare → migrate on a fresh copy of the
+  template, and get a correct database with no manual step.** If that is not true, the fix is not
+  finished. The same applies to the source and template: the source is read-only, and editing the
+  template to dodge a migration bug moves the problem rather than solving it.
 - **This is a tool for migrating databases, not the migration of one database.** Whatever project
   is loaded while you work — FaturAqui, a v12→v16 pair, one client's data — is the case being
   driven, never the specification. Fixing a failure by naming the table, database, company or id in
