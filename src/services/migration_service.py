@@ -38,7 +38,7 @@ class MigrationService:
         target_db,
         source_table: str,
         target_table: str,
-        column_mapping,  # {source_col: target_col} or [(source_col, target_col), ...]
+        column_sources: Dict[str, str],  # target_col -> source_col
         defaults: Dict[str, str] = None,  # target_col -> default_value
         id_mapping: Dict[str, int] = None,  # {str(target_id): source_id} - as persisted on TableMapping
         matching_columns: List[str] = None,  # Columns to match existing records (e.g., ['code', 'company_id'])
@@ -62,21 +62,17 @@ class MigrationService:
         stats = MigrationStats()
         defaults = defaults or {}
         
-        # Get column lists
-        # One source column can feed more than one target column - a field that was
-        # renamed and kept, or split in two. A {source: target} dict cannot say that:
-        # the second pair overwrites the first and one of the target columns silently
-        # stops being filled. Pairs can, so the mapping is normalised to pairs here and
-        # a dict is still accepted for callers that have no duplicates.
-        pairs: List[Tuple[str, str]] = (
-            list(column_mapping.items())
-            if isinstance(column_mapping, dict)
-            else [tuple(p) for p in column_mapping]
-        )
+        # Keyed by target column, which is the direction the domain actually runs in: a
+        # target column can be filled from exactly one place, while a source column may
+        # feed several - a field that was renamed and kept, or split in two. Keyed by
+        # source, the second of those pairs overwrote the first and a target column
+        # silently stopped being filled. Keyed by target, that cannot be expressed, and
+        # neither can its mirror image (two sources fighting over one target).
+        pairs: List[Tuple[str, str]] = [(src, tgt) for tgt, src in column_sources.items()]
 
         # Each source column is read once however many targets it feeds.
         source_cols = list(dict.fromkeys(src for src, _ in pairs))
-        target_cols = [tgt for _, tgt in pairs]
+        target_cols = list(column_sources.keys())
         matching_columns = matching_columns or []
         
         # Check for transformation and get required source fields
@@ -217,7 +213,7 @@ class MigrationService:
         match_lookup = {}
         
         # Build reverse mapping: target_col -> source_col
-        target_to_source = {tgt: src for src, tgt in pairs}
+        target_to_source = column_sources
         
         if matching_columns:
             # Build lookup from target records

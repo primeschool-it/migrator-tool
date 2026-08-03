@@ -50,7 +50,7 @@ async def test_second_run_inserts_nothing_for_an_m2m_table():
         target_db=target,
         source_table="res_groups_users_rel",
         target_table="res_groups_users_rel",
-        column_mapping={"gid": "gid", "uid": "uid"},
+        column_sources={"gid": "gid", "uid": "uid"},
     )
 
     # The link already exists in the target: recognised, not re-inserted.
@@ -69,7 +69,7 @@ async def test_a_link_the_target_does_not_have_is_still_inserted():
         target_db=target,
         source_table="res_groups_users_rel",
         target_table="res_groups_users_rel",
-        column_mapping={"gid": "gid", "uid": "uid"},
+        column_sources={"gid": "gid", "uid": "uid"},
     )
 
     assert stats.to_insert == 1

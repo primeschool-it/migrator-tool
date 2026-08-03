@@ -54,7 +54,7 @@ async def _run(source, target, id_mapping):
         target_db=target,
         source_table="res_users",
         target_table="res_users",
-        column_mapping={"login": "login"},
+        column_sources={"login": "login"},
         id_mapping=id_mapping,
     )
 

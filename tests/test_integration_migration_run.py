@@ -165,7 +165,7 @@ def migrated():
                 await engine.migrate_table(
                     source_db=src, target_db=tgt,
                     source_table=source_t, target_table=target_t,
-                    column_mapping=cols, defaults={}, id_mapping={},
+                    column_sources=cols, defaults={}, id_mapping={},
                     matching_columns=[], update_existing=True, dry_run=False,
                 )
 

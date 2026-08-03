@@ -32,14 +32,24 @@ been mapped.
 A source column feeding two target columns is not exotic. A field that was renamed and
 kept, or split in two, produces exactly this.
 
-**Fix** — the mapping is a list of `(source, target)` pairs end to end. Each source
-column is still read once however many target columns it feeds.
-[table_migrator.py](src/services/table_migrator.py) returns `pairs`;
-[migration_service.py](src/services/migration_service.py) normalises whatever it is
-handed, so a plain dict still works.
+**Fix** — the mapping is keyed by **target** column: `{target_column: source_column}`.
+That is the direction the domain runs in — a target column is filled from exactly one
+place, a source column may fill several — so the shape itself rules out this bug *and*
+its mirror image (two sources fighting over one target, which pairs or a list would
+still let you express and would resolve silently, last one wins). The older engine in
+[migration.py](src/services/migration.py) was already keyed this way; the two now agree.
+Each source column is still read once however many target columns it feeds.
+[table_migrator.py](src/services/table_migrator.py) returns `column_sources`;
+`migrate_table` takes `column_sources`.
 
 **Test** — [test_fan_out_columns.py](tests/test_fan_out_columns.py): both columns are
-written, the source column appears once in the `SELECT`, and a dict still works.
+written, and the source column appears once in the `SELECT`.
+
+**Verified on the real databases** — `faturaqui_saft_invoice`, 1094 source rows, 0
+errors, all 1094 stamped. 1084 rows took `customer_id` from `partner_id`; the 10 rows
+whose `partner_id` is NULL took the default `3`; `customer_account_id` — the column the
+sync had marked skipped — holds its default `/` on every row. All three fixes below are
+visible in that one result.
 
 ### 2. A default on a skipped column was thrown away
 

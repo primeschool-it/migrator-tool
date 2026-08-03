@@ -6,6 +6,10 @@ engine took its column mapping as {source: target}, which cannot hold two entrie
 one source, so the second silently replaced the first. The lost column was then filled
 with nothing, and if it was NOT NULL the whole table failed on a constraint that named
 the column but not the cause.
+
+The mapping is keyed by target column now. That is the direction the domain runs in - a
+target column is filled from exactly one place, a source column may fill several - so
+the shape itself rules out both this bug and its mirror image.
 """
 
 import pytest
@@ -51,7 +55,7 @@ async def test_both_target_columns_are_written():
         target_db=target,
         source_table="faturaqui_saft_invoice",
         target_table="faturaqui_saft_invoice",
-        column_mapping=[("partner_id", "partner_id"), ("partner_id", "customer_id")],
+        column_sources={"partner_id": "partner_id", "customer_id": "partner_id"},
     )
 
     assert stats.inserted == 1
@@ -78,7 +82,7 @@ async def test_the_source_column_is_read_once_however_many_targets_it_feeds():
         target_db=target,
         source_table="t",
         target_table="t",
-        column_mapping=[("partner_id", "partner_id"), ("partner_id", "customer_id")],
+        column_sources={"partner_id": "partner_id", "customer_id": "partner_id"},
     )
 
     select_row = next(q for q in seen if q.strip().startswith("SELECT id,"))
@@ -86,7 +90,7 @@ async def test_the_source_column_is_read_once_however_many_targets_it_feeds():
 
 
 @pytest.mark.asyncio
-async def test_a_plain_dict_still_works():
+async def test_a_one_to_one_mapping_is_unaffected():
     source = FakeDb([{"id": 5, "partner_id": 8}], columns=["id", "partner_id"])
     target = FakeDb([], columns=["id", "x_legacy_id", "partner_id"])
 
@@ -95,7 +99,7 @@ async def test_a_plain_dict_still_works():
         target_db=target,
         source_table="t",
         target_table="t",
-        column_mapping={"partner_id": "partner_id"},
+        column_sources={"partner_id": "partner_id"},
     )
 
     assert stats.inserted == 1

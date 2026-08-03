@@ -56,7 +56,7 @@ async def test_a_skipped_column_still_contributes_its_default():
 
     assert built["defaults"]["customer_account_id"] == "1"
     # ...and skip still does its real job: no source column is copied into it.
-    assert built["pairs"] == [("number", "number")]
+    assert built["column_sources"] == {"number": "number"}
 
 
 @pytest.mark.asyncio
@@ -69,13 +69,13 @@ async def test_a_skipped_column_with_no_default_stays_out_entirely():
     built = await build_column_mapping(FakeSession(columns), _mapping(), None, None)
 
     assert "legacy_note" not in built["defaults"]
-    assert "legacy_note" not in [tgt for _, tgt in built["pairs"]]
+    assert "legacy_note" not in built["column_sources"]
 
 
 @pytest.mark.asyncio
 async def test_one_source_column_can_fill_two_target_columns():
     # partner_id was kept and also renamed: both target columns must be filled. Keyed
-    # by source, the second pair replaced the first and one column stayed empty - with
+    # by source, the second entry replaced the first and one column stayed empty - with
     # no error, because nothing knew a column had gone missing.
     columns = [
         ColumnMapping(target_column="partner_id", source_column="partner_id", skip=False),
@@ -84,7 +84,7 @@ async def test_one_source_column_can_fill_two_target_columns():
 
     built = await build_column_mapping(FakeSession(columns), _mapping(), None, None)
 
-    assert sorted(built["pairs"]) == [("partner_id", "customer_id"), ("partner_id", "partner_id")]
+    assert built["column_sources"] == {"partner_id": "partner_id", "customer_id": "partner_id"}
 
 
 class FakeDb:
@@ -125,7 +125,7 @@ async def test_a_default_fills_a_mapped_column_whose_source_value_is_null():
         target_db=target,
         source_table="t",
         target_table="t",
-        column_mapping={"account_id": "account_id"},
+        column_sources={"account_id": "account_id"},
         defaults={"account_id": "1"},
         dry_run=True,
     )
@@ -144,7 +144,7 @@ async def test_a_default_never_overrides_a_real_source_value():
         target_db=target,
         source_table="t",
         target_table="t",
-        column_mapping={"account_id": "account_id"},
+        column_sources={"account_id": "account_id"},
         defaults={"account_id": "1"},
     )
 

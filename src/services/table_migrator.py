@@ -9,7 +9,7 @@ means: build the column map, apply defaults, run the engine, log the result.
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy import select
 
@@ -69,15 +69,16 @@ def _update_existing(target_table: str) -> bool:
 async def build_column_mapping(
     db, mapping: TableMapping, source_db, target_db
 ) -> Dict[str, Any]:
-    """Work out (source_col, target_col) pairs and the defaults for one table.
+    """Work out target_col -> source_col and the defaults for one table.
 
     Falls back to matching column names when the operator has not mapped
-    anything yet. Returns {"pairs", "defaults", "auto_mapped"} or {"error"}.
+    anything yet. Returns {"column_sources", "defaults", "auto_mapped"} or {"error"}.
 
-    Pairs, not a {source: target} dict: one source column may legitimately fill several
-    target columns - `partner_id` feeding both `partner_id` and a renamed `customer_id`
-    is an ordinary thing to want, and a dict keyed by source keeps only the last of
-    them, leaving the other column empty with nothing to say so.
+    Keyed by target, not by source: a target column is filled from exactly one place,
+    while one source column may fill several - `partner_id` feeding both `partner_id`
+    and a renamed `customer_id` is an ordinary thing to want. Keyed by source, that
+    second pair replaced the first and a target column stopped being filled with
+    nothing to say so.
     """
     from defaults_library.field_defaults import defaults_library
 
@@ -86,7 +87,7 @@ async def build_column_mapping(
     )
     col_mappings = result.scalars().all()
 
-    pairs: List[Tuple[str, str]] = []
+    column_sources: Dict[str, str] = {}
     defaults: Dict[str, str] = {}
     auto_mapped = not col_mappings
 
@@ -103,26 +104,24 @@ async def build_column_mapping(
             if cm.skip:
                 continue
             if cm.source_column:
-                pairs.append((cm.source_column, cm.target_column))
+                column_sources[cm.target_column] = cm.source_column
     else:
         source_cols = {c["column_name"] for c in await source_db.get_columns(mapping.source_table)}
         target_cols = {c["column_name"] for c in await target_db.get_columns(mapping.target_table)}
         for col in sorted(target_cols):
             # x_legacy_id is the engine's own bookkeeping, never mapped.
             if col in source_cols and col != "x_legacy_id":
-                pairs.append((col, col))
-        if not pairs:
+                column_sources[col] = col
+        if not column_sources:
             return {"error": "No matching columns found between source and target tables"}
-
-    mapped_targets = {tgt for _, tgt in pairs}
 
     # Library defaults only fill columns nothing else supplies.
     for field_name, value in defaults_library.get_table_defaults(mapping.target_table).items():
-        if field_name not in mapped_targets and field_name not in defaults:
+        if field_name not in column_sources and field_name not in defaults:
             defaults[field_name] = value
 
     return {
-        "pairs": pairs,
+        "column_sources": column_sources,
         "defaults": defaults,
         "auto_mapped": auto_mapped,
     }
@@ -162,7 +161,7 @@ async def migrate_mapped_table(
             res.elapsed = time.time() - started
             return res
 
-        res.mapped_columns = len(built["pairs"])
+        res.mapped_columns = len(built["column_sources"])
         res.auto_mapped = built["auto_mapped"]
 
         stats = await MigrationService().migrate_table(
@@ -170,7 +169,7 @@ async def migrate_mapped_table(
             target_db=target_db,
             source_table=mapping.source_table,
             target_table=mapping.target_table,
-            column_mapping=built["pairs"],
+            column_sources=built["column_sources"],
             defaults=built["defaults"],
             id_mapping=mapping.id_mapping or {},
             matching_columns=mapping.matching_columns or [],
