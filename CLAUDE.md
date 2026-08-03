@@ -8,7 +8,8 @@ A web tool for **migrating an Odoo database from one version to another**. It is
 
 It is a **general** tool: it is not tied to one database or one version pair. Version-specific knowledge belongs in `src/transformations/` (registry keyed by `(source_ver, target_ver, table)`), and everything else — FK discovery, ordering, remapping — is derived from the catalog at runtime. `v12_to_v16` is currently the only implemented pair, but nothing outside `transformations/` may assume it.
 
-Assumes **superuser on the destination** (it creates databases and ALTERs every table). The source is read-only.
+Assumes **superuser on the destination** — it runs `CREATE DATABASE ... TEMPLATE`,
+`DROP DATABASE ... WITH (FORCE)` and `ALTER TABLE` on every table. The source is only ever read.
 
 The central idea: you do **not** build an empty target schema. You take a **fresh, correctly-versioned Odoo database** (the *template*), copy it, and then *merge* the old data into it. So every table migration is an **upsert against records that already exist**, not a fresh load. That premise explains nearly every design decision below.
 
@@ -31,7 +32,7 @@ python app.py                 # -> http://127.0.0.1:5000  (/docs, /redoc)
 ```
 
 Tables are auto-created on startup by `init_db()`; there is no migration step to run
-(and no alembic, despite the dependency). CLI: `python -m src.cli.main`
+(see Dead code for what `alembic` in the dependencies is worth). CLI: `python -m src.cli.main`
 (`init`, `list-projects`, `create`, `prepare <id>`, `migrate <id> -t <table>`).
 Do **not** use the `migrator` script in `pyproject.toml` — it points at a package that
 does not exist.
@@ -41,14 +42,10 @@ target and template connections, and the destination superuser — is entered in
 stored **per project**. That is why moving machines only costs you the metadata db, and why
 the knowledge base below is worth exporting.
 
-**Superuser on the destination is required** (it runs `CREATE DATABASE ... TEMPLATE`,
-`DROP DATABASE ... WITH (FORCE)`, and `ALTER TABLE` on every table). The source is only ever
-read.
-
 ### Verify the machine can actually run a migration
 
 ```bash
-pytest tests/                                    # 40 tests
+pytest tests/                                    # 57 tests
 pytest tests/test_integration_new_project.py -v  # needs a real postgres superuser
 ```
 
@@ -91,11 +88,8 @@ commit, diff, and share; `tests/test_knowledge_base.py` pins both properties.
 Import fills gaps by default and leaves existing decisions alone; `?overwrite=true` lets the
 bundle win. A version-pair mismatch warns rather than blocks.
 
-**Known gap:** the two libraries are still global — no `project_id`, and library defaults are
-applied to every project at migrate time (`mappings.py`). Shipped values are all scalars, so
-this is latent. But `add_default` takes free text, so the first ID-valued default
-(`company_id = 1`) silently leaks into every other project. IDs are project-specific;
-scoping these per project is the outstanding fix.
+**Known gap:** the two libraries are global — see the `defaults_library` entry under *Still live*
+for what that costs and why it has not bitten yet.
 
 ## Architecture — read the code, not the docs
 
@@ -111,7 +105,7 @@ defaults_library/        field defaults + matching rules (static list + user JSO
 templates/               Jinja pages
 ```
 
-> **`FASTAPI_MIGRATION.md`, `NEW_ARCHITECTURE.md`, and `readme.md` are stale and actively misleading.** They document an `app/` package that does not exist, a `src/api/views/` that does not exist, Flask config that was deleted, `pytest tests/` that does not exist, and `migrator ...` commands that cannot run. Every path and command in them is wrong. Trust `src/`. If you touch these docs, fixing them is a favour to everyone.
+> **`FASTAPI_MIGRATION.md`, `NEW_ARCHITECTURE.md`, and `readme.md` are stale and actively misleading.** They document an `app/` package that does not exist, a `src/api/views/` that does not exist, Flask config that was deleted, and `migrator ...` commands that cannot run. Every path and command in them is wrong. Trust `src/`. If you touch these docs, fixing them is a favour to everyone.
 
 ### The migration algorithm
 
@@ -121,8 +115,11 @@ get **fresh target ids**, and `x_legacy_id` is what ties a target row back to th
 source row it came from. That column is the identity spine of the whole system.
 
 1. **Create target from template** — `CREATE DATABASE ... TEMPLATE`. Unconditionally
-   destructive. (`PrepareDatabaseService.recreate_from_template`.) Never issue that statement
-   directly: go through `pg_admin.copy_database`, which owns the quiescing described in Traps.
+   destructive. The **live** path is `workflow_service.recreate_target_database` (what the UI
+   button calls); `PrepareDatabaseService.recreate_from_template` does the same job but is only
+   reachable through the abandoned `/api/migrations/*` router. Never issue that statement
+   directly from either: go through `pg_admin.copy_database`, which owns the quiescing
+   described in Traps.
 2. **Prepare** — `create_legacy_id_columns` adds `x_legacy_id INTEGER` (nullable) plus
    an index to every table with an `id`. **It is deliberately left NULL**; see Traps.
 3. **Migrate a table** (`MigrationService.migrate_table`, `src/services/migration_service.py`)
@@ -167,8 +164,8 @@ worst destructive. `src/services/system_tables.py` classifies them, and
 rules in priority order: `KEEP_ALWAYS` (tables that *look* like framework and are not —
 `ir_attachment` holds client files, `ir_property` their defaults, `ir_sequence` their numbering)
 beats `SKIP_EXACT` beats `SKIP_PATTERNS`. **Unrecognised tables are kept**: a table wrongly skipped
-is silent data loss, one wrongly migrated is visible and fixable. On a base+mail+faturaqui v16
-target this skips 124 of 199.
+is silent data loss, one wrongly migrated is visible and fixable. For calibration, on a v16 target
+carrying `base` + `mail` + one business module it skipped 124 of 199 tables.
 
 ### Reading the two databases
 
@@ -303,11 +300,13 @@ Check the direction every single time.
   applied to every project. Shipped values are all scalars so this is latent — but `add_default`
   takes free text, so the first ID-valued default (`company_id = 1`) silently leaks across
   projects. IDs are project-specific; this violates that.
-- `OdooDefaultsService` is synchronous XML-RPC called from async routes, and needs a live Odoo.
+- `OdooDefaultsService` is synchronous XML-RPC. The live callers (`projects.test-odoo`,
+  `mappings.fetch-defaults`) push it onto `asyncio.to_thread`; the older
+  `mappings.fetch-odoo-defaults` still blocks the event loop.
 
 ## Dead and duplicated code
 
-- **`src/services/migration.py::MigrationService` (Polars/`COPY`) is dead in the web app** — superseded by `migration_service.py` and semantically incompatible with it (writes `id`, no upsert, no `x_legacy_id`, no transformations, no M2M). Reachable only via the CLI and the unused `/api/migrations/*` router. **But `PrepareDatabaseService` in that same file is live and essential** — it owns steps 1–2. Don't delete the file.
+- **`src/services/migration.py::MigrationService` (Polars/`COPY`) is dead in the web app** — superseded by `migration_service.py` and semantically incompatible with it (writes `id`, no upsert, no `x_legacy_id`, no transformations, no M2M). Reachable only via the CLI and the unused `/api/migrations/*` router. **But `PrepareDatabaseService` in that same file is live and essential** — `create_legacy_id_columns` (step 2) is called from `workflow_service` and `mappings.py`. Its `recreate_from_template` (step 1) is *not* on the live path; the UI creates the target through `workflow_service.recreate_target_database`. Don't delete the file.
 - **`/api/migrations/*` is abandoned.** The UI only calls `/api/mappings/*` and `/api/workflow/*`. Prepare-database and auto-map/migrate each exist in *three* routers.
 - **`odoo-migration/` is a dead vendored predecessor** — the old script-based tool from a different org (`gitlab.com/tkopen/odoo-migration`), imported by nothing. It's wired in as a **broken gitlink with no `.gitmodules`**, so a fresh clone gets an empty directory and `git status` shows it permanently dirty. **Never import it**: its `config.py` opens Postgres connections at import time and contains hardcoded superuser passwords. Do not confuse it with the live top-level `defaults_library/`.
 - `pyproject.toml` is broken: `[project.scripts] migrator = "app.cli.main:app"` points at a non-existent package (should be `src.cli.main:app`), hatchling has no packages config, and `alembic` is declared but **there are no alembic migrations**. Schema changes have no migration path.
@@ -359,8 +358,9 @@ Check the direction every single time.
   connection forms that reads as "the button does nothing". `partials/form_success.html` therefore
   fires `showToast()` and scrolls itself into view; keep that when adding new form results.
 - Explicit SQL over dynamic cleverness.
-- `tests/` holds 40 tests (`pytest tests/`). They cover the engine's pure logic — fk graph, remapper,
-  transformations, knowledge base, operations, progress — plus two integration tests that skip unless a
-  superuser Postgres is reachable. Nothing covers the HTML routes or the UI, so changes there still have
-  to be verified by driving the actual flow against a real source/target/template trio.
+- `tests/` holds 57 tests (`pytest tests/`). They cover the engine's pure logic — fk graph, remapper,
+  transformations, knowledge base, operations, progress, type coercion, schema defaults — plus two
+  integration tests that skip unless a superuser Postgres is reachable. Nothing covers the HTML routes
+  or the UI, so changes there still have to be verified by driving the actual flow against a real
+  source/target/template trio.
 - Secrets: project DB passwords are stored **in plaintext** in the tool's own database, and in `odoo-migration/config.py`. Don't propagate them into logs, commits, or new files.
