@@ -11,6 +11,73 @@ right database with no manual step.
 
 ---
 
+## 2026-08-03 — three tables that could never have succeeded
+
+### `'True'` is not a boolean
+
+**Symptom** — `mail_channel`: *invalid input for query argument $11 ... a boolean is
+required (got type str)*.
+
+**Cause** — every default is stored as text, because a text box is what you typed it
+into. `mail_channel.active` held the default `True`, and asyncpg binds by Python type
+rather than parsing, so the string never reached the column. (`'t'`/`'f'` is Postgres's
+*text* spelling — correct in a dump or in psql, still a string as far as asyncpg is
+concerned. What has to arrive is a Python `bool`.)
+
+**Fix** — [pg_coerce.py](src/services/pg_coerce.py) now converts a typed string to the
+column's type: booleans in every spelling Postgres accepts plus Python's own `True` /
+`False`, `numeric`, `real`/`double precision`, `date` and `timestamp` (including a
+trailing `Z`, which Python 3.10 rejects). A value it cannot parse is passed through so
+Postgres can reject it naming the *value* rather than an argument position. Text columns
+are deliberately excluded: there `''` is a value, not "no value".
+
+This surfaced now because defaults on skipped columns had never been applied before.
+
+### Writing a column the target does not have
+
+**Symptom** — `res_partner has no column customer_rank in the target`, and the whole
+table failed: 28 rows and 80 correct columns lost to one column that could never work.
+
+**Cause** — the mapping named a column the target's `res_partner` does not have. That
+happens for ordinary reasons: the column was dropped in the new version, or belongs to a
+module installed in the source and not the target.
+
+**Fix** — the engine reads the target's columns and leaves out anything the target does
+not have, mapped or defaulted, then reports it. A run now shows a **Migrated with
+adjustments** panel naming the column and the table, so the gap is visible instead of
+being discovered later in the data.
+
+**Test** — [test_columns_not_in_target.py](tests/test_columns_not_in_target.py)
+
+### Rules v16 enforces that v12 never did
+
+Two CHECK constraints, both added in v16, both against data v12 stored freely. The
+source is not wrong — the rules changed. One row that predates the rule failed the
+entire table.
+
+- `mail_channel`: `CHECK (channel_type = 'channel' OR group_public_id IS NULL)`. v12
+  defaults `group_public_id` to the Employee group on *every* channel, including the
+  `chat` rows Odoo creates for direct messages — OdooBot's own is the first to fail.
+  Cleared for anything that is not a channel, where v16 never reads it anyway.
+- `res_users`: `CHECK (notification_type = 'email' OR NOT share)`. A share user has no
+  Odoo inbox to receive anything in. v12 allowed `share = true, notification_type =
+  'inbox'` and one real portal user had exactly that.
+
+Both live in [src/transformations/v12_to_v16/](src/transformations/v12_to_v16/), which
+is where a decision about *meaning* belongs — `pg_coerce` is only for conversions that
+lose nothing. **Note a default cannot fix either**: a default fills what is empty, and
+`'inbox'` is not empty. Overriding a real source value is a different instruction, and
+one you would not want applied to the rows that are already correct.
+
+**Test** — [test_v12_to_v16_check_constraints.py](tests/test_v12_to_v16_check_constraints.py)
+
+**Verified on the real databases** — `res_users` went from *nothing migrated* (the
+target held only the template's five users, none stamped) to all **14** source users
+present and stamped: 9 inserted, 5 matched by login and updated, `jpaquete` switched to
+`email`. `mail_channel`: 3 rows, no errors. `res_partner`: 28 rows, no errors.
+
+---
+
 ## 2026-08-03 — the mapping was right and the column still came out empty
 
 Four separate defects were in the way of one ordinary request: *fill

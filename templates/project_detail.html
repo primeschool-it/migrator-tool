@@ -712,6 +712,7 @@ async function startMigration(dryRun = false) {
         html += `<div class="text-amber-700 mt-1">${d.unmapped_fk_rows} row(s) point at a parent
             that was never migrated — those FKs could not be repaired.</div>`;
     }
+    if ((d.warned || []).length) html += renderWarnings(d.warned);
     if ((d.failed || []).length) html += renderFailures(d.failed);
     document.getElementById('migrate-summary').innerHTML = html;
     okBox.classList.remove('hidden');
@@ -786,6 +787,24 @@ const TONE_CLASS = {
     red:   'bg-red-50 border-red-200',
     slate: 'bg-slate-50 border-slate-200',
 };
+
+function renderWarnings(warned) {
+    // These tables migrated. Something about them was quietly adjusted - usually a
+    // column the target does not have - and a run that says only "complete" would
+    // leave the operator to discover the gap in the data.
+    let html = `<div class="mt-4 rounded-lg border ${TONE_CLASS.amber} p-4">
+        <div class="font-medium text-slate-900">Migrated with adjustments
+            <span class="text-slate-500 font-normal">· ${warned.length} table(s)</span></div>`;
+    warned.forEach(w => {
+        html += `<div class="mt-3">
+            <div class="font-mono text-sm text-slate-900">${escapeHtml(w.table)}</div>`;
+        (w.warnings || []).forEach(msg => {
+            html += `<div class="text-sm text-slate-700">${escapeHtml(msg)}</div>`;
+        });
+        html += `</div>`;
+    });
+    return html + `</div>`;
+}
 
 function renderFailures(failed) {
     // Group by cause: eight tables failing for one reason is one problem to fix,

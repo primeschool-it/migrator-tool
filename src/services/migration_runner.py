@@ -38,10 +38,19 @@ class RunResult:
     unmapped_fk_rows: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
+        # A table that migrated with a column left out is not a failure, but it is not
+        # nothing either - the operator has to know which column did not arrive, or a
+        # silent gap looks like success.
+        warned = [
+            {"table": t["table"], "warnings": t["warnings"]}
+            for t in self.loaded + self.failed
+            if t.get("warnings")
+        ]
         return {
             "tables_loaded": len(self.loaded),
             "tables_skipped": len(self.skipped),
             "tables_failed": len(self.failed),
+            "warned": warned,
             "rows_inserted": self.rows_inserted,
             "rows_updated": self.rows_updated,
             "fks_rewritten": self.fks_rewritten,

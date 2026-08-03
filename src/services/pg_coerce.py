@@ -19,11 +19,35 @@ Only lossless, unambiguous conversions belong here. Anything requiring a decisio
 """
 
 import json
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any, Dict
 
 JSON_TYPES = {"json", "jsonb"}
 TEXT_TYPES = {"text", "character varying", "varchar", "character", "char", "name"}
 INT_TYPES = {"integer", "bigint", "smallint", "int", "int2", "int4", "int8"}
+NUMERIC_TYPES = {"numeric", "decimal"}
+FLOAT_TYPES = {"real", "double precision", "float", "float4", "float8"}
+DATE_TYPES = {"date"}
+TIMESTAMP_TYPES = {
+    "timestamp",
+    "timestamp without time zone",
+    "timestamp with time zone",
+    "timestamptz",
+}
+
+# Every default the operator types is stored as text, because a text box is what they
+# typed it into. So a boolean column is offered "True", a numeric column "0.0" and a
+# date column "2020-01-01", and asyncpg - which binds by Python type, not by parsing -
+# rejects all three with a message naming an argument position. These are the spellings
+# Postgres itself accepts for a boolean, plus Python's own repr, which is what a default
+# read from Odoo's source arrives as.
+BOOL_TRUE = {"true", "t", "yes", "y", "on", "1"}
+BOOL_FALSE = {"false", "f", "no", "n", "off", "0"}
+
+#: Types a string cannot simply be bound to. Text columns are deliberately absent: for
+#: them a string is already correct, and '' must stay '' rather than become NULL.
+FROM_TEXT_TYPES = NUMERIC_TYPES | FLOAT_TYPES | DATE_TYPES | TIMESTAMP_TYPES
 
 # The language key v16 writes for an untranslated value. Odoo falls back to it, so a
 # single-key dict is the correct shape for data arriving from a pre-16 database.
@@ -80,10 +104,81 @@ def coerce(value: Any, pg_type: str) -> Any:
         except ValueError:
             return value  # let Postgres reject it with a message about the real value
 
-    if pg_type == "boolean" and isinstance(value, int) and not isinstance(value, bool):
-        return bool(value)
+    if pg_type == "boolean":
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, int):
+            return bool(value)
+        if isinstance(value, str):
+            word = value.strip().lower()
+            if not word:
+                return None
+            if word in BOOL_TRUE:
+                return True
+            if word in BOOL_FALSE:
+                return False
+        return value
+
+    # Below here: only strings, and only for the types a string cannot be bound to - a
+    # source column of the right type already arrives as the right Python object, and a
+    # text column must keep '' as '' rather than have it read as "no value". An
+    # unparseable value is passed through untouched so Postgres can reject it with a
+    # message naming the value, which is more use than one naming an argument position.
+    if not isinstance(value, str) or pg_type not in FROM_TEXT_TYPES:
+        return value
+
+    text = value.strip()
+    if not text:
+        return None
+
+    if pg_type in NUMERIC_TYPES:
+        try:
+            return Decimal(text)
+        except InvalidOperation:
+            return value
+
+    if pg_type in FLOAT_TYPES:
+        try:
+            return float(text)
+        except ValueError:
+            return value
+
+    if pg_type in DATE_TYPES:
+        parsed = _parse_datetime(text)
+        return parsed.date() if isinstance(parsed, datetime) else (parsed or value)
+
+    if pg_type in TIMESTAMP_TYPES:
+        parsed = _parse_datetime(text)
+        if parsed is None:
+            return value
+        return parsed if isinstance(parsed, datetime) else datetime(
+            parsed.year, parsed.month, parsed.day
+        )
 
     return value
+
+
+def _parse_datetime(text: str):
+    """Parse the shapes Postgres and Odoo write, or None.
+
+    `fromisoformat` on Python 3.10 rejects a trailing 'Z' and anything with more or
+    fewer than 6 fractional digits, both of which turn up in real data.
+    """
+    cleaned = text.replace("Z", "+00:00") if text.endswith("Z") else text
+    try:
+        return datetime.fromisoformat(cleaned)
+    except ValueError:
+        pass
+    try:
+        return date.fromisoformat(cleaned)
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(cleaned, fmt)
+        except ValueError:
+            continue
+    return None
 
 
 def coerce_row(values: Dict[str, Any], column_types: Dict[str, str]) -> Dict[str, Any]:

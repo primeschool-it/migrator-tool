@@ -1,6 +1,8 @@
 """The v12 -> v16 value reshaping that asyncpg would otherwise refuse."""
 
 import json
+from datetime import date, datetime, timezone
+from decimal import Decimal
 
 from src.services.pg_coerce import coerce, coerce_row, to_jsonb
 
@@ -52,3 +54,52 @@ def test_coerce_row_uses_the_target_column_types():
     assert json.loads(out["name"]) == {"en_US": "Discussions"}
     assert out["sequence"] == 3
     assert out["code"] == "12"
+
+
+# Every default the operator types is stored as text, so a non-text column is always
+# offered a string. asyncpg binds by Python type rather than parsing, so it refuses
+# them all with "invalid input for query argument $11 ... a boolean is required
+# (got type str)" - an error naming an argument position, not a column or a value.
+
+
+def test_a_boolean_column_accepts_every_spelling_of_true_and_false():
+    for yes in ("True", "true", "t", "TRUE", "yes", "y", "on", "1", " true "):
+        assert coerce(yes, "boolean") is True, yes
+    for no in ("False", "false", "f", "no", "n", "off", "0"):
+        assert coerce(no, "boolean") is False, no
+
+
+def test_a_boolean_column_keeps_real_booleans_and_reads_ints():
+    assert coerce(True, "boolean") is True
+    assert coerce(0, "boolean") is False
+    assert coerce("", "boolean") is None
+
+
+def test_a_word_that_is_not_a_boolean_is_left_for_postgres_to_reject():
+    # Postgres names the value; guessing here would invent one.
+    assert coerce("maybe", "boolean") == "maybe"
+
+
+def test_numeric_and_float_columns_take_the_typed_string():
+    assert coerce("12.30", "numeric") == Decimal("12.30")
+    assert coerce("12.3", "double precision") == 12.3
+    assert coerce("", "numeric") is None
+    assert coerce("abc", "numeric") == "abc"
+
+
+def test_date_and_timestamp_columns_take_the_typed_string():
+    assert coerce("2020-01-01", "date") == date(2020, 1, 1)
+    assert coerce("2020-01-01 09:00:00", "timestamp without time zone") == datetime(2020, 1, 1, 9, 0)
+    # A trailing Z is real data and Python 3.10's fromisoformat rejects it.
+    assert coerce("2020-01-01T09:00:00Z", "timestamp with time zone") == datetime(
+        2020, 1, 1, 9, 0, tzinfo=timezone.utc
+    )
+    assert coerce("not a date", "date") == "not a date"
+
+
+def test_an_empty_string_stays_empty_in_a_text_column():
+    # Only types a string cannot be bound to treat '' as "no value". For text, '' is a
+    # value the source may legitimately hold, and turning it into NULL would break a
+    # NOT NULL column that was migrating fine.
+    assert coerce("", "text") == ""
+    assert coerce("", "character varying") == ""

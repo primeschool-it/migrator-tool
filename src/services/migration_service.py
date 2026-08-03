@@ -18,6 +18,8 @@ class MigrationStats:
     matched_by_criteria: int = 0  # Records matched by matching_columns
     match_lookup_size: int = 0    # Size of target match lookup
     stale_id_mappings: int = 0    # Saved matches whose target row no longer exists
+    #: Mapped or defaulted columns the target table does not have - left out, not fatal.
+    columns_not_in_target: List[str] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
     transformations_applied: List[str] = field(default_factory=list)
 
@@ -61,7 +63,26 @@ class MigrationService:
         """
         stats = MigrationStats()
         defaults = defaults or {}
-        
+
+        # A column the target does not have cannot be written to, whatever the mapping
+        # says. That happens for ordinary reasons - the column was dropped in the new
+        # version, or belongs to a module installed in the source and not in the target
+        # (res_partner.customer_rank is the usual one) - and it used to fail the whole
+        # table on the first row, losing every other column with it. The right response
+        # is to leave that column out and say which, not to abandon the table.
+        from src.services.pg_coerce import fetch_column_types
+
+        target_types = await fetch_column_types(target_db, target_table)
+        if target_types:
+            absent = [c for c in column_sources if c not in target_types]
+            absent += [c for c in defaults if c not in target_types and c not in absent]
+            if absent:
+                column_sources = {
+                    t: s for t, s in column_sources.items() if t in target_types
+                }
+                defaults = {t: v for t, v in defaults.items() if t in target_types}
+                stats.columns_not_in_target = sorted(absent)
+
         # Keyed by target column, which is the direction the domain actually runs in: a
         # target column can be filled from exactly one place, while a source column may
         # feed several - a field that was renamed and kept, or split in two. Keyed by

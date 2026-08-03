@@ -32,6 +32,8 @@ class TableResult:
     auto_mapped: bool = False
     elapsed: float = 0.0
     errors: List[str] = field(default_factory=list)
+    #: Things the operator should know that did not stop the table migrating.
+    warnings: List[str] = field(default_factory=list)
     #: One `error_report.explain()` dict per error - what it means and what to do.
     error_details: List[Dict[str, Any]] = field(default_factory=list)
 
@@ -49,6 +51,7 @@ class TableResult:
             "auto_mapped": self.auto_mapped,
             "elapsed": round(self.elapsed, 2),
             "errors": self.errors[:10],
+            "warnings": self.warnings[:10],
             "error_details": self.error_details[:10],
         }
 
@@ -188,6 +191,15 @@ async def migrate_mapped_table(
         res.updated = stats.updated
         res.duplicates_detected = stats.duplicates_detected
         res.errors = list(stats.errors)
+        res.warnings = [
+            f"{c} is not a column of the target's {mapping.target_table} - left out"
+            for c in stats.columns_not_in_target
+        ]
+        if stats.stale_id_mappings:
+            res.warnings.append(
+                f"{stats.stale_id_mappings} saved match(es) pointed at target rows that "
+                "no longer exist and were ignored"
+            )
         res.ok = not stats.errors
 
     except Exception as e:  # noqa: BLE001 - one bad table must not kill the run
