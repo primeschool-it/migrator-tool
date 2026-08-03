@@ -36,6 +36,12 @@
             </svg>
             Auto-Map Matching Tables
         </button>
+        <button onclick="fetchAllDefaults()" id="defaults-btn" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 flex items-center gap-2" title="Fill empty defaults for every mapped table from the target's schema and Odoo's source">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/>
+            </svg>
+            Fetch Defaults (all)
+        </button>
         <button onclick="skipSystemTables()" id="skip-system-btn" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 flex items-center gap-2" title="Skip Odoo's own tables - registry, views, actions, module list, test fixtures, wizards - which the template already provides correctly">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
@@ -418,6 +424,44 @@ function loadBothDatabases() {
             btn.disabled = false;
             btn.innerHTML = 'Refresh from Database';
         });
+}
+
+// Fills every mapped table in one pass: the per-table button reopens the target and
+// re-walks the Odoo source each time, which does not scale to a couple of hundred.
+async function fetchAllDefaults() {
+    const btn = document.getElementById('defaults-btn');
+    const original = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="animate-spin">\u27f3</span> Reading...';
+    try {
+        const d = await (await fetch(
+            '/api/mappings/projects/{{ project.id }}/fetch-defaults', {method: 'POST'})).json();
+        if (d.error) { showStatus(d.error, true); return; }
+
+        const missing = d.still_missing || [];
+        const lines = [
+            `${d.defaults_applied} default(s) applied across ${d.tables_updated} of `
+            + `${d.tables_examined} table(s). `
+            + `Odoo's source answered for ${d.models_answered_by_source} model(s).`,
+        ];
+        if (d.source_warning) lines.push(`Odoo source: ${d.source_warning}`);
+        if (missing.length) {
+            lines.push(`${missing.length} table(s) still have NOT NULL columns with no `
+                     + `default - those must be mapped or given a value by hand.`);
+        }
+        await uiAlert({
+            title: `${d.defaults_applied} default(s) applied`,
+            message: lines.join('\n\n'),
+            items: missing.map(m => ({label: m.table, note: m.columns.join(', ')})),
+            tone: missing.length ? 'warning' : 'success',
+        });
+        location.reload();
+    } catch (e) {
+        showStatus(e.message, true);
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = original;
+    }
 }
 
 // Odoo's own tables are already correct in the target (it came from a fresh template),

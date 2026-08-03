@@ -1149,6 +1149,120 @@ async def apply_matching_rule(
     }
 
 
+@router.post("/projects/{project_id}/fetch-defaults")
+async def fetch_defaults_for_project(
+    project_id: int,
+    use_odoo: bool = True,
+    db: AsyncSession = Depends(get_db)
+):
+    """Fill defaults for every mapped table in one pass.
+
+    The per-table endpoint is fine for one table and hopeless for two hundred: it
+    reopens the target and re-walks the Odoo source each time. This opens the target
+    once and reads the source tree once for all the models involved.
+
+    Skipped tables are left alone - they are not being migrated.
+    """
+    from src.services.database import DatabaseService
+    from src.services.schema_defaults import (
+        fetch_required_without_default, fetch_schema_defaults,
+    )
+    from src.services.source_defaults import (
+        find_defaults_for_models, model_from_table, split_paths,
+    )
+
+    result = await db.execute(select(Project).where(Project.id == project_id))
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    result = await db.execute(
+        select(TableMapping).where(
+            TableMapping.project_id == project_id,
+            TableMapping.skip == False,  # noqa: E712
+        )
+    )
+    mappings = result.scalars().all()
+    if not mappings:
+        return {"error": "No tables to work on", "message": "Map tables first"}
+
+    # One walk of the source tree for every model at once.
+    source_defaults = {}
+    source_warning = None
+    if project.odoo_source_path:
+        import asyncio
+
+        models = [model_from_table(m.target_table) for m in mappings]
+        try:
+            source_defaults = await asyncio.to_thread(
+                find_defaults_for_models, split_paths(project.odoo_source_path), models
+            )
+        except Exception as e:  # noqa: BLE001
+            source_warning = str(e)
+    else:
+        source_warning = "No Odoo source path configured"
+
+    target = DatabaseService(
+        f"postgresql://{project.target_user}:{project.target_password}"
+        f"@{project.target_host}:{project.target_port}/{project.target_db}"
+    )
+    try:
+        await target.connect()
+    except Exception as e:
+        return {"error": f"Cannot connect to target database: {e}"}
+
+    tables_touched = 0
+    applied_total = 0
+    still_missing = []
+    try:
+        for mapping in mappings:
+            defaults = await fetch_schema_defaults(target, mapping.target_table)
+            for field, value in source_defaults.get(
+                model_from_table(mapping.target_table), {}
+            ).items():
+                defaults.setdefault(field, value)
+
+            required = await fetch_required_without_default(target, mapping.target_table)
+
+            if defaults:
+                result = await db.execute(
+                    select(ColumnMapping).where(
+                        ColumnMapping.table_mapping_id == mapping.id
+                    )
+                )
+                applied_here = 0
+                for col in result.scalars().all():
+                    if (col.target_column in defaults
+                            and not col.default_value
+                            and not col.source_column):
+                        col.default_value = str(defaults[col.target_column])
+                        applied_here += 1
+                if applied_here:
+                    tables_touched += 1
+                    applied_total += applied_here
+
+            # Report only what is still unanswered after everything was applied.
+            unanswered = [c for c in required if c not in defaults]
+            if unanswered:
+                still_missing.append(
+                    {"table": mapping.target_table, "columns": unanswered}
+                )
+    finally:
+        await target.disconnect()
+
+    await db.commit()
+
+    return {
+        "success": True,
+        "tables_examined": len(mappings),
+        "tables_updated": tables_touched,
+        "defaults_applied": applied_total,
+        "models_answered_by_source": len(source_defaults),
+        "source_warning": source_warning,
+        "still_missing": still_missing,
+    }
+
+
 @router.post("/tables/{table_name}/fetch-defaults")
 async def fetch_defaults(
     table_name: str,

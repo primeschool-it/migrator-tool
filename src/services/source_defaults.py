@@ -142,6 +142,49 @@ def find_model_defaults(paths: Iterable[str], model: str) -> Dict[str, object]:
     return defaults
 
 
+def find_defaults_for_models(
+    paths: Iterable[str], models: Iterable[str]
+) -> Dict[str, Dict[str, object]]:
+    """Defaults for many models in **one** walk of the tree.
+
+    `find_model_defaults` re-walks the addons path per model, which is fine for one
+    table and hopeless for a project-wide sweep of a couple of hundred. This reads
+    each file once and attributes what it finds to whichever models the class names.
+    """
+    wanted = set(models)
+    found: Dict[str, Dict[str, object]] = {m: {} for m in wanted}
+
+    for path in _python_files(paths):
+        try:
+            if os.path.getsize(path) > _MAX_FILE_BYTES:
+                continue
+            with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except OSError:
+            continue
+
+        # One cheap scan decides whether the file is worth parsing at all.
+        if not any(f"'{m}'" in text or f'"{m}"' in text for m in wanted):
+            continue
+
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            continue
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            declared = _field_defaults(node)
+            if not declared:
+                continue
+            for model in _class_models(node):
+                if model in wanted:
+                    found[model].update(declared)
+
+    return {model: values for model, values in found.items() if values}
+
+
 def split_paths(raw: Optional[str]) -> List[str]:
     """Split a comma- or colon-separated addons path setting."""
     if not raw:
