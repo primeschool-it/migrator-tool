@@ -211,12 +211,17 @@ page) fills empty `ColumnMapping.default_value` for columns with no source colum
 2. A live Odoo via XML-RPC `default_get`, for defaults computed in Python that never reach the DDL.
    Optional and layered on top; if it is missing or refuses, the schema defaults still apply and the
    reason is reported as `odoo_warning` rather than failing.
-3. Reading Odoo's source (not implemented). Use the local checkout matching the target version,
-   not GitHub.
+3. `src/services/schema_defaults.py`'s counterpart `src/services/source_defaults.py` parses the
+   **target version's Odoo source** (`Project.odoo_source_path`, comma-separated addons paths) with
+   `ast` — not regex: a field definition spans lines and nests brackets. Only *literal* defaults are
+   returned; `default=lambda self: ...` needs a live ORM and is what source 2 is for. Point it at a
+   checkout of the **target** version — a v12 checkout answers v12's questions.
 
 Expect little from source 1 on business models — Odoo declares almost all defaults in Python, so
-`res_partner` has none in DDL while `ir_module_module` has six. The endpoint also returns NOT NULL
-columns with no default at all, which are the ones that *must* be mapped.
+`res_partner` has none in DDL while `ir_module_module` has six. That is exactly the gap source 3
+fills: `mail_activity_type.chaining_type` is NOT NULL with no DDL default, and the source says
+`default="suggest"`. The endpoint also returns NOT NULL columns with no default at all, which are
+the ones that *must* be mapped.
 
 **`OdooDefaultsService` used to swallow every exception and return `{}`**, so a refused RPC call was
 indistinguishable from a model with no defaults and the UI reported success having done nothing. It

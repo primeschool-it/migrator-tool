@@ -1718,9 +1718,11 @@ async function fetchOdooDefaults() {
         } else {
             const items = Object.entries(data.defaults).map(([field, value]) => ({
                 label: `${field} = ${value}`,
-                note: data.from_odoo.includes(field)
-                    ? 'from the live Odoo (computed in Python)'
-                    : 'declared by the target database',
+                note: (data.from_source || []).includes(field)
+                    ? "from Odoo's source (declared in Python)"
+                    : data.from_odoo.includes(field)
+                        ? 'from the live Odoo (computed at runtime)'
+                        : 'declared by the target database',
             }));
             (data.required_no_default || []).forEach(f => items.push({
                 label: f,
@@ -1739,6 +1741,7 @@ async function fetchOdooDefaults() {
                       + `so this is normal for business models.`,
             ];
             if (odooFailed) lines.push(`Live Odoo could not be asked: ${data.odoo_warning}`);
+            if (data.source_warning) lines.push(`Odoo source: ${data.source_warning}`);
             if (missingRequired) lines.push(`${missingRequired} NOT NULL column(s) have no default at all.`);
 
             await uiAlert({

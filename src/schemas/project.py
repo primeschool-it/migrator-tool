@@ -110,6 +110,9 @@ class ProjectUpdate(BaseModel):
     target_odoo_user: Optional[str] = Field(default=None)
     target_odoo_password: Optional[str] = Field(default=None)
 
+    # Odoo source checkout matching the target version
+    odoo_source_path: Optional[str] = Field(default=None)
+
 
 class ProjectResponse(ProjectBase):
     """Project response with all data."""

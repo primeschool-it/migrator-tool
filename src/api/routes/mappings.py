@@ -1235,6 +1235,31 @@ async def fetch_defaults(
     elif use_odoo:
         odoo_warning = "No live Odoo configured - schema defaults only"
 
+    # Source #3: the target version's own code. The only source that answers when the
+    # schema declares nothing and the ORM cannot be reached - which is the common case
+    # for business models, since Odoo keeps their defaults in Python.
+    from_source = set()
+    source_warning = None
+    if project.odoo_source_path:
+        import asyncio
+
+        from src.services.source_defaults import (
+            find_model_defaults, model_from_table, split_paths,
+        )
+
+        paths = split_paths(project.odoo_source_path)
+        model_name = model_from_table(table_name)
+        try:
+            # Walking an addons tree is blocking file I/O, not a coroutine.
+            found = await asyncio.to_thread(find_model_defaults, paths, model_name)
+            from_source = set(found) - set(defaults)
+            for field, value in found.items():
+                defaults.setdefault(field, value)
+        except Exception as e:  # noqa: BLE001 - a bad path must not fail the request
+            source_warning = str(e)
+    else:
+        source_warning = "No Odoo source path configured"
+
     result = await db.execute(
         select(ColumnMapping).where(ColumnMapping.table_mapping_id == mapping.id)
     )
@@ -1252,6 +1277,8 @@ async def fetch_defaults(
         "defaults_applied": applied,
         "from_schema": sorted(from_schema),
         "from_odoo": sorted(from_odoo - from_schema),
+        "from_source": sorted(from_source),
+        "source_warning": source_warning,
         "defaults": defaults,
         "required_no_default": required_no_default,
         "odoo_warning": odoo_warning,

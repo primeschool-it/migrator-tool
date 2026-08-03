@@ -68,6 +68,11 @@ class Project(Base):
     # more points where the event loop is handed back, so the UI stays answerable.
     batch_size: Mapped[int] = mapped_column(Integer, default=10000, server_default="10000")
 
+    # Where the TARGET version's Odoo source lives, for reading field defaults the
+    # schema does not declare and a live Odoo cannot be asked for. Comma- or
+    # colon-separated addons paths.
+    odoo_source_path: Mapped[Optional[str]] = mapped_column(String(1000), default=None)
+
     # Database preparation status
     is_prepared: Mapped[bool] = mapped_column(Boolean, default=False)
     prepared_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), default=None)
