@@ -260,9 +260,22 @@ async function testOdooConnection() {
     out.className = 'text-sm text-slate-500';
     try {
         const d = await (await fetch('/api/projects/{{ project.id }}/test-odoo')).json();
-        if (d.connected) {
-            out.textContent = `Connected as uid ${d.uid} (${d.login} on ${d.database})`;
+        if (d.connected && d.can_read_defaults) {
+            out.textContent = `Connected as uid ${d.uid} (${d.login} on ${d.database}) - defaults readable`;
             out.className = 'text-sm text-green-600';
+        } else if (d.connected) {
+            // Logging in proves nothing if every call is then refused. Say which it is
+            // and, when the reason can be looked up, exactly how to fix it.
+            const steps = (d.guidance || {}).steps || [];
+            out.textContent = 'Logged in, but Odoo refuses the calls';
+            out.className = 'text-sm text-amber-700';
+            await uiAlert({
+                title: 'Connected, but defaults cannot be read',
+                message: `Logged in as ${d.login} (uid ${d.uid}) on ${d.database}, `
+                       + `but Odoo refused the first real call:\n\n${d.error}`,
+                items: steps.map((s, i) => ({label: `Step ${i + 1}`, note: s})),
+                tone: 'warning',
+            });
         } else {
             out.textContent = d.error + ' - save your changes first if you just edited them';
             out.className = 'text-sm text-red-600';

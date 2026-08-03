@@ -269,9 +269,72 @@ async def test_odoo_connection(
 
     try:
         uid = await asyncio.to_thread(connect)
-        return {"connected": True, "uid": uid, "database": database, "login": login}
     except Exception as e:  # noqa: BLE001 - report, do not 500 a settings page
         return {"connected": False, "error": str(e), "database": database, "login": login}
+
+    # Authenticating proves nothing: an access-restriction module can refuse every
+    # call afterwards, so a green tick here would be a lie. Make one real call.
+    from src.services.odoo_access import is_rpc_refusal
+
+    def probe():
+        svc = OdooDefaultsService(
+            url=project.target_odoo_url, db=database, username=login,
+            password=project.target_odoo_password or "",
+        )
+        return svc.get_field_defaults("res.partner")
+
+    try:
+        await asyncio.to_thread(probe)
+        return {
+            "connected": True, "uid": uid, "database": database, "login": login,
+            "can_read_defaults": True,
+        }
+    except Exception as e:  # noqa: BLE001
+        message = str(e)
+        result = {
+            "connected": True, "uid": uid, "database": database, "login": login,
+            "can_read_defaults": False, "error": message,
+        }
+        if is_rpc_refusal(message):
+            result["guidance"] = await diagnose_rpc(project, database)
+        return result
+
+
+async def diagnose_rpc(project, database: str):
+    """Why RPC is refused, read from the Odoo database rather than over RPC.
+
+    Only possible when the tool already holds Postgres credentials for the database
+    Odoo is being asked about - normally the template or the target.
+    """
+    from src.services.database import DatabaseService
+    from src.services.odoo_access import diagnose
+
+    if database == project.template_db:
+        user, password, host, port = (
+            project.template_user, project.template_password,
+            project.template_host, project.template_port,
+        )
+    elif database == project.target_db:
+        user, password, host, port = (
+            project.target_user, project.target_password,
+            project.target_host, project.target_port,
+        )
+    else:
+        return {"steps": [
+            f"No Postgres credentials are stored for '{database}', so the reason "
+            "cannot be looked up. Field defaults still work from the target's schema "
+            "and Odoo's source."
+        ]}
+
+    svc = DatabaseService(f"postgresql://{user}:{password}@{host}:{port}/{database}")
+    try:
+        await svc.connect()
+    except Exception as e:  # noqa: BLE001
+        return {"steps": [f"Could not open '{database}' to diagnose: {e}"]}
+    try:
+        return await diagnose(svc, project.target_odoo_user or "admin")
+    finally:
+        await svc.disconnect()
 
 
 @router.get("/{project_id}/odoo-report")
