@@ -171,6 +171,18 @@ class WorkflowService:
             workflow.db_created_at = datetime.now()
             workflow.source_db_name = target_db_name
             workflow.template_db_used = template_db_name
+
+            # The target we just built is a fresh copy of the template: it has no
+            # x_legacy_id columns and none of the rows any previous run wrote. Leaving
+            # db_prepared_at set would have the UI report a prepared database that does
+            # not exist, and Migrate would run against a target with no identity spine.
+            workflow.db_prepared_at = None
+            workflow.prepared_tables = None
+            workflow.migrated_tables = []
+            workflow.failed_tables = {}
+            workflow.last_error = None
+            workflow.last_error_step = None
+
             await self.db.commit()
             done(msg)
 
