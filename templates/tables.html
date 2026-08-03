@@ -36,6 +36,12 @@
             </svg>
             Auto-Map Matching Tables
         </button>
+        <button onclick="verifyMigration()" id="verify-btn" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 flex items-center gap-2" title="Compare every source table's row count against what carries its stamp in the target">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
+            </svg>
+            Verify Migration
+        </button>
         <button onclick="fetchAllDefaults()" id="defaults-btn" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 flex items-center gap-2" title="Fill empty defaults for every mapped table from the target's schema and Odoo's source">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/>
@@ -424,6 +430,49 @@ function loadBothDatabases() {
             btn.disabled = false;
             btn.innerHTML = 'Refresh from Database';
         });
+}
+
+// "Inserted 3678 rows" says nothing about whether the right rows are there. This
+// compares each source table's count with the number of distinct x_legacy_id stamps
+// in the target and names whatever is short.
+async function verifyMigration() {
+    const btn = document.getElementById('verify-btn');
+    const original = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="animate-spin">\u27f3</span> Counting...';
+    try {
+        const d = await (await fetch('/api/mappings/projects/{{ project.id }}/verify')).json();
+        if (d.error) { showStatus(d.error, true); return; }
+
+        const short = d.incomplete || [];
+        const lines = [
+            `${d.tables_complete} of ${d.tables_checked} table(s) hold every source row.`,
+            `${d.migrated_rows.toLocaleString()} of ${d.source_rows.toLocaleString()} `
+            + `source row(s) are present in the target.`,
+        ];
+        if (d.missing_rows) lines.push(`${d.missing_rows.toLocaleString()} row(s) are missing.`);
+
+        await uiAlert({
+            title: short.length
+                ? `${short.length} table(s) are short of the source`
+                : 'Every mapped table holds all its source rows',
+            message: lines.join('\n\n'),
+            items: short.map(t => ({
+                label: t.table,
+                note: t.error
+                    ? t.error
+                    : `${t.migrated_rows.toLocaleString()} of ${t.source_rows.toLocaleString()} row(s)`
+                      + ` - ${t.missing.toLocaleString()} missing`
+                      + (t.exact ? '' : ' (no x_legacy_id: row counts only, approximate)'),
+            })),
+            tone: short.length ? 'warning' : 'success',
+        });
+    } catch (e) {
+        showStatus(e.message, true);
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = original;
+    }
 }
 
 // Fills every mapped table in one pass: the per-table button reopens the target and

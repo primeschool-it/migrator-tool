@@ -1149,6 +1149,70 @@ async def apply_matching_rule(
     }
 
 
+@router.get("/projects/{project_id}/verify")
+async def verify_migration(
+    project_id: int,
+    db: AsyncSession = Depends(get_db)
+):
+    """Check that every row the source has arrived in the target.
+
+    Read-only arithmetic on both databases: source row count against the number of
+    distinct x_legacy_id stamps in the target. A run reporting "inserted 3678" says
+    nothing about whether the right rows are there; this does.
+    """
+    from src.services.database import DatabaseService
+    from src.services.verify import VerifyReport, verify_table
+
+    result = await db.execute(select(Project).where(Project.id == project_id))
+    project = result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    result = await db.execute(
+        select(TableMapping).where(
+            TableMapping.project_id == project_id,
+            TableMapping.skip == False,  # noqa: E712
+            TableMapping.source_table != None,  # noqa: E711
+            TableMapping.source_table != "",
+        )
+    )
+    mappings = result.scalars().all()
+    if not mappings:
+        return {"error": "No tables are mapped to a source table"}
+
+    source = DatabaseService(
+        f"postgresql://{project.source_user}:{project.source_password}"
+        f"@{project.source_host}:{project.source_port}/{project.source_db}"
+    )
+    target = DatabaseService(
+        f"postgresql://{project.target_user}:{project.target_password}"
+        f"@{project.target_host}:{project.target_port}/{project.target_db}"
+    )
+    try:
+        await source.connect()
+    except Exception as e:
+        return {"error": f"Cannot connect to source database: {e}"}
+    try:
+        await target.connect()
+    except Exception as e:
+        await source.disconnect()
+        return {"error": f"Cannot connect to target database: {e}"}
+
+    report = VerifyReport()
+    try:
+        for mapping in mappings:
+            report.checked.append(
+                await verify_table(
+                    source, target, mapping.target_table, mapping.source_table
+                )
+            )
+    finally:
+        await source.disconnect()
+        await target.disconnect()
+
+    return report.to_dict()
+
+
 @router.post("/projects/{project_id}/fetch-defaults")
 async def fetch_defaults_for_project(
     project_id: int,
