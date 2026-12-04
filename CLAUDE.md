@@ -20,10 +20,16 @@ commit, push. If a machine-local memory about this project exists, move its cont
 - Branch **`claude/critical-bug-fixes`** is the real line (not `origin/main`, see Repo below).
   Commits of 2026-12-04: `d320e77` (16->20 matching, transformations, transactions) and
   `5246d57` (table types, stages, FK translation at load time, 3-step UI).
-- **Push status:** both commits were made on the first PC and the push was **denied** (that PC's
-  GitHub user had no write access). If `git log` here does not show `5246d57`, the code did not
-  travel - get it from the first PC (push from there with an account that has access, or copy
-  the repo) before doing anything else. Do not rebuild it from these notes.
+- **Pushed** to GitHub on 2026-12-04 (`git pull` on any PC gets everything).
+- **Push access per PC:** the repo belongs to the GitHub account `primeschool-it`. A PC whose
+  default SSH key belongs to another account (the first PC's is `yk2kus`, no write access) gets
+  its own key for this repo only:
+  `ssh-keygen -t ed25519 -C "<pc name>" -f ~/.ssh/id_ed25519_github2`, add the `.pub` at
+  github.com/settings/ssh/new while signed in as `primeschool-it`, then in the repo
+  `git config core.sshCommand "ssh -i ~/.ssh/id_ed25519_github2 -o IdentitiesOnly=yes"`.
+  Check with `ssh -i ~/.ssh/id_ed25519_github2 -o IdentitiesOnly=yes -T git@github.com`
+  ("Hi primeschool-it!"). Push with `git push master claude/critical-bug-fixes` - remote
+  `master` is ssh; `origin` is https and has no stored login.
 - Tests: `pytest tests/` -> 186 pass, including the 2 integration tests when a superuser
   Postgres is reachable (they create and drop `migrator_it_*` throwaway databases - tell the user
   before running them on a new machine).
@@ -76,8 +82,10 @@ commit, push. If a machine-local memory about this project exists, move its cont
 ### Setting up on another PC
 
 ```bash
-git clone git@github.com:primeschool-it/migrator-tool.git && cd migrator-tool
-git checkout claude/critical-bug-fixes        # check `git log` shows 5246d57
+# first set up an SSH key for primeschool-it (see "Push access per PC" above), then:
+git clone -c core.sshCommand="ssh -i ~/.ssh/id_ed25519_github2 -o IdentitiesOnly=yes" \
+    git@github.com:primeschool-it/migrator-tool.git && cd migrator-tool
+git checkout claude/critical-bug-fixes        # the real line; origin/main is stale
 python3 -m venv .venv || uv venv .venv --python /usr/bin/python3
 .venv/bin/pip install -r requirements.txt     # or: uv pip install --python .venv/bin/python -r requirements.txt
 cp .env.example .env                          # set DATABASE_URL to a local postgres
