@@ -2,6 +2,101 @@
 
 **Standalone project.** Skip the `~/Dropbox/Projects/PROJECT-HUBS` session-start ritual from the global `~/CLAUDE.md` — this project has no Hub and no relationship to any other project on this machine. Everything you need is here. Do not pull context from, or write files into, other projects.
 
+## Start here — handoff for a new session / another PC (written 2026-12-04)
+
+Read this section first, then the rest of this file, then [MIGRATION_PLAN.md](MIGRATION_PLAN.md)
+and [ISSUES.md](ISSUES.md). Update this section whenever the state below changes.
+
+**One brain for every PC.** The user works on this project from several computers and wants
+every session to think the same way. So **the repo is the only memory for this project**:
+anything learned - a preference, a decision, a trap, the current state - goes into this file
+(or ISSUES.md / MIGRATION_PLAN.md) and is committed and pushed, never only into Claude's
+per-machine memory (`~/.claude/.../memory`), which other PCs cannot see. At the start of a
+session: `git pull` first, so you read what another PC learned. At the end of a change: note,
+commit, push. If a machine-local memory about this project exists, move its content here.
+
+### Where the work stands
+
+- Branch **`claude/critical-bug-fixes`** is the real line (not `origin/main`, see Repo below).
+  Commits of 2026-12-04: `d320e77` (16->20 matching, transformations, transactions) and
+  `5246d57` (table types, stages, FK translation at load time, 3-step UI).
+- **Push status:** both commits were made on the first PC and the push was **denied** (that PC's
+  GitHub user had no write access). If `git log` here does not show `5246d57`, the code did not
+  travel - get it from the first PC (push from there with an account that has access, or copy
+  the repo) before doing anything else. Do not rebuild it from these notes.
+- Tests: `pytest tests/` -> 186 pass, including the 2 integration tests when a superuser
+  Postgres is reachable (they create and drop `migrator_it_*` throwaway databases - tell the user
+  before running them on a new machine).
+- Current goal: **migrate Odoo 16.0 -> 20.0** with the staged flow, using it as the test case for
+  the general tool (later: direct 12->18 / 12->20). The user tests in the UI; the session fixes the
+  process, never the target database.
+- The staged flow is built but **not yet run for real end to end**. Last verified: classification
+  of a 16->20 demo pair (3 foundation, 39 config, 54 data, 45 link, 7 lookup, rest not migrated)
+  and a stage-1 dry run, which failed only because that target predated the automatic
+  `x_legacy_id` (now: the run stops up front and says "Recreate target").
+
+### What the user does next (and what to expect)
+
+1. Create the project in the UI (source v16, target v20, template v20, DB users = the Postgres
+   roles owning the databases, plus the live Odoo 20 URL/login for defaults).
+2. **Create / Recreate target** -> **Map tables** -> review types on the Tables page.
+3. Stage 1 dry run -> run; stage 2 dry run -> run; stage 3 dry run -> run. Read each report
+   (failed tables, links left empty, rows not written, constraints still invalid).
+4. Expected trouble, not yet handled: stage 2 `account_tax_repartition_line` and
+   `account_payment_term_line` (their models changed in Odoo 17 - need v16_to_v20
+   transformations); stage 3 `account_payment` (fields that lived on the move in v16),
+   `uom_uom` redesign, `payment_method_id` on payment transaction/token. See ISSUES.md §9.
+
+### Next development steps (in order)
+
+1. Help the user through the first real staged run; fix what it shows in the process.
+2. v16_to_v20 transformations for the stage-2 tables above (check field definitions in the
+   Odoo 20 source - see "Odoo source" below), with tests.
+3. MIGRATION_PLAN.md item 9 remainder; ISSUES.md §9 items; then §1 (polymorphic
+   `res_model`/`res_id`), §4 (sequences), §5 (filestore), §7 (post-migration checks).
+4. Design debt: knowledge keyed by exact version pair (ISSUES §8); `user_rules.json` is global
+   and unversioned; the old `FKRemapper` / `/remap-fks` endpoint and Prepare endpoints still
+   exist but the UI no longer uses them.
+
+### How the user wants work done (these were session memories on the first PC - they do not travel)
+
+- **Ask before** side-effectful or scope-defining actions: docker pulls, switching branches,
+  choosing what to test against, anything destructive outside throwaway test databases.
+- **After each development or fix:** write it into these notes (this file; ISSUES.md /
+  MIGRATION_PLAN.md where relevant), then **commit and push** to `claude/critical-bug-fixes`
+  without asking each time; squash when many small commits pile up. Never force-push or push
+  other branches without asking. If the push is denied, say so plainly.
+- Never use the Artifact tool; deliverables are local files. Use `example.com` placeholders in
+  examples, never the user's real emails/domains. Project DB passwords live in the metadata DB in
+  plaintext - never copy them into files, logs or commits.
+- Restart the server after every Python change (reload is off); the user tests in the browser.
+- The user is not a native English speaker and writes tersely; answer plainly, explain Odoo /
+  Postgres reasoning when asked "why", and keep the tool general (see "Working here").
+
+### Setting up on another PC
+
+```bash
+git clone git@github.com:primeschool-it/migrator-tool.git && cd migrator-tool
+git checkout claude/critical-bug-fixes        # check `git log` shows 5246d57
+python3 -m venv .venv || uv venv .venv --python /usr/bin/python3
+.venv/bin/pip install -r requirements.txt     # or: uv pip install --python .venv/bin/python -r requirements.txt
+cp .env.example .env                          # set DATABASE_URL to a local postgres
+createdb migrator                             # the tool's own metadata db; tables are auto-created
+.venv/bin/python app.py                       # http://127.0.0.1:5000
+.venv/bin/python -m pytest tests/ -q
+```
+
+What does **not** come with git, and what to do about it:
+
+| Thing | Where it lived | On a new PC |
+|---|---|---|
+| Projects, table/column mappings, types, criteria | metadata db `migrator` | Recreate the project in the UI and press Map tables (types, criteria suggestions and defaults are re-derived). To carry decisions: Knowledge base export/import (`/api/knowledge-base/projects/{id}/export`), or `pg_dump` the `migrator` db. |
+| Global matching rules | `defaults_library/user_rules.json` (gitignored) | Held 3 rules: `res_users` by `login` (keep), `ir_config_parameter` by `key`+`value` (**wrong**: should be `key` alone with `on_existing="skip"`, see below - don't recreate it), and one rule for a client-specific module table (recreate only if that client is migrated). |
+| Global field defaults | `defaults_library/user_defaults.json` | Did not exist; nothing to carry. |
+| Source/target/template databases | local Postgres + Odoo containers | Needed: a v16 source db, a v20 **template** db (fresh Odoo 20 with the same modules), a superuser login, and a running Odoo 20 for live defaults (XML-RPC `default_get`). |
+| Odoo 20 source code | first PC: inside the Odoo 20 docker container (host volume unreadable) | Only needed to read field definitions/defaults; set `Project.odoo_source_path` ("Target Odoo code path") to an addons path if available. |
+| Claude memories | `~/.claude/...` | Summarised in the section above. |
+
 ## What this is
 
 A web tool for **migrating an Odoo database from one version to another**. It is a FastAPI + Jinja app driven by a human operator, interactively, one table at a time — not a batch job.
