@@ -11,6 +11,37 @@ right database with no manual step.
 
 ---
 
+## 2026-12-04 — staged migration; foreign keys translated while writing
+
+### A repaired link was repaired again
+- **symptom:** integration test: an invoice line's partner moved from Acme to Globex.
+- **cause:** the after-the-fact repair (`FKRemapper`) rewrote every migrated row whose FK value
+  equalled some legacy id. Values already translated (or a default such as `company_id = 1`,
+  which is a target id) were translated a second time. It cannot tell a source id from a
+  target id.
+- **fix:** `migrate_table` translates each FK from the value as read, before matching and
+  writing; parents loaded later are written empty and filled once (`resolve_pending`, kept
+  across stages in `migrator.pending_fk`). The repair pass is no longer used by the run.
+- **test:** `tests/test_integration_migration_run.py` (load only, then check links and counts).
+
+### One button-press migrated everything, or nothing could be checked step by step
+- **fix:** table types + three stages (`table_types.py`, `/api/stages`, `start-migration?stage=`),
+  `on_match` per table, a gate on earlier stages, Prepare folded into Create target, a 3-step
+  project page. **test:** `tests/test_table_types.py`.
+
+### No table looked like configuration
+- **cause:** `DatabaseService` had no `fetchval`; the classifier's broad `except` swallowed the
+  AttributeError. **fix:** added it. **test:** both DB classes must expose the same calls.
+
+## 2026-12-02 — 16.0 -> 20.0: matching, transformations, transactions
+
+Target owned by the template's role (Odoo could not see it); DB user checked on save; related
+fields followed through the source; xmlid and unique-key matching; v16_to_v20 `account_account`
+(code_store per company) and `account_reconcile_model`; wizard tables skipped; many2many rows
+translated before matching; the whole run in one transaction with savepoints; order by
+required FKs (no cycles); constraints re-added NOT VALID and validated. Details: the
+"Fixes recorded in CLAUDE.md" section at the end of this file, and docs/ENGINE.md.
+
 ## 2026-08-03 — three tables that could never have succeeded
 
 ### `'True'` is not a boolean
@@ -290,3 +321,74 @@ the parent table too, or accept it — and that decision is the operator's.
 over `name` (names are translated and became jsonb in v16), that a v16 `{"en_US": ...}`
 compares equal to a v12 string, and that a parent with no natural key is skipped rather
 than guessed at.
+
+---
+
+## Fixes recorded in CLAUDE.md up to 2026-12-04 (moved here verbatim)
+
+**Fixed (2026-07, verified in source before and after):**
+- Prepare seeded `x_legacy_id = id` on every template row — the false-match corruption above.
+- The transformation registry's output was **discarded entirely**: the written row was built
+  only from `column_mapping`, so a computed target column with no source column (the whole
+  point — e.g. v16 `account_type`) never reached the INSERT and the library default overwrote
+  it. Every migrated account got `asset_current`.
+- `preview_matching` truncated to `matches[:100]` while the UI posts that list back as the
+  authoritative `id_mapping` — past 100 matches the rest were re-inserted as duplicates.
+- `shuffle-ids`/`prepare-database` returned `success: True` over failed operations, and
+  prepare set `is_prepared = True` (showing "✓ ready", blocking retry) when every table errored.
+- `create_legacy_id_columns` raised `NameError` (`len(skipped)` vs `skipped_tables`).
+- `GET /api/projects/count` → 422; the route now exists and is declared above `/{project_id}`.
+- `POST /projects/{id}/edit` 500'd with `UnboundLocalError: templates` for any missing project. The
+  handler rebound `templates = request.app.state.templates` near its end, which made the name local
+  for the *whole* function, so the earlier 404 branch referenced it before assignment. The route
+  functions are nested inside `create_app` and already close over `templates` — never rebind it.
+- Create/Recreate Database died on `source database "..." is being accessed by other users` whenever
+  an Odoo was running against the template. `pg_admin.py` had been written to solve exactly this but
+  was imported by nothing; both callers now use it. Verified against a template with 30 live Odoo
+  sessions: the copy succeeds and the template is left accepting connections again.
+- (2026-12-02) The target created by Create/Recreate Database was **owned by the superuser** that ran
+  the copy, so the Odoo serving the template could not see it - Odoo lists only databases owned by
+  its own role, and `/web/login` redirected to the database selector. `copy_database` now defaults
+  `OWNER` to the template's owner (an explicit `owner=` still wins). Pinned by
+  `tests/test_pg_admin_owner.py`.
+- (2026-12-02) A wrong DB user was **accepted on save** and only failed stages later - typically the
+  Odoo login (`admin`) typed where the Postgres role belongs. Saving (create and edit) now runs
+  `src/services/connection_check.py` and refuses to store a project whose source, template or
+  target connection fails, naming which and why. A target that does not exist yet is fine (stage 0
+  creates it); then only its credentials are checked, against the template db on the same server or
+  `postgres`. Recreate Database also checks the target DB user exists *before* dropping anything.
+  The form field is labelled **DB User** with a hint. Note: where `pg_hba` trusts localhost, a wrong
+  *password* is still accepted - only the role is checked. Pinned by `tests/test_connection_check.py`.
+- (2026-12-02) **Load both** (`projects.py` `load-both`) created column mappings without the target's
+  `data_type` / `is_nullable`, so every target-only column showed as type "unknown" and nullable - a
+  NOT NULL column with no source (v18+ `res_partner.autopost_bills`) got no REQ badge and failed only
+  at INSERT. It now stores both, and a re-run refreshes them on existing columns (schema facts only;
+  source/default/skip decisions are untouched). The column table also shows a required column with
+  no source and no default in red **even when skipped** - skipping does not exempt it from NOT NULL.
+
+**Fixed 2026-12-02 (were listed under "Still live"):**
+- (Fixed 2026-12-02) **Transactions.** The full run (load + id repair + validation) is one
+  transaction (`DatabaseService.atomic()` -> `TransactionalDb`), committed only at the end; each
+  table is a savepoint, rolled back alone if it fails. The per-table Migrate is one transaction too.
+  Every statement runs in its own savepoint, because one failed statement aborts a Postgres
+  transaction even when the code catches it on purpose. Consequence: other connections (the UI's
+  counts) see a full run's rows only when it finishes; per-table outcomes are recorded only then.
+- (Fixed 2026-12-02) `_recreate_constraints` swallowed failures, so an FK whose rows still held
+  source ids was dropped for good. It now re-adds such a constraint `NOT VALID`; the run validates
+  every NOT VALID FK after the id repair and reports what still fails ("lost" only if even NOT
+  VALID fails).
+- (Fixed 2026-12-02) **Order by required FKs only** (`fk_graph`, `ForeignKey.is_required` from
+  `attnotnull`). Counting optional FKs (`create_uid` on every table) put 47 Odoo tables in one cycle
+  and their order was arbitrary (`account_move` before `res_partner`). With required FKs only,
+  Odoo 20 has no cycle. Optional FKs are translated by the repair pass, which now also translates
+  links into tables the template owns (not migrated) through their xmlid (phase 2b).
+- (Fixed 2026-12-02) M2M link rows are now **translated before matching**: each FK column's source id
+  becomes the target id through the parent's `x_legacy_id`, then its xmlid (template-owned parents:
+  groups, tags...). Rows with an id that has no counterpart are left out and counted, never written
+  with source ids. Before this, `account_account_account_tag` inserted 8 links on the wrong accounts
+  and treated 5 as "already there" by coincidence of numbers. Still true: the remapper skips link
+  tables (no `x_legacy_id`), so a link table migrated *before* its parents loses those rows - parents
+  first. And their synthetic `_source_id` uses
+  per-process-salted `hash()` so it means nothing across runs. Re-inserting is fixed: with no `id`
+  column, the mapped columns *are* the natural key, so `migrate_table` matches on all of them and a
+  second run recognises existing links instead of failing on the primary key.
