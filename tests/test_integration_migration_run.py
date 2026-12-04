@@ -6,8 +6,8 @@ Proves the two-phase design end to end on a schema shaped like Odoo's:
     upsert, not a fresh load
   - source ids cannot be preserved (the template already occupies them), so rows
     get fresh ids and record their origin in x_legacy_id
-  - a child's FK columns arrive holding SOURCE ids and must be repaired from the
-    parent's {x_legacy_id -> id} map
+  - a child's FK columns hold SOURCE ids in the source and are translated to the
+    target's ids as the child is written, from the parent's {x_legacy_id -> id} map
   - template rows must come through untouched: they have no x_legacy_id, so
     nothing may match or remap them
 
@@ -28,8 +28,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import asyncpg  # noqa: E402
 
 from src.services.database import DatabaseService  # noqa: E402
-from src.services.fk_graph import fetch_foreign_keys  # noqa: E402
-from src.services.fk_remapper import FKRemapper  # noqa: E402
 from src.services.migration_service import MigrationService  # noqa: E402
 
 PG_HOST = os.environ.get("PGHOST", "localhost")
@@ -155,26 +153,21 @@ def migrated():
         await tgt.connect()
         try:
             engine = MigrationService()
-            # Phase 1: load. Parents first, though the FK repair does not rely on it.
+            load_stats = {}
+            # Load, parents first: each child's FKs are translated to the target's ids
+            # as it is written, from the parents already in.
             for source_t, target_t, cols in [
                 ("res_partner", "res_partner", {"name": "name", "ref": "ref"}),
                 ("account_account", "account_account", {"code": "code", "name": "name"}),
                 ("account_move_line", "account_move_line",
                  {"name": "name", "partner_id": "partner_id", "account_id": "account_id"}),
             ]:
-                await engine.migrate_table(
+                load_stats[target_t] = await engine.migrate_table(
                     source_db=src, target_db=tgt,
                     source_table=source_t, target_table=target_t,
                     column_sources=cols, defaults={}, id_mapping={},
                     matching_columns=[], update_existing=True, dry_run=False,
                 )
-
-            # Phase 2: repair FKs from each parent's x_legacy_id map.
-            fks = await fetch_foreign_keys(tgt)
-            remapper = FKRemapper(tgt)
-            stats = {}
-            for parent in ("res_partner", "account_account"):
-                stats[parent] = await remapper.discover_and_remap_fks(parent, fks=fks)
 
             rows = await tgt.fetch(
                 "SELECT l.id, l.name, l.x_legacy_id, "
@@ -188,7 +181,7 @@ def migrated():
             return {
                 "lines": [dict(r) for r in rows],
                 "partners": [dict(r) for r in partners],
-                "remap_stats": stats,
+                "load_stats": load_stats,
             }
         finally:
             await src.disconnect()
@@ -245,11 +238,11 @@ def test_template_child_row_is_left_alone(migrated):
     assert tpl["account"] == "9999"
 
 
-def test_remap_reports_what_it_touched(migrated):
-    stats = migrated["remap_stats"]["res_partner"]["account_move_line.partner_id"]
-    assert stats["errors"] == []
-    assert stats["updated"] >= 1
-    assert stats["unmapped"] == 0, "every migrated child should find its parent"
+def test_load_reports_what_it_translated(migrated):
+    stats = migrated["load_stats"]["account_move_line"]
+    assert stats.fk_translated == {"partner_id": 2, "account_id": 2}
+    assert stats.fk_missing == {} and stats.fk_rows_dropped == {}
+    assert stats.pending_fks == []
 
 
 if __name__ == "__main__":

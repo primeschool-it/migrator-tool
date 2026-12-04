@@ -44,6 +44,20 @@ class MigrationStats:
     link_translated: Dict[str, str] = field(default_factory=dict)
     #: link tables: rows left out because an id had no target counterpart, per column
     link_untranslatable: Dict[str, int] = field(default_factory=dict)
+    #: FK column -> values translated source id -> target id while loading
+    fk_translated: Dict[str, int] = field(default_factory=dict)
+    #: FK column -> values whose parent row is not in the target: written empty on
+    #: insert, left as the target had it on update - never a source id
+    fk_missing: Dict[str, int] = field(default_factory=dict)
+    #: FK column -> new rows not written: the column is required and its parent is missing
+    fk_rows_dropped: Dict[str, int] = field(default_factory=dict)
+    #: FK column -> parent loaded later in this run (or this table itself): written
+    #: empty now, filled by resolve_pending once the parent is in
+    fk_deferred: Dict[str, int] = field(default_factory=dict)
+    #: [{"col", "parent", "legacy_id", "value"}] still to resolve after this table
+    pending_fks: List[Dict[str, Any]] = field(default_factory=list)
+    #: on_match policy applied to rows that matched an existing target row
+    on_match: str = "overwrite"
 
 
 #: Rows per `executemany` when no project setting says otherwise. Ten thousand is a
@@ -156,6 +170,74 @@ async def _link_columns(target_db, table: str) -> Dict[str, str]:
     return {r["col"]: r["ref"].strip('"') for r in rows}
 
 
+def _by_columns(records: List[Dict]) -> Dict[tuple, List[Dict]]:
+    """Group write records by their column set, keeping first-seen order."""
+    groups: Dict[tuple, List[Dict]] = {}
+    for r in records:
+        groups.setdefault(tuple(r['values'].keys()), []).append(r)
+    return groups
+
+
+#: Policies for a source row that matched a row the target already has.
+ON_MATCH = ("overwrite", "fill_empty", "keep_target")
+
+
+async def _fk_columns(target_db, table: str) -> Dict[str, Tuple[str, bool]]:
+    """{column: (referenced table, required)} for a table's single-column FKs."""
+    try:
+        rows = await target_db.fetch(
+            """
+            SELECT a.attname AS col, c.confrelid::regclass::text AS ref,
+                   a.attnotnull AS is_required
+            FROM pg_constraint c
+            JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+            WHERE c.contype = 'f' AND c.conrelid = $1::regclass
+              AND array_length(c.conkey, 1) = 1
+            """,
+            f'"{table}"',
+        )
+    except (asyncpg.PostgresError, KeyError, TypeError):
+        return {}
+    return {r["col"]: (r["ref"].strip('"'), bool(r["is_required"])) for r in rows or []}
+
+
+async def resolve_pending(source_db, target_db, table: str, pending: List[Dict[str, Any]]):
+    """Fill FK values written empty because their parent loaded later.
+
+    Each pending entry names the migrated row by its x_legacy_id and carries the source
+    id it should point at. Translated through the parent's map now that the parent is
+    in; values still without a counterpart stay empty and are counted.
+    Returns (resolved, {column: unresolved count}).
+    """
+    resolved, unresolved = 0, {}
+    groups: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    for p in pending:
+        groups.setdefault((p["col"], p["parent"]), []).append(p)
+    for (col, parent), items in groups.items():
+        table_map = await _id_translation(source_db, target_db, parent)
+        legacy, new = [], []
+        for p in items:
+            tgt = table_map.get(p["value"])
+            if tgt is None:
+                unresolved[col] = unresolved.get(col, 0) + 1
+            else:
+                legacy.append(p["legacy_id"])
+                new.append(tgt)
+        if legacy:
+            rows = await target_db.fetch(
+                f"""
+                UPDATE "{table}" AS c SET "{col}" = m.new_id
+                FROM (SELECT unnest($1::bigint[]) AS legacy,
+                             unnest($2::bigint[]) AS new_id) AS m
+                WHERE c.x_legacy_id = m.legacy
+                RETURNING 1
+                """,
+                legacy, new,
+            )
+            resolved += len(rows)
+    return resolved, unresolved
+
+
 class MigrationService:
     """Service for migrating data between databases."""
     
@@ -175,7 +257,10 @@ class MigrationService:
         dry_run: bool = False,
         source_version: str = None,
         target_version: str = None,
-        batch_size: int = DEFAULT_BATCH_SIZE
+        batch_size: int = DEFAULT_BATCH_SIZE,
+        on_match: Optional[str] = None,
+        deferred_parents: Optional[set] = None,
+        fk_cache: Optional[Dict[str, Dict[int, int]]] = None,
     ) -> MigrationStats:
         """
         Migrate data using dataframe approach.
@@ -187,9 +272,23 @@ class MigrationService:
         5. Drop constraints
         6. Bulk migrate
         7. Recreate constraints
+
+        Foreign keys are translated to the target's ids **while loading** (see
+        `_fk_columns` below), so a written row never holds a source id: a parent
+        already in the target gives its id now; a parent in `deferred_parents` (loaded
+        later in this run, or this table itself) leaves the value empty and returns it
+        in `stats.pending_fks` for `resolve_pending`.
+
+        on_match: what a matched row gets - "overwrite" (all mapped columns),
+        "fill_empty" (only columns the target has empty) or "keep_target" (only the
+        x_legacy_id stamp, so children can find it). `update_existing=False` is the
+        old spelling of keep_target.
         """
         stats = MigrationStats()
         defaults = defaults or {}
+        if on_match not in ON_MATCH:
+            on_match = "overwrite" if update_existing else "keep_target"
+        stats.on_match = on_match
 
         # A column the target does not have cannot be written to, whatever the mapping
         # says. That happens for ordinary reasons - the column was dropped in the new
@@ -389,11 +488,73 @@ class MigrationService:
         if not has_id_column and not matching_columns:
             matching_columns = [c for c in target_cols if c != "id"]
 
+        # Foreign keys of a regular table, translated to the target's ids before
+        # matching and writing. Copied as they were, they pointed at whatever record had
+        # that number in the target until a repair pass rewrote them - and a repair pass
+        # cannot tell a source id from a target id (a default `company_id = 1`, a row an
+        # earlier stage already repaired), so it rewrote some twice. Translating here,
+        # once, from the value as it was read, has no such ambiguity, and criteria on an
+        # FK column (journal: code + company_id) compare target ids with target ids.
+        fk_info: Dict[str, Tuple[str, bool]] = {}
+        if has_id_column:
+            fk_info = {
+                c: v for c, v in (await _fk_columns(target_db, target_table)).items()
+                if c in column_sources
+            }
+        wait_for = set(deferred_parents or ()) | {target_table}
+        fk_maps: Dict[str, Dict[int, int]] = {}
+        for col, (parent, _required) in fk_info.items():
+            if parent in wait_for or parent in fk_maps:
+                continue
+            if fk_cache is not None and parent in fk_cache:
+                fk_maps[parent] = fk_cache[parent]
+            else:
+                fk_maps[parent] = await _id_translation(source_db, target_db, parent)
+                if fk_cache is not None:
+                    fk_cache[parent] = fk_maps[parent]
+
+        def _raw(row, tgt_col):
+            """The value about to be written for tgt_col, before FK translation."""
+            if tgt_col in transform_target_fields and tgt_col in row:
+                return row[tgt_col]
+            return row.get(column_sources.get(tgt_col, tgt_col))
+
+        if fk_info:
+            for row in source_df:
+                fk = {}
+                for col, (parent, _required) in fk_info.items():
+                    value = _raw(row, col)
+                    if value is None:
+                        continue
+                    if parent in wait_for:
+                        fk[col] = ("deferred", value)
+                    elif value in fk_maps[parent]:
+                        fk[col] = ("ok", fk_maps[parent][value])
+                    else:
+                        fk[col] = ("missing", value)
+                row["__fk__"] = fk
+
+        def _value(row, tgt_col):
+            """The comparable value of tgt_col for matching: FKs as target ids."""
+            fk = row.get("__fk__", {}).get(tgt_col)
+            if fk is not None:
+                return fk[1] if fk[0] == "ok" else None
+            return row.get(column_sources.get(tgt_col, tgt_col))
+
         # 2. Read destination records. Matching columns are read too even when no source
         # column feeds them directly - a transformation's output (code_store) is compared
-        # against the target's value, which must therefore be in the row.
+        # against the target's value, which must therefore be in the row. fill_empty
+        # needs every column it may write, to see which are empty.
+        extra_read = []
+        if on_match == "fill_empty":
+            extra_read = [
+                c for c in list(defaults) + sorted(transform_target_fields)
+                if not target_types or c in target_types
+            ]
         read_cols = list(dict.fromkeys(
-            [c for c in target_cols if c != "id"] + [c for c in matching_columns if c != "id"]
+            [c for c in target_cols if c != "id"]
+            + [c for c in matching_columns if c != "id"]
+            + [c for c in extra_read if c != "id"]
         ))
         target_col_list = ", ".join([f'"{c}"' for c in read_cols])
         
@@ -482,12 +643,8 @@ class MigrationService:
                 
                 try:
                     # Build match key from source row using SOURCE column names
-                    source_match_key = []
-                    for target_col in matching_columns:
-                        # Get source column name from mapping
-                        source_col = target_to_source.get(target_col, target_col)
-                        value = row.get(source_col)
-                        source_match_key.append(value)
+                    # Source values by target column; FKs already as target ids.
+                    source_match_key = [_value(row, c) for c in matching_columns]
                     
                     for normalized_key in _match_keys(source_match_key):
                         target_id = match_lookup.get(normalized_key)
@@ -506,11 +663,32 @@ class MigrationService:
         to_insert = []  # New records
         to_update = []  # Existing records to update
         to_skip_duplicate = []  # Records that would violate unique constraint
-        
+        target_by_id = {r['id']: r for r in target_rows} if has_id_column else {}
+
+        def _count(bucket, col):
+            bucket[col] = bucket.get(col, 0) + 1
+
         for row in source_df:
             source_id = row['_source_id']
             target_id = target_lookup.get(source_id)
-            
+
+            # Criteria hit not recorded above (keys only checked once a row is new).
+            if not target_id and matching_columns and match_lookup:
+                try:
+                    match_key = [_value(row, c) for c in matching_columns]
+                    hit = next((k for k in _match_keys(match_key) if k in match_lookup), None)
+                except Exception:  # noqa: BLE001 - an unmatchable row is simply new
+                    hit = None
+                if hit is not None:
+                    target_id = match_lookup[hit]
+                    if has_id_column:
+                        target_lookup[source_id] = target_id
+
+            if target_id and not has_id_column:
+                # M2M table - the link already exists
+                to_skip_duplicate.append({'source_id': source_id})
+                continue
+
             # Build value dict (exclude id, include x_legacy_id)
             values = {}
             for src_col, tgt_col in pairs:
@@ -523,6 +701,12 @@ class MigrationService:
             for tgt_col in transform_target_fields:
                 if tgt_col != 'id' and tgt_col in row:
                     values[tgt_col] = row[tgt_col]
+
+            # Foreign keys as target ids. Not yet translatable (parent later in the
+            # run, or missing) = empty here, so a default may still fill it below.
+            fk_state = row.get('__fk__', {})
+            for col, (state, v) in fk_state.items():
+                values[col] = v if state == 'ok' else None
 
             # Apply defaults to columns nothing else filled. A mapped column whose
             # source value is NULL counts as unfilled: a default exists precisely so a
@@ -541,91 +725,98 @@ class MigrationService:
                 for name in repaired:
                     stats.constraint_repairs[name] = stats.constraint_repairs.get(name, 0) + 1
 
+            # FKs that are still empty: decide per insert/update, never write a source id.
+            pending, drop_reason = [], None
+            for col, (state, v) in fk_state.items():
+                if state == 'ok':
+                    _count(stats.fk_translated, col)
+                    continue
+                if values.get(col) is not None:
+                    continue  # a default filled it
+                parent, required = fk_info[col]
+                if state == 'deferred':
+                    _count(stats.fk_deferred, col)
+                    pending.append({'col': col, 'parent': parent,
+                                    'legacy_id': source_id, 'value': v})
+                else:
+                    _count(stats.fk_missing, col)
+                if target_id:
+                    values.pop(col, None)  # keep what the target row has
+                elif required:
+                    drop_reason = col
+
             # Only add x_legacy_id for tables with 'id' column (not M2M)
             if has_id_column:
                 values['x_legacy_id'] = source_id
-            
+
             if target_id:
-                # Existing record
-                if has_id_column:
-                    # Regular table - UPDATE
-                    if update_existing:
-                        to_update.append({
-                            'target_id': target_id,
-                            'values': values,
-                            'source_id': source_id
-                        })
-                else:
-                    # M2M table - record already exists, skip
-                    to_skip_duplicate.append({'source_id': source_id})
+                if on_match == 'keep_target':
+                    # Only claim the row, so children can find it by x_legacy_id.
+                    values, pending = {'x_legacy_id': source_id}, []
+                elif on_match == 'fill_empty':
+                    current = target_by_id.get(target_id, {})
+                    values = {
+                        c: v for c, v in values.items()
+                        if c == 'x_legacy_id' or current.get(c) is None
+                    }
+                    pending = [p for p in pending if p['col'] in values or
+                               current.get(p['col']) is None]
+                to_update.append({
+                    'target_id': target_id,
+                    'values': values,
+                    'source_id': source_id
+                })
+            elif drop_reason:
+                _count(stats.fk_rows_dropped, drop_reason)
+                continue
             else:
-                # Check if this would violate unique constraint based on matching columns
-                would_duplicate = False
-                if matching_columns and match_lookup:
-                    try:
-                        match_key = []
-                        for target_col in matching_columns:
-                            source_col = target_to_source.get(target_col, target_col)
-                            value = row.get(source_col)
-                            match_key.append(value)
-                        
-                        hit = next((k for k in _match_keys(match_key) if k in match_lookup), None)
-                        if hit is not None:
-                            normalized_key = hit
-                            if normalized_key in match_lookup:
-                                # This record matches an existing target by criteria
-                                existing_match = match_lookup[normalized_key]
-                                if has_id_column:
-                                    # Regular table - update by id
-                                    target_lookup[source_id] = existing_match
-                                    to_update.append({
-                                        'target_id': existing_match,
-                                        'values': values,
-                                        'source_id': source_id
-                                    })
-                                else:
-                                    # M2M table - record exists, skip
-                                    to_skip_duplicate.append({'source_id': source_id})
-                                would_duplicate = True
-                    except:
-                        pass
-                
-                if not would_duplicate:
-                    # New record - INSERT
-                    to_insert.append({
-                        'values': values,
-                        'source_id': source_id
-                    })
-        
+                to_insert.append({
+                    'values': values,
+                    'source_id': source_id
+                })
+            stats.pending_fks.extend(pending)
+
         stats.to_insert = len(to_insert)
         stats.to_update = len(to_update)
         stats.duplicates_detected = len(to_skip_duplicate)
-        
+
         if dry_run:
             if transform:
                 stats.transform_notes = await transform.after_migrate(source_db, target_db, True)
             return stats
-        
+
         # 4. Drop constraints
         dropped_constraints = await self._drop_constraints(target_db, target_table)
-        
+
         try:
             # 5. Bulk INSERT
             if to_insert:
                 await self._bulk_insert(target_db, target_table, to_insert, batch_size)
                 stats.inserted = len(to_insert)
-            
-            # 6. Bulk UPDATE  
-            if to_update and update_existing:
+
+            # 6. Bulk UPDATE
+            if to_update:
                 await self._bulk_update(target_db, target_table, to_update, batch_size)
                 stats.updated = len(to_update)
-            
+
+            # 6b. References to this same table (parent_id...): every row is in now.
+            own = [p for p in stats.pending_fks if p['parent'] == target_table]
+            if own:
+                _resolved, unresolved = await resolve_pending(
+                    source_db, target_db, target_table, own
+                )
+                for col, n in unresolved.items():
+                    stats.fk_missing[col] = stats.fk_missing.get(col, 0) + n
+                stats.pending_fks = [
+                    p for p in stats.pending_fks if p['parent'] != target_table
+                ]
+
             # 7. Get final count
             count_result = await target_db.fetchrow(
                 f'SELECT COUNT(*) as cnt FROM "{target_table}"'
             )
             stats.target_after_count = count_result['cnt'] if count_result else 0
-            
+
         except Exception as e:
             stats.errors.append(str(e))
             raise
@@ -641,7 +832,7 @@ class MigrationService:
             stats.transform_notes = await transform.after_migrate(source_db, target_db, False)
 
         return stats
-    
+
     async def _drop_constraints(self, db, table: str) -> List[Dict]:
         """Drop all FK constraints and return their definitions."""
         constraints = []
@@ -705,21 +896,23 @@ class MigrationService:
         # jsonb, so a v12 varchar value has to be reshaped before asyncpg will send it.
         column_types = await fetch_column_types(db, table)
 
-        # Get columns from first record
-        cols = list(records[0]['values'].keys())
-        cols_str = ', '.join(f'"{c}"' for c in cols)
-        placeholders = ', '.join(f'${i+1}' for i in range(len(cols)))
-        sql = f'INSERT INTO "{table}" ({cols_str}) VALUES ({placeholders})'
+        # Rows can carry different columns (a transformation output present on some
+        # rows only), so one statement per column set.
+        for cols, group in _by_columns(records).items():
+            cols = list(cols)
+            cols_str = ', '.join(f'"{c}"' for c in cols)
+            placeholders = ', '.join(f'${i+1}' for i in range(len(cols)))
+            sql = f'INSERT INTO "{table}" ({cols_str}) VALUES ({placeholders})'
 
-        # Chunked rather than one giant executemany: it bounds the memory a wide
-        # table can take, and the await between chunks hands the event loop back
-        # so the UI stays answerable while a large table loads.
-        for start in range(0, len(records), batch_size):
-            batch = [
-                tuple(coerce_row(r['values'], column_types)[c] for c in cols)
-                for r in records[start:start + batch_size]
-            ]
-            await db.executemany(sql, batch)
+            # Chunked rather than one giant executemany: it bounds the memory a wide
+            # table can take, and the await between chunks hands the event loop back
+            # so the UI stays answerable while a large table loads.
+            for start in range(0, len(group), batch_size):
+                batch = [
+                    tuple(coerce_row(r['values'], column_types)[c] for c in cols)
+                    for r in group[start:start + batch_size]
+                ]
+                await db.executemany(sql, batch)
     
     async def _bulk_update(self, db, table: str, records: List[Dict],
                            batch_size: int = DEFAULT_BATCH_SIZE):
@@ -746,14 +939,17 @@ class MigrationService:
             # re-inserting them is what would duplicate.
             return
 
-        # Get columns from first record
-        cols = list(records[0]['values'].keys())
-        set_clause = ', '.join([f'"{c}" = ${i+1}' for i, c in enumerate(cols)])
-        sql = f'UPDATE "{table}" SET {set_clause} WHERE id = ${len(cols) + 1}'
+        # fill_empty and kept FK values make rows update different columns.
+        for cols, group in _by_columns(records).items():
+            cols = list(cols)
+            if not cols:
+                continue
+            set_clause = ', '.join([f'"{c}" = ${i+1}' for i, c in enumerate(cols)])
+            sql = f'UPDATE "{table}" SET {set_clause} WHERE id = ${len(cols) + 1}'
 
-        for start in range(0, len(records), batch_size):
-            batch = []
-            for record in records[start:start + batch_size]:
-                row = coerce_row(record['values'], column_types)
-                batch.append(tuple([row[c] for c in cols] + [record['target_id']]))
-            await db.executemany(sql, batch)
+            for start in range(0, len(group), batch_size):
+                batch = []
+                for record in group[start:start + batch_size]:
+                    row = coerce_row(record['values'], column_types)
+                    batch.append(tuple([row[c] for c in cols] + [record['target_id']]))
+                await db.executemany(sql, batch)

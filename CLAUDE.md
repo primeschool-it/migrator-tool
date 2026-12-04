@@ -53,7 +53,7 @@ the knowledge base below is worth exporting.
 ### Verify the machine can actually run a migration
 
 ```bash
-pytest tests/                                    # 125 unit tests pass without postgres (2026-12-02)
+pytest tests/                                    # 186 tests (2026-12-04); the 2 integration ones need superuser postgres
 pytest tests/test_integration_new_project.py -v  # needs a real postgres superuser
 ```
 
@@ -128,40 +128,80 @@ source row it came from. That column is the identity spine of the whole system.
    reachable through the abandoned `/api/migrations/*` router. Never issue that statement
    directly from either: go through `pg_admin.copy_database`, which owns the quiescing
    described in Traps.
-2. **Prepare** — `create_legacy_id_columns` adds `x_legacy_id INTEGER` (nullable) plus
-   an index to every table with an `id`. **It is deliberately left NULL**; see Traps.
+2. **Prepare** (now part of step 1) — `create_legacy_id_columns` adds `x_legacy_id INTEGER`
+   (nullable) plus an index to every table with an `id`. **It is deliberately left NULL**; see Traps.
 3. **Migrate a table** (`MigrationService.migrate_table`, `src/services/migration_service.py`)
    — read source, apply any registered transformation, build a `{source_id → target_id}`
    lookup from three layers in order (`x_legacy_id`, the UI-stored `id_mapping`, then
    `matching_columns`), then split rows into inserts vs updates. `id` is never written;
    `x_legacy_id = source_id` is stamped on every migrated row.
-4. **Remap FKs** (`FKRemapper.discover_and_remap_fks`) — a child copied from source still
-   holds the *source's* parent ids. Rewrite them from the parent's `{x_legacy_id → id}`
-   map. FKs are discovered from the catalog (`src/services/fk_graph.py`); no table is
-   special-cased.
+4. **Translate FKs while writing** (2026-12-04, in `migrate_table`) — each FK column's source
+   value becomes the target id through the parent's `_id_translation` (`x_legacy_id`, then
+   xmlid) *before* matching and writing, so criteria on an FK compare target ids and no
+   written row ever holds a source id. A parent loaded later (later in the run, a later
+   stage, or the table itself) leaves the value empty and returns it as `pending_fks`;
+   `resolve_pending` fills it once the parent is in. A parent row that does not exist:
+   empty on insert, the target's value kept on update, and a new row whose **required** FK
+   cannot be translated is not written (counted in the warnings). Defaults apply *after*
+   translation, so a default `company_id = 1` is a target id and is never translated.
+   The old after-the-fact repair (`FKRemapper`, phase 2/2b) is no longer used by the run:
+   it could not tell a source id from a target id and translated some values twice - the
+   integration test caught exactly that (a line moved from Acme to Globex).
 
 `src/services/fk_graph.py` derives the FK-safe **migration order** (parents first) from
-`pg_constraint`. Odoo has genuine FK cycles (`res_company ↔ res_partner`), so cycles are
-reported rather than treated as errors — their members need a second remap pass once all
-are loaded.
+`pg_constraint`, ordering by **required** FKs only - with those, Odoo 20 has no cycle.
+Optional back-links (`res_partner.company_id`) wait as pending FKs and are filled at the end.
 
 **There is no ID shuffle.** It was deleted (2026-07). It renumbered target PKs so source
 ids could be inserted verbatim, which cannot work when ids are project-specific — and it
 dropped the very FK constraints whose `ON UPDATE CASCADE` it depended on. If you find a
 reference to it, it is stale.
 
-### The operator sequence — four stages, and mapping is one of them
+### The operator sequence — three steps, the last one in stages (2026-12-04)
 
-`/projects/{id}` drives the run: **0 Create Target Database → 1 Map Tables → 2 Prepare Database →
-3 Migrate Data**. Mapping is not optional tidying: `prepare` derives the FK-safe order from the
-`TableMapping` rows and returns `No tables mapped to a source table` when there are none, so a
-project that skips it cannot be prepared. Stage 1 is `POST .../tables/load-both` (compare the two
-catalogs, create mapping rows) followed by `POST .../tables/auto-map` (match by name); the full
-editor is `/projects/{id}/tables`.
+`/projects/{id}`: **1 Target database → 2 Map tables → 3 Migrate, stage by stage.**
 
-Note the asymmetry: `create_legacy_id_columns` ALTERs **every** table in the target regardless of
-what is mapped, so only the ordering half of prepare actually needs the mappings. The gate is
-therefore stricter than the work — worth remembering before concluding the error is wrong.
+1. **Create / Recreate target** copies the template *and* adds `x_legacy_id` everywhere
+   (`create_legacy_id_columns(finish=False)` inside `create_database_from_template`). There is
+   no separate Prepare step any more: it needed nothing but the fresh copy, and a copy without
+   it is useless. A run against an unprepared target stops up front with that instruction.
+2. **Map tables** = `load-both` + `auto-map` + `POST /api/stages/projects/{id}/classify`, one
+   button (project page and Tables page). Earlier choices are kept; `?overwrite=true` re-decides.
+3. **Stages** (`GET /api/stages/projects/{id}`, `start-migration?stage=N`): each stage is one
+   transaction with its own report; Dry run then Run. See *Table types and stages* below.
+
+Removed from the UI: Prepare (both pages), Skip System Tables, Auto-Map as its own button,
+Complete/Reset. The old endpoints still exist.
+
+### Table types and stages (2026-12-04)
+
+`src/services/table_types.py`. `TableMapping.table_type` (+ `type_reason`, `on_match`) replaces the
+bare skip flag as the decision; `skip` is kept in step with it so older code paths agree.
+
+| type | migrated | stage | rule (first match wins) |
+|---|---|---|---|
+| wizard | no | - | transient model or its link table (`wizard_tables`) |
+| system | no | - | `system_tables.classify`, or a link table between two unmigrated tables |
+| excluded | no | - | no source table, or skipped by the operator |
+| link | yes | after both sides | table without `id` |
+| foundation | yes | 1 | `res_partner`, `res_company`, `res_users` |
+| lookup | no | - | template has rows and **every** source row's xmlid exists in the template (ids checked against the source table: `ir_model_data` keeps xmlids of deleted rows) - links to it go through the xmlid |
+| config | yes | 2 | the **template** has rows (classified from the template, not the target) |
+| data | yes | 3 | everything else |
+
+`plan_stages` raises a table's stage to that of every migrated table it **requires** (NOT NULL
+FK), so a stage never needs a later one; link tables land after both sides. Optional links that
+point *forward* (`res_company` -> its journals) are written empty and stored in the target's
+`migrator.pending_fk` table; the run that loads the parent fills them. A stage refuses to run
+(non-dry) when a required parent of an earlier stage has no migrated rows yet.
+`on_match` (per table, else rule-library `on_existing="skip"` -> keep_target, else overwrite):
+`overwrite` | `fill_empty` (only columns empty in the target) | `keep_target` (only the
+`x_legacy_id` stamp). On project data (16->20 demo): 3 foundation, 39 config, 54 data, 45 link,
+7 lookup, 53 system, 89 wizard, 99 excluded.
+
+**Trap found building it:** `DatabaseService` had no `fetchval` (only `TransactionalDb` did); the
+classifier's `except Exception` swallowed the AttributeError and *no* table looked like config.
+`tests/test_table_types.py` now checks both classes expose the same calls.
 
 ### Skipping Odoo's own tables
 
@@ -450,6 +490,9 @@ Check the direction every single time.
   `mappings.fetch-defaults`) push it onto `asyncio.to_thread`; the older
   `mappings.fetch-odoo-defaults` still blocks the event loop.
 
+**Staged runs: built 2026-12-04** (see *Table types and stages*; plan and what is still open in
+[MIGRATION_PLAN.md](MIGRATION_PLAN.md)).
+
 **Not handled yet — see [ISSUES.md](ISSUES.md)** (recorded 2026-12-02): polymorphic
 `res_model`/`res_id` references are never remapped; FKs into template-owned tables keep source ids
 (no xmlid resolution); most 12→16 data-model changes have no transformation (`account_invoice` →
@@ -511,7 +554,7 @@ accounting checks. Read it before starting new work, and update it as items are 
   connection forms that reads as "the button does nothing". `partials/form_success.html` therefore
   fires `showToast()` and scrolls itself into view; keep that when adding new form results.
 - Explicit SQL over dynamic cleverness.
-- `tests/` holds 125 unit tests (`pytest tests/`, 2026-12-02). They cover the engine's pure logic — fk graph, remapper,
+- `tests/` holds 186 tests (`pytest tests/`, 2026-12-04; integration ones run when a superuser postgres is reachable, and they did on this machine). They cover the engine's pure logic — fk graph, remapper,
   transformations, knowledge base, operations, progress, type coercion, schema defaults — plus two
   integration tests that skip unless a superuser Postgres is reachable. Nothing covers the HTML routes
   or the UI, so changes there still have to be verified by driving the actual flow against a real

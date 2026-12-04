@@ -26,7 +26,15 @@ class TableMapping(Base):
     
     # Table type detection
     is_m2m: Mapped[bool] = mapped_column(Boolean, default=False)  # Many-to-many linking table
-    
+
+    # What kind of table this is - decides whether, in which stage and how it migrates.
+    # See src/services/table_types.py. NULL = not classified yet (old behaviour).
+    table_type: Mapped[Optional[str]] = mapped_column(String(20), default=None, nullable=True)
+    type_reason: Mapped[Optional[str]] = mapped_column(Text, default=None, nullable=True)
+    # A source row matching an existing target row: overwrite / fill_empty / keep_target.
+    # NULL = the type's default.
+    on_match: Mapped[Optional[str]] = mapped_column(String(20), default=None, nullable=True)
+
     # Matching columns for ID mapping
     matching_columns: Mapped[Optional[List[str]]] = mapped_column(JSON, default=None)
     id_mapping: Mapped[Optional[dict]] = mapped_column(JSON, default=None)  # {target_id: source_id}

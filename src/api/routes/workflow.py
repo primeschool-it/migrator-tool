@@ -186,10 +186,12 @@ async def start_migration_step(
     project_id: int,
     background_tasks: BackgroundTasks,
     dry_run: bool = False,
+    stage: Optional[int] = None,
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Step 3: Run the migration - load every mapped table, then repair foreign keys.
+    Step 3: Run the migration - one stage (1 foundation, 2 configuration, 3 business
+    data), or all of them when `stage` is not given. See table_types / migration_runner.
 
     Previously this only set the workflow status to MIGRATING and returned
     "Migration started", which migrated nothing and showed nothing.
@@ -248,6 +250,7 @@ async def start_migration_step(
                 out = await run_migration(
                     bg_db, proj, source_db, target_db,
                     dry_run=True, progress=progress, workflow_service=service,
+                    stage=stage,
                 )
             else:
                 # The whole run - loading every table and repairing the ids - is one
@@ -259,6 +262,7 @@ async def start_migration_step(
                     out = await run_migration(
                         bg_db, proj, source_db, tx,
                         dry_run=False, progress=progress, workflow_service=service,
+                        stage=stage,
                     )
 
             payload = out.to_dict()
@@ -269,10 +273,11 @@ async def start_migration_step(
                 await service.complete_migration(project_id)
 
             summary = (
-                f"{payload['tables_loaded']} tables loaded, "
+                (f"Stage {stage}: " if stage else "")
+                + f"{payload['tables_loaded']} tables loaded, "
                 f"{payload['rows_inserted']} rows inserted, "
                 f"{payload['rows_updated']} updated, "
-                f"{payload['fks_rewritten']} FK values repaired"
+                f"{payload['fks_rewritten']} links filled after loading"
             )
             if payload["tables_failed"]:
                 summary += f" - {payload['tables_failed']} table(s) FAILED"

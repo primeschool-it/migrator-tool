@@ -184,9 +184,20 @@ class WorkflowService:
                 await conn.execute(f'CREATE DATABASE "{target_db_name}"')
                 done(msg)
 
+            # What "Prepare" used to be, as its own step and button: add x_legacy_id to
+            # every table. It needs nothing but the fresh copy, and a fresh copy is
+            # useless without it, so it is part of creating the target.
+            from src.services.migration import PrepareDatabaseService
+
+            project = await self._get_project(project_id)
+            prep = PrepareDatabaseService(
+                project, superuser=pg_user, superpass=pg_password, progress_tracker=progress,
+            )
+            await prep.create_legacy_id_columns(percent_start=65, percent_end=88, finish=False)
+
             msg = "Recording workflow state"
             step(msg, 90)
-            workflow.current_step = MigrationStep.DB_CREATED
+            workflow.current_step = MigrationStep.DB_PREPARED
             workflow.db_created_at = datetime.now()
             workflow.source_db_name = target_db_name
             workflow.template_db_used = template_db_name
@@ -195,7 +206,7 @@ class WorkflowService:
             # x_legacy_id columns and none of the rows any previous run wrote. Leaving
             # db_prepared_at set would have the UI report a prepared database that does
             # not exist, and Migrate would run against a target with no identity spine.
-            workflow.db_prepared_at = None
+            workflow.db_prepared_at = datetime.now()
             workflow.prepared_tables = None
             workflow.migrated_tables = []
             workflow.failed_tables = {}
@@ -207,10 +218,8 @@ class WorkflowService:
             # fresh database with "already prepared" and the operator has to hunt for
             # Reset Preparation before they can go on. The table and column mappings are
             # deliberately left alone - they describe the two schemas, not this copy.
-            project = await self._get_project(project_id)
-            project.is_prepared = False
-            project.prepared_at = None
-            project.prepared_tables_count = 0
+            project.is_prepared = True
+            project.prepared_at = datetime.now()
 
             await self.db.commit()
             done(msg)
@@ -219,6 +228,7 @@ class WorkflowService:
             final = (
                 f"Database '{target_db_name}' {verb}"
                 + (f" from template '{template_db_name}'" if template_db_name else "")
+                + " and ready to migrate into"
             )
             if progress:
                 progress.percent = 100

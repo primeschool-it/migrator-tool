@@ -24,17 +24,11 @@
 
     <!-- Actions -->
     <div class="flex flex-wrap gap-3 mb-6">
-        <button onclick="loadBothDatabases()" class="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 flex items-center gap-2">
+        <button onclick="mapAll()" id="map-all-btn" class="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 flex items-center gap-2" title="Compare the two catalogs, pair tables and columns by name, and give every table a type (your own choices are kept)">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
             </svg>
-            Refresh from Database
-        </button>
-        <button onclick="autoMapAll()" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 flex items-center gap-2">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/>
-            </svg>
-            Auto-Map Matching Tables
+            Map tables
         </button>
         <button onclick="verifyMigration()" id="verify-btn" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 flex items-center gap-2" title="Compare every source table's row count against what carries its stamp in the target">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -53,24 +47,6 @@
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/>
             </svg>
             Fetch Defaults (all)
-        </button>
-        <button onclick="skipSystemTables()" id="skip-system-btn" class="px-4 py-2 bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 flex items-center gap-2" title="Skip Odoo's own tables - registry, views, actions, module list, test fixtures, wizards - which the template already provides correctly">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
-            </svg>
-            Skip System Tables
-        </button>
-        <button id="prep-btn" onclick="prepareDatabase()" class="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 flex items-center gap-2" title="Add x_legacy_id tracking to the target and compute the FK-safe migration order">
-            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/>
-            </svg>
-            🎯 Prepare Database
-        </button>
-        <button onclick="prepareDatabaseDryRun()" class="px-4 py-2 bg-purple-100 text-purple-700 border border-purple-300 rounded-lg hover:bg-purple-200" title="Preview the migration order without writing anything">
-            Dry Run
-        </button>
-        <button id="reset-prep-btn" onclick="resetPreparation()" class="hidden px-4 py-2 bg-amber-100 text-amber-700 border border-amber-300 rounded-lg hover:bg-amber-200" title="Reset preparation status">
-            Reset Preparation
         </button>
     </div>
 
@@ -219,6 +195,28 @@
                             <span class="px-1.5 py-0.5 bg-purple-100 text-purple-700 text-xs rounded" title="Many-to-Many linking table">M2M</span>
                             {% endif %}
                         </div>
+                        {% if mapping.id > 0 %}
+                        <div class="mt-1 flex items-center gap-2 text-xs">
+                            <select onchange="setTableSetting('{{ mapping.target_table }}', {table_type: this.value})"
+                                    title="{{ mapping.type_reason or 'Not typed yet - press Map tables' }}"
+                                    class="px-1.5 py-0.5 border border-slate-300 rounded bg-white text-slate-700">
+                                {% if not mapping.table_type %}<option value="" selected>type?</option>{% endif %}
+                                {% for value, label in table_type_labels.items() %}
+                                <option value="{{ value }}" {% if mapping.table_type == value %}selected{% endif %}>{{ label }}</option>
+                                {% endfor %}
+                            </select>
+                            {% if mapping.table_type in ('foundation', 'config') %}
+                            <select onchange="setTableSetting('{{ mapping.target_table }}', {on_match: this.value})"
+                                    title="A source row that matches a row the target already has"
+                                    class="px-1.5 py-0.5 border border-slate-300 rounded bg-white text-slate-700">
+                                <option value="" {% if not mapping.on_match %}selected{% endif %}>on match: default</option>
+                                <option value="overwrite" {% if mapping.on_match == 'overwrite' %}selected{% endif %}>on match: overwrite</option>
+                                <option value="fill_empty" {% if mapping.on_match == 'fill_empty' %}selected{% endif %}>on match: fill empty only</option>
+                                <option value="keep_target" {% if mapping.on_match == 'keep_target' %}selected{% endif %}>on match: keep target</option>
+                            </select>
+                            {% endif %}
+                        </div>
+                        {% endif %}
                     </div>
                     
                     <!-- Arrow -->
@@ -333,6 +331,41 @@
 </div>
 
 <script>
+// Map tables: compare catalogs, pair by name, decide types - one button for what was
+// Refresh from Database + Auto-Map + Skip System Tables. Earlier choices are kept.
+async function mapAll() {
+    const btn = document.getElementById('map-all-btn');
+    btn.disabled = true;
+    const call = async (url) => {
+        const d = await (await fetch(url, {method: 'POST'})).json();
+        if (d.error) throw new Error(d.error);
+        return d;
+    };
+    try {
+        showStatus('Comparing catalogs...');
+        await call('/api/projects/{{ project.id }}/tables/load-both');
+        showStatus('Pairing tables and columns by name...');
+        await call('/api/projects/{{ project.id }}/tables/auto-map');
+        showStatus('Deciding table types...');
+        const c = await call('/api/stages/projects/{{ project.id }}/classify');
+        showToast('Types: ' + Object.entries(c.counts || {}).map(([k, v]) => `${k} ${v}`).join(', '));
+        setTimeout(() => location.reload(), 600);
+    } catch (e) {
+        showStatus(e.message, true);
+        btn.disabled = false;
+    }
+}
+
+async function setTableSetting(table, body) {
+    const r = await fetch(`/api/stages/projects/{{ project.id }}/tables/${encodeURIComponent(table)}`, {
+        method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+    });
+    if (!r.ok) { showStatus(`Could not save: ${await r.text()}`, true); return; }
+    showToast(`${table} saved`);
+    // The type decides skip, the on-match choice and the stage: redraw the row.
+    if (body.table_type !== undefined) setTimeout(() => location.reload(), 400);
+}
+
 let currentFilter = 'all';
 let selectedIds = new Set();
 
@@ -806,7 +839,7 @@ async function resetPreparation() {
 }
 
 // Check preparation status on page load
-document.addEventListener('DOMContentLoaded', checkPreparationStatus);
+// Preparation is part of creating the target now; no banner to load.
 
 let currentSearch = '';
 

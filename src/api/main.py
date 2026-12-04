@@ -12,9 +12,10 @@ from src.core.config import get_settings
 from src.core.logging import configure_logging
 from src.db.session import init_db, get_db
 from src.api.routes import (
-    projects, mappings, migrations, workflow, knowledge_base, operations
+    projects, mappings, migrations, workflow, knowledge_base, operations, stages
 )
 from src.schemas.project import ProjectCreate
+from src.services.table_types import TYPE_LABELS
 from src.repositories.project import ProjectRepository
 
 
@@ -57,6 +58,7 @@ def create_app() -> FastAPI:
         knowledge_base.router, prefix="/api/knowledge-base", tags=["knowledge-base"]
     )
     app.include_router(operations.router, prefix="/api/operations", tags=["operations"])
+    app.include_router(stages.router, prefix="/api/stages", tags=["stages"])
     
     # Web UI routes
     @app.get("/", response_class=HTMLResponse)
@@ -448,7 +450,8 @@ def create_app() -> FastAPI:
         return templates.TemplateResponse(
             "tables.html",
             {"request": request, "project": project, "mappings": mappings, "stats": stats, 
-             "migration_progress": migration_progress, "table_row_counts": table_row_counts}
+             "migration_progress": migration_progress, "table_row_counts": table_row_counts,
+             "table_type_labels": TYPE_LABELS}
         )
     
     @app.get("/api/projects/{project_id}/table-counts")

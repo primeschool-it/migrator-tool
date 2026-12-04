@@ -480,7 +480,7 @@ class PrepareDatabaseService:
                 await conn.close()
     
     async def create_legacy_id_columns(
-        self, percent_start: int = 70, percent_end: int = 100
+        self, percent_start: int = 70, percent_end: int = 100, finish: bool = True
     ) -> None:
         """Add the x_legacy_id tracking column to every table with an id.
 
@@ -598,8 +598,9 @@ class PrepareDatabaseService:
             
             if self.progress:
                 self.progress.update_step(f"Creating x_legacy_id columns", "complete")
-                self.progress.percent = 100
-                self.progress.set_status("complete", "Database prepared successfully")
+                if finish:  # not when it is one part of a bigger job (create target)
+                    self.progress.percent = 100
+                    self.progress.set_status("complete", "Database prepared successfully")
             
             logger.info(f"Created legacy columns in {processed}/{total_tables} tables")
             

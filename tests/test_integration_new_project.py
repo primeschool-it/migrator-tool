@@ -42,7 +42,7 @@ TEMPLATE_DB = "migrator_it_template"
 TARGET_DB = "migrator_it_target"
 
 # A miniature Odoo-shaped schema: a parent, a child, a grandchild, a
-# self-reference, and a real circular FK (res_company <-> res_partner).
+# self-reference, and mutual optional FKs (res_company <-> res_partner).
 TEMPLATE_SCHEMA = """
     CREATE TABLE res_company (id serial PRIMARY KEY, name text, partner_id integer);
     CREATE TABLE res_partner (
@@ -283,8 +283,10 @@ def test_migration_order_from_the_live_catalog():
     )
 
     assert order.index("account_account") < order.index("account_move_line")
-    # res_company <-> res_partner is a genuine cycle and must be reported, not dropped.
-    assert ["res_company", "res_partner"] in cycles
+    # res_company <-> res_partner refer to each other, but both links are optional:
+    # ordering follows required links only (the optional ones are filled once both
+    # are in), so there is no cycle and both tables are still ordered.
+    assert cycles == []
     assert {"res_company", "res_partner"} <= set(order)
 
 

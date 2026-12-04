@@ -36,6 +36,9 @@ class TableResult:
     warnings: List[str] = field(default_factory=list)
     #: One `error_report.explain()` dict per error - what it means and what to do.
     error_details: List[Dict[str, Any]] = field(default_factory=list)
+    #: FK values waiting for a parent loaded later (see MigrationService.migrate_table)
+    pending_fks: List[Dict[str, Any]] = field(default_factory=list)
+    on_match: str = "overwrite"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -53,20 +56,29 @@ class TableResult:
             "errors": self.errors[:10],
             "warnings": self.warnings[:10],
             "error_details": self.error_details[:10],
+            "on_match": self.on_match,
         }
 
 
-def _update_existing(target_table: str) -> bool:
-    """Should a matched row in the target be overwritten by the source's version?
+def on_match_for(mapping: TableMapping) -> str:
+    """What a source row that matched an existing target row does to it.
 
-    Defaults to yes. The matching-rule library can say otherwise per table
-    (`on_existing="skip"`), which is how "this row already exists, leave it alone"
-    is expressed for tables whose target values belong to the new version.
+    The operator's choice on the table wins. Otherwise the matching-rule library can
+    say "leave it alone" (`on_existing="skip"`) for tables whose target values belong
+    to the new version (ir_config_parameter); otherwise the table type's default.
     """
     from defaults_library.matching_rules import library
+    from src.services.migration_service import ON_MATCH
+    from src.services.table_types import default_on_match, effective_type
 
-    rule = library.find_rule(target_table)
-    return not (rule and rule.on_existing == "skip")
+    if mapping.on_match in ON_MATCH:
+        return mapping.on_match
+    rule = library.find_rule(mapping.target_table)
+    if rule and rule.on_existing == "skip":
+        return "keep_target"
+    return default_on_match(
+        effective_type(mapping.target_table, mapping.table_type, mapping.skip)
+    )
 
 
 async def build_column_mapping(
@@ -151,6 +163,8 @@ async def migrate_mapped_table(
     target_db,
     dry_run: bool = False,
     write_log: bool = True,
+    deferred_parents: Optional[set] = None,
+    fk_cache: Optional[dict] = None,
 ) -> TableResult:
     """Migrate a single mapped table. Never raises - failures land in the result.
 
@@ -163,8 +177,11 @@ async def migrate_mapped_table(
     res = TableResult(table=mapping.target_table, source_table=mapping.source_table)
     started = time.time()
 
-    if mapping.skip:
-        res.skipped_reason = "marked as skipped"
+    from src.services.table_types import NEVER_MIGRATED, TYPE_LABELS, effective_type
+
+    kind = effective_type(mapping.target_table, mapping.table_type, mapping.skip)
+    if kind in NEVER_MIGRATED:
+        res.skipped_reason = TYPE_LABELS.get(kind, kind)
         return res
     if not mapping.source_table:
         res.skipped_reason = "no source table mapped"
@@ -234,10 +251,10 @@ async def migrate_mapped_table(
             related_defs=built.get("related_defs"),
             id_mapping=mapping.id_mapping or {},
             matching_columns=matching_columns,
-            # Some tables must not have the template's row overwritten by the source's:
-            # ir_config_parameter's value and ir_model_data's external ids belong to the
-            # new version. The library rule carries that decision per table.
-            update_existing=_update_existing(mapping.target_table),
+            # overwrite / fill_empty / keep_target - see on_match_for.
+            on_match=on_match_for(mapping),
+            deferred_parents=deferred_parents,
+            fk_cache=fk_cache,
             dry_run=dry_run,
             source_version=project.source_version,
             target_version=project.target_version,
@@ -275,12 +292,40 @@ async def migrate_mapped_table(
                 "as records the template already has"
             )
         res.warnings += list(stats.transform_notes)
+        res.pending_fks = list(stats.pending_fks)
+        res.on_match = stats.on_match
+        if stats.fk_translated:
+            res.warnings.append(
+                "links translated to the target's ids: "
+                + ", ".join(f"{c} ({n})" for c, n in sorted(stats.fk_translated.items()))
+            )
+        for col, n in sorted(stats.fk_missing.items()):
+            res.warnings.append(
+                f"{n} value(s) of {col} point at a record that is not in the target - "
+                "left empty (on matched rows: the target's value kept). Migrate that "
+                "table first, or it was deleted in the source"
+            )
+        for col, n in sorted(stats.fk_rows_dropped.items()):
+            res.warnings.append(
+                f"{n} new row(s) NOT written: {col} is required and its record is not "
+                "in the target"
+            )
+        if stats.fk_deferred:
+            res.warnings.append(
+                "filled once their table is loaded: "
+                + ", ".join(f"{c} ({n})" for c, n in sorted(stats.fk_deferred.items()))
+            )
+        if stats.on_match != "overwrite" and stats.to_update:
+            res.warnings.append(
+                f"{stats.to_update} matched row(s): "
+                + ("only empty columns were filled" if stats.on_match == "fill_empty"
+                   else "the target's values were kept (only linked)")
+            )
         if stats.constraints_not_valid:
             res.warnings.append(
-                "kept as NOT VALID until the ids are repaired: "
-                + ", ".join(stats.constraints_not_valid)
-                + " - some rows still point at records not migrated yet; the full run "
-                "repairs the ids and validates these constraints at the end"
+                "kept as NOT VALID: " + ", ".join(stats.constraints_not_valid)
+                + " - rows the target already had do not satisfy them; validated again "
+                "at the end of the run"
             )
         for lost in stats.constraints_lost:
             res.warnings.append(f"FOREIGN KEY COULD NOT BE RE-ADDED: {lost}")

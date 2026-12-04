@@ -25,18 +25,19 @@
         </div>
     </div>
 
-    <!-- Migration Stages -->
+    <!-- Three steps. Prepare is part of creating the target; table types replace
+         "skip system tables"; the migration runs in stages. See MIGRATION_PLAN.md. -->
     <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-8">
-        <h2 class="text-lg font-semibold mb-4">Migration Stages</h2>
-        
-        <!-- Stage 0: Setup - Create Target Database -->
+        <h2 class="text-lg font-semibold mb-4">Migration</h2>
+
+        <!-- 1: Target database -->
         <div id="stage-setup" class="mb-6 pb-6 border-b border-slate-200">
             <div class="flex items-start gap-4">
-                <div class="stage-number w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold flex-shrink-0">0</div>
+                <div class="stage-number w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold flex-shrink-0">1</div>
                 <div class="flex-1">
-                    <h3 class="font-semibold text-slate-900">Setup: Create Target Database</h3>
-                    <p class="text-slate-600 text-sm">Create target database from template (will drop if exists)</p>
-                    
+                    <h3 class="font-semibold text-slate-900">Target database</h3>
+                    <p class="text-slate-600 text-sm">A fresh copy of the template, ready to migrate into</p>
+
                     <div id="stage-setup-content" class="mt-3">
                         <div class="bg-amber-50 border border-amber-200 p-4 rounded-lg">
                             <!-- Progress -->
@@ -77,18 +78,13 @@
                             </div>
                             
                             <p class="text-amber-800 text-sm" id="setup-message">
-                                Target database <strong>{{ project.target_db }}</strong> will be created.
-                                {% if project.template_db %}
-                                Using template: <strong>{{ project.template_db }}</strong>
-                                {% endif %}
+                                <strong>{{ project.target_db }}</strong> is created as a copy of
+                                <strong>{{ project.template_db or 'an empty database' }}</strong>.
+                                Recreating it drops everything migrated so far.
                             </p>
-                            <p class="text-red-600 text-xs mt-1 font-medium">
-                                ⚠️ WARNING: If database already exists, it will be DROPPED and recreated!
-                            </p>
-                            
                             <div class="mt-3 flex gap-2">
                                 <button onclick="createTargetDatabase()" id="create-db-btn" class="px-3 py-1.5 bg-indigo-600 text-white text-sm rounded hover:bg-indigo-700">
-                                    Create / Recreate Database
+                                    Create / Recreate target
                                 </button>
                             </div>
                         </div>
@@ -97,186 +93,73 @@
             </div>
         </div>
 
-        <!-- Stage 1: Map Tables -->
-        <!-- Mandatory, not optional: Prepare computes the migration order from the
-             mapped tables and refuses to run with none, so this belongs in the stage
-             list rather than in Quick Links at the bottom of the page. -->
+        <!-- 2: Map tables -->
         <div id="stage-map" class="mb-6 pb-6 border-b border-slate-200">
-            <div class="flex items-start gap-4">
-                <div class="stage-number w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold flex-shrink-0">1</div>
-                <div class="flex-1">
-                    <h3 class="font-semibold text-slate-900">Map Tables</h3>
-                    <p class="text-slate-600 text-sm">Match each target table to the source table it is migrated from</p>
-
-                    <div id="stage-map-content" class="mt-3">
-                        <div class="bg-slate-50 p-4 rounded-lg">
-                            <p class="text-sm text-slate-600 mb-3">
-                                Compares the source and target catalogs, then matches tables by name.
-                                Nothing is written to either database - the mappings live in the tool.
-                            </p>
-                            <div id="map-counts" class="mb-3 text-sm text-slate-600">Checking mappings...</div>
-                            <div class="flex gap-2 flex-wrap">
-                                <button onclick="loadBothCatalogs()" id="load-both-btn" class="px-3 py-1.5 bg-indigo-600 text-white text-sm rounded hover:bg-indigo-700">
-                                    Map Sync Tables
-                                </button>
-                                <button onclick="autoMapTables()" id="auto-map-btn" class="px-3 py-1.5 bg-white text-slate-700 border border-slate-300 text-sm rounded hover:bg-slate-50">
-                                    Auto Map All
-                                </button>
-                                <a href="/projects/{{ project.id }}/tables" class="px-3 py-1.5 bg-white text-slate-700 border border-slate-300 text-sm rounded hover:bg-slate-50">
-                                    Review Mappings
-                                </a>
-                            </div>
-                            <div id="map-error" class="hidden mt-3 bg-red-50 border border-red-200 rounded p-3">
-                                <div class="text-red-700 text-sm font-medium">Error</div>
-                                <div id="map-error-message" class="text-red-600 font-mono text-xs mt-1 whitespace-pre-wrap"></div>
-                            </div>
-                            <div id="map-success" class="hidden mt-3 bg-green-50 border border-green-200 rounded p-3">
-                                <div class="text-green-700 text-sm font-medium">Success</div>
-                                <div id="map-success-message" class="text-green-600 text-sm mt-1"></div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <!-- Stage 2: Prepare Database -->
-        <div id="stage-prepare" class="mb-6 pb-6 border-b border-slate-200">
             <div class="flex items-start gap-4">
                 <div class="stage-number w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold flex-shrink-0">2</div>
                 <div class="flex-1">
-                    <h3 class="font-semibold text-slate-900">Prepare Database</h3>
-                    <p class="text-slate-600 text-sm">Add x_legacy_id tracking and compute the migration order</p>
-                    
-                    <div id="stage-prepare-content" class="mt-3">
-                        <div class="bg-slate-50 p-4 rounded-lg">
-                            <p class="text-sm text-slate-600 mb-3">
-                                Adds x_legacy_id tracking to the target and computes the FK-safe migration
-                                order. No rows are moved and no IDs are changed.
-                            </p>
-                            <div id="eligible-tables" class="mb-3 text-sm text-slate-600"></div>
-                            <div class="flex gap-2">
-                                <button onclick="prepareDatabase(true)" class="px-3 py-1.5 bg-white text-slate-700 border border-slate-300 text-sm rounded hover:bg-slate-50">
-                                    Dry Run
-                                </button>
-                                <button onclick="prepareDatabase(false)" class="px-3 py-1.5 bg-purple-600 text-white text-sm rounded hover:bg-purple-700">
-                                    Prepare Database
-                                </button>
-                            </div>
-                            <!-- Progress -->
-                            <div id="prepare-progress" class="mt-3 hidden">
-                                <div class="flex justify-between text-xs text-slate-600 mb-1">
-                                    <span id="prepare-progress-label">Starting...</span>
-                                    <span id="prepare-progress-percent">0%</span>
-                                </div>
-                                <div class="w-full bg-slate-200 rounded-full h-2">
-                                    <div id="prepare-progress-bar" class="bg-purple-600 h-2 rounded-full transition-all duration-300" style="width: 0%"></div>
-                                </div>
-                            </div>
-                            <!-- Log area -->
-                            <div id="prepare-log" class="hidden mt-3 bg-white border border-slate-200 rounded p-3 font-mono text-xs text-slate-700 max-h-32 overflow-y-auto">
-                            </div>
-                            <!-- Error/Success messages -->
-                            <div id="prepare-error" class="hidden mt-3 bg-red-50 border border-red-200 rounded p-3">
-                                <div class="text-red-700 text-sm font-medium">Error</div>
-                                <div id="prepare-error-message" class="text-red-600 text-sm font-mono text-xs mt-1"></div>
-                            </div>
-                            <div id="prepare-success" class="hidden mt-3 bg-green-50 border border-green-200 rounded p-3">
-                                <div class="text-green-700 text-sm font-medium">Success</div>
-                                <div id="prepare-success-message" class="text-green-600 text-sm mt-1"></div>
-                            </div>
+                    <h3 class="font-semibold text-slate-900">Map tables</h3>
+                    <p class="text-slate-600 text-sm">Pair each target table with its source table and decide what kind of table it is</p>
+
+                    <div class="mt-3 bg-slate-50 p-4 rounded-lg">
+                        <p class="text-sm text-slate-600 mb-3">
+                            Compares the two catalogs, pairs tables and columns by name, and gives every
+                            table a type: <b>system</b>, <b>wizard</b> and <b>lookup</b> tables are not
+                            migrated; the rest get a stage. Choices you made are kept. Nothing is
+                            written to either database.
+                        </p>
+                        <div id="map-counts" class="mb-3 text-sm text-slate-600">Checking mappings...</div>
+                        <div class="flex gap-2 flex-wrap">
+                            <button onclick="mapTables()" id="map-btn" class="px-3 py-1.5 bg-indigo-600 text-white text-sm rounded hover:bg-indigo-700">
+                                Map tables
+                            </button>
+                            <a href="/projects/{{ project.id }}/tables" class="px-3 py-1.5 bg-white text-slate-700 border border-slate-300 text-sm rounded hover:bg-slate-50">
+                                Review tables
+                            </a>
+                        </div>
+                        <div id="map-error" class="hidden mt-3 bg-red-50 border border-red-200 rounded p-3">
+                            <div class="text-red-700 text-sm font-medium">Error</div>
+                            <div id="map-error-message" class="text-red-600 font-mono text-xs mt-1 whitespace-pre-wrap"></div>
+                        </div>
+                        <div id="map-success" class="hidden mt-3 bg-green-50 border border-green-200 rounded p-3">
+                            <div id="map-success-message" class="text-green-700 text-sm"></div>
                         </div>
                     </div>
                 </div>
             </div>
         </div>
 
-        <!-- Stage 3: Migrate Data -->
-        <div id="stage-migrate" class="mb-6 pb-6 border-b border-slate-200">
+        <!-- 3: Migrate, stage by stage -->
+        <div id="stage-migrate">
             <div class="flex items-start gap-4">
                 <div class="stage-number w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold flex-shrink-0">3</div>
                 <div class="flex-1">
-                    <h3 class="font-semibold text-slate-900">Migrate Data</h3>
-                    <p class="text-slate-600 text-sm">Transfer data from source to target</p>
-                    
-                    <div id="stage-migrate-content" class="mt-3">
-                        <div class="bg-slate-50 p-4 rounded-lg">
-                            <p class="text-sm text-slate-600 mb-3">
-                                Loads every mapped table (parents first where the schema allows),
-                                then repairs foreign keys from each table's x_legacy_id map.
-                            </p>
-                            <div class="flex gap-2">
-                                <button onclick="startMigration(true)" class="px-3 py-1.5 bg-white text-slate-700 border border-slate-300 text-sm rounded hover:bg-slate-50">
-                                    Dry Run
-                                </button>
-                                <button id="migrate-btn" onclick="startMigration(false)" class="px-3 py-1.5 bg-green-600 text-white text-sm rounded hover:bg-green-700">
-                                    Start Migration
-                                </button>
-                            </div>
-                            <!-- Progress -->
-                            <div id="migrate-progress" class="mt-3 hidden">
-                                <div class="flex justify-between text-xs text-slate-600 mb-1">
-                                    <span id="migrate-progress-label">Starting...</span>
-                                    <span id="migrate-progress-percent">0%</span>
-                                </div>
-                                <div class="w-full bg-slate-200 rounded-full h-2">
-                                    <div id="migrate-progress-bar2" class="bg-green-600 h-2 rounded-full transition-all duration-300" style="width: 0%"></div>
-                                </div>
-                            </div>
-                            <!-- Summary -->
-                            <div id="migrate-success" class="hidden mt-3 bg-green-50 border border-green-200 rounded p-3">
-                                <div class="text-green-700 text-sm font-medium">Finished</div>
-                                <div id="migrate-success-message" class="text-green-700 text-sm mt-1"></div>
-                                <div id="migrate-summary" class="mt-2 text-xs text-slate-600"></div>
-                            </div>
-                            <!-- Log area -->
-                            <div id="migrate-log" class="hidden mt-3 bg-white border border-slate-200 rounded p-3 font-mono text-xs text-slate-700 max-h-32 overflow-y-auto">
-                            </div>
-                            <!-- Error message -->
-                            <div id="migrate-error" class="hidden mt-3 bg-red-50 border border-red-200 rounded p-3">
-                                <div class="text-red-700 text-sm font-medium">Error</div>
-                                <div id="migrate-error-message" class="text-red-600 text-sm font-mono text-xs mt-1"></div>
-                            </div>
-                        </div>
-                    </div>
-                    
-                    <div id="stage-migrate-progress" class="mt-3 hidden">
-                        <div class="bg-blue-50 p-3 rounded-lg">
-                            <p class="text-blue-800 text-sm font-medium">Migrating...</p>
-                            <div class="mt-2 w-full bg-blue-200 rounded-full h-2">
-                                <div id="migrate-progress-bar" class="bg-blue-600 h-2 rounded-full transition-all" style="width: 0%"></div>
-                            </div>
-                            <p id="migrate-progress-text" class="text-xs text-blue-700 mt-1">0 / 0 tables</p>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
+                    <h3 class="font-semibold text-slate-900">Migrate, stage by stage</h3>
+                    <p class="text-slate-600 text-sm">
+                        Each stage is one transaction: it is kept whole or not at all, and can be run
+                        again. Dry run first, check, then run. Run the stages in order.
+                    </p>
 
-        <!-- Stage 3: Complete -->
-        <!-- Stage 4: Complete -->
-        <div id="stage-complete" class="opacity-50">
-            <div class="flex items-start gap-4">
-                <div class="stage-number w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold flex-shrink-0">4</div>
-                <div class="flex-1">
-                    <h3 class="font-semibold text-slate-900">Complete</h3>
-                    <p class="text-slate-600 text-sm">Migration finished</p>
-                    
-                    <div id="stage-complete-content" class="mt-3 hidden">
-                        <div class="bg-green-50 border border-green-200 p-4 rounded-lg">
-                            <div class="flex items-center gap-2 text-green-700 mb-2">
-                                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-                                <span class="font-medium">Migration completed!</span>
-                            </div>
-                            <div class="flex gap-2 mt-3">
-                                <a href="/projects/{{ project.id }}/tables" class="px-3 py-1.5 bg-white text-green-700 border border-green-300 text-sm rounded hover:bg-green-50">
-                                    View Tables
-                                </a>
-                                <button onclick="resetWorkflow()" class="px-3 py-1.5 text-slate-600 text-sm hover:bg-slate-100 rounded">
-                                    Reset
-                                </button>
-                            </div>
+                    <div id="stages-panel" class="mt-3 space-y-3 text-sm text-slate-600">Loading stages...</div>
+
+                    <!-- Shared progress / result of the last stage run -->
+                    <div id="migrate-progress" class="mt-3 hidden">
+                        <div class="flex justify-between text-xs text-slate-600 mb-1">
+                            <span id="migrate-progress-label">Starting...</span>
+                            <span id="migrate-progress-percent">0%</span>
                         </div>
+                        <div class="w-full bg-slate-200 rounded-full h-2">
+                            <div id="migrate-progress-bar2" class="bg-green-600 h-2 rounded-full transition-all duration-300" style="width: 0%"></div>
+                        </div>
+                    </div>
+                    <div id="migrate-success" class="hidden mt-3 bg-green-50 border border-green-200 rounded p-3">
+                        <div id="migrate-success-message" class="text-green-700 text-sm font-medium"></div>
+                        <div id="migrate-summary" class="mt-2 text-xs text-slate-600"></div>
+                    </div>
+                    <div id="migrate-log" class="hidden mt-3 bg-white border border-slate-200 rounded p-3 font-mono text-xs text-slate-700 max-h-48 overflow-y-auto"></div>
+                    <div id="migrate-error" class="hidden mt-3 bg-red-50 border border-red-200 rounded p-3">
+                        <div class="text-red-700 text-sm font-medium">Error</div>
+                        <div id="migrate-error-message" class="text-red-600 text-sm font-mono text-xs mt-1 whitespace-pre-wrap"></div>
                     </div>
                 </div>
             </div>
@@ -366,54 +249,83 @@
 document.addEventListener('DOMContentLoaded', loadProjectStatus);
 
 async function loadProjectStatus() {
+    await Promise.all([loadMapCounts(), loadStages()]);
+}
+
+async function loadMapCounts() {
+    const counts = document.getElementById('map-counts');
     try {
-        // Check database existence
-        const connResponse = await fetch('/api/projects/{{ project.id }}/test-connections');
-        const connData = await connResponse.json();
-        
-        // Get workflow status
-        const wfResponse = await fetch('/api/workflow/projects/{{ project.id }}/status');
-        const wfData = await wfResponse.json();
-        
-        // Get eligible tables
-        const eligibleResponse = await fetch('/api/mappings/projects/{{ project.id }}/tables');
-        const eligibleData = await eligibleResponse.json();
-        const eligibleTables = (eligibleData.tables || []).filter(t => t.source_table && !t.skip);
-        
-        updateUI(connData, wfData, eligibleTables);
+        const d = await (await fetch('/api/mappings/projects/{{ project.id }}/tables')).json();
+        const tables = d.tables || [];
+        const withSource = tables.filter(t => t.source_table).length;
+        if (!tables.length) {
+            counts.innerHTML = '<span class="text-amber-700">No tables yet - press <b>Map tables</b>.</span>';
+            showStage('stage-map', 'active');
+        } else {
+            counts.innerHTML = `<b>${tables.length}</b> target tables, <b>${withSource}</b> paired with a source table.`;
+            showStage('stage-map', 'done');
+        }
     } catch (e) {
-        console.error('Failed to load status:', e);
+        counts.textContent = 'Could not read the mappings: ' + e.message;
     }
 }
 
-function updateUI(connData, wfData, eligibleTables) {
-    const mapped = eligibleTables || [];
+const TYPE_BADGE = {
+    foundation: 'bg-indigo-100 text-indigo-700', config: 'bg-amber-100 text-amber-800',
+    data: 'bg-sky-100 text-sky-800', link: 'bg-slate-200 text-slate-700',
+};
+const ON_MATCH_LABEL = {overwrite: 'overwrite', fill_empty: 'fill empty', keep_target: 'keep target'};
 
-    // Stage 1 - Map Tables. Prepare derives the migration order from these, so with
-    // none mapped it can only fail; say so here instead of letting the operator find
-    // out from "No tables mapped to a source table" two stages later.
-    const counts = document.getElementById('map-counts');
-    if (mapped.length) {
-        const list = mapped.slice(0, 5).map(t => t.target_table).join(', ');
-        counts.innerHTML = `<b>${mapped.length}</b> table(s) mapped to a source table: ${list}` +
-            (mapped.length > 5 ? ', ...' : '');
-        showStage('stage-map', 'done');
-    } else {
-        counts.innerHTML = '<span class="text-amber-700">No tables mapped yet. ' +
-            'Run <b>Map Sync Tables</b>, then <b>Auto Map All</b>, before preparing.</span>';
-        showStage('stage-map', 'active');
+async function loadStages() {
+    const panel = document.getElementById('stages-panel');
+    let d;
+    try {
+        d = await (await fetch('/api/stages/projects/{{ project.id }}')).json();
+    } catch (e) {
+        panel.textContent = 'Could not read the stages: ' + e.message;
+        return;
     }
-
-    // Stage 2 - Prepare. Disabled until stage 1 has produced something to order.
-    const list = mapped.slice(0, 5).map(t => t.target_table).join(', ');
-    document.getElementById('eligible-tables').textContent =
-        mapped.length + ' tables ready' + (mapped.length ? ': ' + list : '');
-    document.querySelectorAll('#stage-prepare button').forEach(btn => {
-        btn.disabled = mapped.length === 0;
-        btn.classList.toggle('opacity-50', mapped.length === 0);
-        btn.classList.toggle('cursor-not-allowed', mapped.length === 0);
-        btn.title = mapped.length === 0 ? 'Map tables first (stage 1)' : '';
-    });
+    if (d.error) {
+        panel.innerHTML = `<div class="text-amber-700">${escapeHtml(d.error)} - create the target first (step 1).</div>`;
+        return;
+    }
+    let html = '';
+    if (d.unclassified) {
+        html += `<div class="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-800">
+            ${d.unclassified} table(s) have no type yet - press <b>Map tables</b> (step 2) so they
+            land in the right stage.</div>`;
+    }
+    for (const st of d.stages) {
+        const n = st.tables.length;
+        const done = n && st.loaded === n;
+        const rows = st.tables.map(t => `<tr class="border-t border-slate-100">
+            <td class="py-1 pr-3 font-mono text-xs"><a class="hover:underline" href="/projects/{{ project.id }}/tables/${encodeURIComponent(t.table)}/edit">${escapeHtml(t.table)}</a></td>
+            <td class="py-1 pr-3"><span class="px-1.5 py-0.5 rounded text-xs ${TYPE_BADGE[t.type] || ''}">${t.type}</span></td>
+            <td class="py-1 pr-3 text-xs text-slate-500">${t.type === 'data' || t.type === 'link' ? '' : (ON_MATCH_LABEL[t.on_match] || t.on_match)}</td>
+            <td class="py-1 text-xs">${t.loaded ? '<span class="text-green-700">✓ migrated rows</span>' : '<span class="text-slate-400">-</span>'}</td>
+        </tr>`).join('');
+        html += `<div class="border ${done ? 'border-green-200 bg-green-50/40' : 'border-slate-200'} rounded-lg p-3">
+            <div class="flex items-start justify-between gap-3">
+                <div>
+                    <div class="font-medium text-slate-900">Stage ${st.stage} · ${escapeHtml(st.name)}
+                        <span class="ml-2 text-xs font-normal ${done ? 'text-green-700' : 'text-slate-500'}">
+                            ${n ? `${st.loaded}/${n} tables hold migrated rows` : 'no tables'}</span></div>
+                    <div class="text-xs text-slate-500 mt-0.5">${escapeHtml(st.description)}</div>
+                </div>
+                <div class="flex gap-2 flex-shrink-0">
+                    <button ${n ? '' : 'disabled'} onclick="runStage(${st.stage}, true, this)" class="px-3 py-1.5 bg-white text-slate-700 border border-slate-300 text-sm rounded hover:bg-slate-50 disabled:opacity-50">Dry run</button>
+                    <button ${n ? '' : 'disabled'} onclick="runStage(${st.stage}, false, this)" class="px-3 py-1.5 bg-green-600 text-white text-sm rounded hover:bg-green-700 disabled:opacity-50">Run stage ${st.stage}</button>
+                </div>
+            </div>
+            ${n ? `<details class="mt-2"><summary class="text-xs text-slate-600 cursor-pointer">${n} table(s), in load order</summary>
+                <table class="mt-2 w-full">${rows}</table></details>` : ''}
+        </div>`;
+    }
+    const nm = Object.entries(d.not_migrated || {}).map(([k, v]) => `${k} ${v}`).join(' · ');
+    html += `<div class="text-xs text-slate-500">Not migrated: ${nm || 'none'}
+        · <a class="underline" href="/projects/{{ project.id }}/tables">change a table's type</a>`
+        + (d.links_waiting ? ` · ${d.links_waiting} link(s) wait for a later stage` : '') + `</div>`;
+    panel.innerHTML = html;
 }
 
 function showMapResult(message, isError) {
@@ -424,46 +336,35 @@ function showMapResult(message, isError) {
     document.getElementById(isError ? 'map-error-message' : 'map-success-message').textContent = message;
 }
 
-async function runMapStep(btnId, url, label, describe) {
-    const btn = document.getElementById(btnId);
-    const original = btn.textContent;
+// One button for what used to be three (Map Sync Tables, Auto Map All, Skip system
+// tables): compare the catalogs, pair by name, give every table a type. Each part
+// keeps the operator's earlier choices.
+async function mapTables() {
+    const btn = document.getElementById('map-btn');
     btn.disabled = true;
-    btn.textContent = label;
+    const parts = [];
+    const call = async (label, url) => {
+        btn.textContent = label;
+        const d = await (await fetch(url, {method: 'POST'})).json();
+        if (d.error) throw new Error(d.error);
+        return d;
+    };
     try {
-        const r = await fetch(url, {method: 'POST'});
-        const d = await r.json();
-        if (d.error) {
-            showMapResult(d.error, true);
-        } else {
-            showMapResult(describe(d), false);
-            await loadProjectStatus();   // refresh counts and re-gate Prepare
-        }
+        const sync = await call('Comparing catalogs...', '/api/projects/{{ project.id }}/tables/load-both');
+        parts.push(`${sync.total_mappings} tables, ${sync.with_source} with a source table`
+                   + (sync.mappings_created ? ` (${sync.mappings_created} new)` : ''));
+        const auto = await call('Pairing by name...', '/api/projects/{{ project.id }}/tables/auto-map');
+        parts.push(`${auto.tables_matched || 0} paired, ${auto.columns_mapped || 0} columns`);
+        const cls = await call('Deciding table types...', '/api/stages/projects/{{ project.id }}/classify');
+        parts.push('types: ' + Object.entries(cls.counts || {}).map(([k, v]) => `${k} ${v}`).join(', '));
+        showMapResult(parts.join(' · '), false);
     } catch (e) {
-        showMapResult(String(e), true);
+        showMapResult((parts.length ? parts.join(' · ') + ' - then: ' : '') + e.message, true);
     } finally {
         btn.disabled = false;
-        btn.textContent = original;
+        btn.textContent = 'Map tables';
+        await loadProjectStatus();
     }
-}
-
-function loadBothCatalogs() {
-    return runMapStep('load-both-btn', '/api/projects/{{ project.id }}/tables/load-both',
-        'Comparing...',
-        d => {
-            // A re-sync creates nothing once it is in step with the target, so the
-            // delta alone reads as a failure. Lead with the resulting state.
-            const delta = (d.mappings_created || d.columns_added)
-                ? `Added ${d.mappings_created || 0} table(s) and ${d.columns_added || 0} column(s).`
-                : `Already in step with the target - nothing new to add.`;
-            return `${delta} ${d.total_mappings} table(s) mapped, `
-                 + `${d.with_source} with a source table, ${d.skipped} skipped.`;
-        });
-}
-
-function autoMapTables() {
-    return runMapStep('auto-map-btn', '/api/projects/{{ project.id }}/tables/auto-map',
-        'Matching...',
-        d => `${d.tables_matched || 0} table(s) matched, ${d.columns_mapped || 0} column(s) mapped.`);
 }
 
 function showStage(stageId, state) {
@@ -539,7 +440,7 @@ async function createTargetDatabase() {
     });
 
     btn.disabled = false;
-    btn.textContent = 'Create / Recreate Database';
+    btn.textContent = 'Create / Recreate target';
     bar.className = `${r.ok ? 'bg-green-600' : 'bg-red-600'} h-2 rounded-full transition-all duration-300`;
 
     if (r.ok) {
@@ -571,101 +472,32 @@ function notify(title, body) {
     } catch (e) { /* notifications are a bonus, never a failure path */ }
 }
 
-async function prepareDatabase(dryRun) {
-    const btn = event.target;
-    const originalText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = dryRun ? 'Analyzing...' : 'Preparing...';
-
-    const logEl = document.getElementById('prepare-log');
-    logEl.classList.remove('hidden');
-    logEl.innerHTML = '';
-    const log = (msg) => {
-        logEl.innerHTML += `<div class="text-slate-600">[${new Date().toLocaleTimeString()}] ${msg}</div>`;
-        logEl.scrollTop = logEl.scrollHeight;
-    };
-
-    const okBox = document.getElementById('prepare-success');
-    const errBox = document.getElementById('prepare-error');
-    const bar = document.getElementById('prepare-progress-bar');
-    okBox.classList.add('hidden');
-    errBox.classList.add('hidden');
-    document.getElementById('prepare-progress').classList.remove('hidden');
-    bar.className = 'bg-purple-600 h-2 rounded-full transition-all duration-300';
-    bar.style.width = '0%';
-
-    const setProgress = (pct, msg) => {
-        bar.style.width = `${pct}%`;
-        document.getElementById('prepare-progress-percent').textContent = `${pct}%`;
-        document.getElementById('prepare-progress-label').textContent = msg || '';
-    };
-
-    const r = await trackOperation(
-        `/api/workflow/projects/{{ project.id }}/prepare?dry_run=${dryRun}`,
-        {onLog: log, onProgress: setProgress}
-    );
-
-    btn.disabled = false;
-    btn.textContent = originalText;
-    bar.className = `${r.ok ? 'bg-green-600' : 'bg-red-600'} h-2 rounded-full transition-all duration-300`;
-
-    if (r.ok) {
-        setProgress(100, 'Done');
-        const order = (r.result && r.result.migration_order) || [];
-        const cycles = (r.result && r.result.circular_dependencies) || [];
-        if (order.length) {
-            // Parents first: a child's FKs are remapped from its parent's
-            // x_legacy_id map, which has to exist before the child is loaded.
-            log(`Migration order (parents first): ${order.join(' → ')}`);
-        }
-        for (const cycle of cycles) {
-            log(`Circular FKs: ${cycle.join(' ↔ ')} — needs a second remap pass after loading`);
-        }
-        if (dryRun) log('Dry run — nothing was written.');
-        document.getElementById('prepare-success-message').textContent = r.message ||
-            (dryRun ? 'Dry run complete.' : 'Database prepared.');
-        okBox.classList.remove('hidden');
-        notify(dryRun ? 'Dry run complete' : 'Database prepared', r.message || '');
-        setTimeout(() => loadProjectStatus(), 300);
-    } else {
-        log('ERROR: ' + r.message);
-        document.getElementById('prepare-error-message').textContent = r.message;
-        errBox.classList.remove('hidden');
-        notify('Prepare failed', r.message);
-    }
-}
-
-
-async function startMigration(dryRun = false) {
+async function runStage(stage, dryRun, btn) {
     if (!dryRun) {
         const ok = await uiConfirm({
-            title: 'Start the migration?',
-            message: 'This writes data into the TARGET database.',
-            detail: '1. loads every mapped table from the source\n'
-                  + '2. repairs foreign keys from each table\'s x_legacy_id map\n\n'
-                  + 'There is no transaction around this - a failure part way through '
-                  + 'leaves the rows already written in place. Make sure you can '
-                  + 'recreate the target from its template.',
-            confirmLabel: 'Start Migration',
-            tone: 'danger',
+            title: `Run stage ${stage}?`,
+            message: 'This writes into the TARGET database.',
+            detail: 'One transaction: if the run stops, nothing of it is kept. A table that '
+                  + 'fails is undone on its own and the others carry on. Running the stage '
+                  + 'again updates the same rows instead of duplicating them.',
+            confirmLabel: `Run stage ${stage}`,
+            tone: 'warning',
         });
         if (!ok) return;
     }
-
-    const btn = document.getElementById('migrate-btn');
+    const buttons = document.querySelectorAll('#stages-panel button');
+    buttons.forEach(b => b.disabled = true);
     const originalText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = dryRun ? 'Analyzing...' : 'Migrating...';
+    btn.textContent = dryRun ? 'Checking...' : 'Running...';
 
     const logEl = document.getElementById('migrate-log');
     logEl.classList.remove('hidden');
     logEl.innerHTML = '';
     const log = (msg, status) => {
         const colour = status === 'error' ? 'text-red-600' : 'text-slate-600';
-        logEl.innerHTML += `<div class="${colour}">[${new Date().toLocaleTimeString()}] ${msg}</div>`;
+        logEl.innerHTML += `<div class="${colour}">[${new Date().toLocaleTimeString()}] ${escapeHtml(msg)}</div>`;
         logEl.scrollTop = logEl.scrollHeight;
     };
-
     const okBox = document.getElementById('migrate-success');
     const errBox = document.getElementById('migrate-error');
     const bar = document.getElementById('migrate-progress-bar2');
@@ -674,7 +506,6 @@ async function startMigration(dryRun = false) {
     document.getElementById('migrate-progress').classList.remove('hidden');
     bar.className = 'bg-green-600 h-2 rounded-full transition-all duration-300';
     bar.style.width = '0%';
-
     const setProgress = (pct, msg) => {
         bar.style.width = `${pct}%`;
         document.getElementById('migrate-progress-percent').textContent = `${pct}%`;
@@ -682,83 +513,49 @@ async function startMigration(dryRun = false) {
     };
 
     const r = await trackOperation(
-        `/api/workflow/projects/{{ project.id }}/start-migration?dry_run=${dryRun}`,
+        `/api/workflow/projects/{{ project.id }}/start-migration?dry_run=${dryRun}&stage=${stage}`,
         {onLog: log, onProgress: setProgress}
     );
 
-    btn.disabled = false;
     btn.textContent = originalText;
+    buttons.forEach(b => b.disabled = false);
     bar.className = `${r.ok ? 'bg-green-600' : 'bg-red-600'} h-2 rounded-full transition-all duration-300`;
 
     if (!r.ok) {
         log('ERROR: ' + r.message, 'error');
         document.getElementById('migrate-error-message').textContent = r.message;
         errBox.classList.remove('hidden');
-        notify('Migration failed', r.message);
+        notify(`Stage ${stage} failed`, r.message);
         return;
     }
 
     setProgress(100, 'Done');
     const d = r.result || {};
-    document.getElementById('migrate-success-message').textContent = r.message || 'Migration complete.';
-
-    // Failures and orphaned FK references are the things worth acting on, so
-    // surface them rather than burying them in a row count.
-    let html = `<div>Loaded <b>${d.tables_loaded || 0}</b> tables ·
-        inserted <b>${d.rows_inserted || 0}</b> · updated <b>${d.rows_updated || 0}</b> ·
-        FK values repaired <b>${d.fks_rewritten || 0}</b></div>`;
-    if (d.tables_skipped) html += `<div>Skipped ${d.tables_skipped} table(s).</div>`;
+    document.getElementById('migrate-success-message').textContent =
+        (dryRun ? `Dry run of stage ${stage} - nothing was written. ` : '') + (r.message || '');
+    let html = `<div>${dryRun ? 'Would load' : 'Loaded'} <b>${d.tables_loaded || 0}</b> tables ·
+        inserted <b>${d.rows_inserted || 0}</b> · updated <b>${d.rows_updated || 0}</b>
+        ${dryRun ? '' : `· links filled after loading <b>${d.fks_rewritten || 0}</b>`}</div>`;
+    if (dryRun) {
+        // A dry run counts what it would write; the per-table warnings say what it would
+        // translate, leave empty, or not write.
+        html = html.replace('inserted', 'insert').replace('updated', 'update');
+    }
+    if (d.pending_saved) html += `<div>${d.pending_saved} link(s) wait for a later stage.</div>`;
     if (d.unmapped_fk_rows) {
-        html += `<div class="text-amber-700 mt-1">${d.unmapped_fk_rows} row(s) point at a parent
-            that was never migrated — those FKs could not be repaired.</div>`;
+        html += `<div class="text-amber-700 mt-1">${d.unmapped_fk_rows} link(s) point at a record
+            that is not in the target - left empty.</div>`;
+    }
+    if ((d.constraints_still_invalid || []).length) {
+        html += `<div class="text-amber-700 mt-1">${d.constraints_still_invalid.length} constraint(s)
+            still not satisfied: ${escapeHtml(d.constraints_still_invalid.slice(0, 3).join('; '))}</div>`;
     }
     if ((d.warned || []).length) html += renderWarnings(d.warned);
     if ((d.failed || []).length) html += renderFailures(d.failed);
     document.getElementById('migrate-summary').innerHTML = html;
     okBox.classList.remove('hidden');
-    notify(dryRun ? 'Dry run complete' : 'Migration complete', r.message || '');
+    notify(dryRun ? `Dry run of stage ${stage} complete` : `Stage ${stage} complete`, r.message || '');
     setTimeout(() => loadProjectStatus(), 300);
-}
-
-
-async function pollMigrationProgress() {
-    const interval = setInterval(async () => {
-        const response = await fetch('/api/workflow/projects/{{ project.id }}/status');
-        const data = await response.json();
-        
-        const bar = document.getElementById('migrate-progress-bar');
-        const text = document.getElementById('migrate-progress-text');
-        
-        if (data.progress.total > 0) {
-            const pct = (data.progress.current / data.progress.total * 100);
-            bar.style.width = pct + '%';
-            text.textContent = `${data.progress.current} / ${data.progress.total} tables`;
-        }
-        
-        if (data.current_step === 'completed') {
-            clearInterval(interval);
-            loadProjectStatus();
-        }
-    }, 2000);
-}
-
-async function resetWorkflow() {
-    const ok = await uiConfirm({
-        title: 'Reset the workflow?',
-        message: 'Clears the recorded progress so you can start over. The databases '
-               + 'themselves are not touched.',
-        confirmLabel: 'Reset',
-        tone: 'warning',
-    });
-    if (!ok) return;
-
-    try {
-        await fetch('/api/workflow/projects/{{ project.id }}/reset', {method: 'POST'});
-        showToast('Workflow reset');
-        loadProjectStatus();
-    } catch (e) {
-        await uiAlert({title: 'Reset failed', message: e.message, tone: 'danger'});
-    }
 }
 
 function fmt(n) { return (n || 0).toLocaleString(); }

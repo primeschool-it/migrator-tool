@@ -1,19 +1,17 @@
-"""Run a whole migration: load every mapped table, then repair the foreign keys.
+"""Run a migration stage (or all of them): load tables in order, ids translated as they go.
 
-Two phases, and the split is forced by the schema rather than chosen:
+Tables are typed (src/services/table_types.py) and the type gives the stage:
+1 foundation (partners, companies, users), 2 configuration the template already has,
+3 business data. Each stage is its own run - its own transaction and report - so a
+problem in stage 3 never means re-running stage 1.
 
-  1. LOAD  - insert/update rows for each table. Rows get fresh target ids and
-             record where they came from in x_legacy_id. FK columns copied from
-             the source still hold *source* ids at this point.
-  2. REMAP - rewrite every FK column from its parent's {x_legacy_id -> id} map.
-
-Ordering alone cannot do this. Odoo's core schema is one large cycle - on a real
-v16 database, res_company, res_partner, res_users, account_move, product_template
-and ~40 others form a single strongly-connected component, so "parents before
-children" does not exist for most of the schema. Rows therefore have to go in
-with their FKs temporarily wrong and be repaired afterwards, which is exactly
-what x_legacy_id is for. Phase 1 still follows the computed order so the tables
-outside the cycle land in a sensible sequence.
+Foreign keys are translated to the target's ids while each table is written
+(MigrationService.migrate_table): parents come first, so the parent is usually in.
+A link to a table loaded *later* - later in this run, or in a later stage
+(res_company -> its journals) - is written empty and remembered; it is filled at the
+end of the run that loads its parent. Remembered links that wait for a later stage are
+kept in the target (schema `migrator`), so they survive between stage runs and vanish
+with the target when it is recreated.
 """
 
 from dataclasses import dataclass, field
@@ -38,6 +36,8 @@ class RunResult:
     unmapped_fk_rows: int = 0
     constraints_validated: int = 0
     constraints_still_invalid: List[str] = field(default_factory=list)
+    stage: Optional[int] = None
+    pending_saved: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         # A table that migrated with a column left out is not a failure, but it is not
@@ -59,11 +59,72 @@ class RunResult:
             "unmapped_fk_rows": self.unmapped_fk_rows,
             "constraints_validated": self.constraints_validated,
             "constraints_still_invalid": self.constraints_still_invalid,
+            "stage": self.stage,
+            "pending_saved": self.pending_saved,
             "loaded": self.loaded,
             "skipped": self.skipped,
             "failed": self.failed,
             "remapped": self.remapped,
         }
+
+
+PENDING_DDL = """
+    CREATE SCHEMA IF NOT EXISTS migrator;
+    CREATE TABLE IF NOT EXISTS migrator.pending_fk (
+        child text NOT NULL, col text NOT NULL, parent text NOT NULL,
+        legacy_id bigint NOT NULL, value bigint NOT NULL,
+        PRIMARY KEY (child, col, legacy_id)
+    );
+"""
+
+
+async def _load_pending(target_db) -> List[Dict[str, Any]]:
+    try:
+        rows = await target_db.fetch(
+            "SELECT child, col, parent, legacy_id, value FROM migrator.pending_fk"
+        )
+    except Exception:  # noqa: BLE001 - nothing saved yet
+        return []
+    return [dict(r) for r in rows]
+
+
+async def _save_pending(target_db, child_done: set, parents_done: set,
+                        keep: List[Dict[str, Any]]):
+    """Replace what is stored for this run's tables with what still waits."""
+    await target_db.execute(PENDING_DDL)
+    if child_done or parents_done:
+        await target_db.execute(
+            "DELETE FROM migrator.pending_fk WHERE child = ANY($1::text[]) "
+            "OR parent = ANY($2::text[])",
+            list(child_done), list(parents_done),
+        )
+    if keep:
+        await target_db.executemany(
+            "INSERT INTO migrator.pending_fk (child, col, parent, legacy_id, value) "
+            "VALUES ($1, $2, $3, $4, $5) ON CONFLICT (child, col, legacy_id) "
+            "DO UPDATE SET parent = EXCLUDED.parent, value = EXCLUDED.value",
+            [(p["child"], p["col"], p["parent"], int(p["legacy_id"]), int(p["value"]))
+             for p in keep],
+        )
+
+
+async def stage_plan(db, project, target_db):
+    """(mappings by table, {table: type}, {table: stage}, load order, fks)."""
+    from src.services.fk_graph import fetch_foreign_keys
+    from src.services.table_types import effective_type, plan_stages
+
+    result = await db.execute(
+        select(TableMapping).where(
+            TableMapping.project_id == project.id,
+            TableMapping.source_table != None,  # noqa: E711
+            TableMapping.source_table != "",
+        )
+    )
+    mappings = {m.target_table: m for m in result.scalars().all()}
+    types = {t: effective_type(t, m.table_type, m.skip) for t, m in mappings.items()}
+    fks = await fetch_foreign_keys(target_db)
+    stages, order = plan_stages(types, fks)
+    return mappings, types, stages, order, fks
 
 
 async def run_migration(
@@ -74,13 +135,15 @@ async def run_migration(
     dry_run: bool = False,
     progress=None,
     workflow_service=None,
+    stage: Optional[int] = None,
 ) -> RunResult:
-    """Load every mapped table, then remap foreign keys across the whole target."""
-    from src.services.fk_graph import fetch_foreign_keys, migration_order
-    from src.services.fk_remapper import FKRemapper
+    """Load one stage's tables (all stages if `stage` is None), parents first."""
+    from src.services.migration_service import resolve_pending
     from src.services.table_migrator import migrate_mapped_table
+    from src.services.table_types import STAGES
 
     out = RunResult()
+    out.stage = stage
 
     def say(message: str, percent: Optional[int] = None):
         if progress:
@@ -98,67 +161,90 @@ async def run_migration(
             progress.update_step(message, status)
 
     # --- work out what to migrate, and in what order --------------------------
-    msg = step("Reading mappings and foreign keys")
+    msg = step("Reading table types and foreign keys")
     say(msg, 2)
-
-    result = await db.execute(
-        select(TableMapping).where(
-            TableMapping.project_id == project.id,
-            TableMapping.skip == False,  # noqa: E712
-            TableMapping.source_table != None,  # noqa: E711
-            TableMapping.source_table != "",
-        )
-    )
-    mappings = {m.target_table: m for m in result.scalars().all()}
-    if not mappings:
-        raise Exception(
-            "No tables are mapped to a source table. Map tables before migrating."
-        )
-
-    fks = await fetch_foreign_keys(target_db)
-    order, cycles = migration_order(fks, tables=set(mappings))
+    mappings, types, stages, order, fks = await stage_plan(db, project, target_db)
+    run_tables = [t for t in order if stage is None or stages[t] == stage]
     step_done(msg)
-
-    if cycles:
-        biggest = max(len(c) for c in cycles)
-        step_done(
-            step(
-                f"{len(cycles)} circular FK group(s), largest {biggest} tables - "
-                f"FKs are repaired in phase 2, not by ordering"
-            )
+    if not run_tables:
+        raise Exception(
+            f"Stage {stage} has no tables to migrate." if stage
+            else "No tables to migrate: map tables to a source table first."
         )
+    # Without x_legacy_id nothing can be matched again or linked to: every table would
+    # fail with "column x_legacy_id does not exist". Say what to do once, up front.
+    prepared = await target_db.fetchval(
+        "SELECT count(*) FROM information_schema.columns "
+        "WHERE table_schema = 'public' AND column_name = 'x_legacy_id'"
+    )
+    if not prepared:
+        raise Exception(
+            "The target has no x_legacy_id columns - it was created before they were "
+            "added automatically. Press Create / Recreate target (step 1) first."
+        )
+    if stage:
+        name = STAGES.get(stage, (f"Stage {stage}",))[0]
+        step_done(step(f"Stage {stage} - {name}: {len(run_tables)} table(s)"))
+
+    # --- gate: what this stage requires must already be in -------------------
+    # A required link into an earlier stage's table that has no migrated rows would
+    # drop every row pointing at it. Say so before writing anything.
+    if stage and stage > 1:
+        missing = []
+        for fk in fks:
+            p = fk.parent_table
+            if (fk.child_table in run_tables and fk.is_required and p in stages
+                    and stages[p] < stage and fk.child_table != p):
+                try:
+                    has = await target_db.fetchval(
+                        f'SELECT EXISTS (SELECT 1 FROM "{p}" WHERE x_legacy_id IS NOT NULL)'
+                    )
+                    src_has = await source_db.fetchval(
+                        f'SELECT EXISTS (SELECT 1 FROM "{mappings[p].source_table}")'
+                    )
+                except Exception:  # noqa: BLE001 - cannot tell: let the load report it
+                    continue
+                if src_has and not has:
+                    missing.append(f"{fk.child_table}.{fk.fk_column} needs {p} "
+                                   f"(stage {stages[p]})")
+        if missing:
+            text = ("Run the earlier stage(s) first - nothing migrated yet in: "
+                    + "; ".join(sorted(set(missing))[:10]))
+            if not dry_run:
+                raise Exception(text)
+            step_done(step("Dry run: " + text), "error")
 
     # Per-table outcomes for the project's bookkeeping. Recorded only once the run
     # has finished: inside a transaction, a table "migrated" at minute 3 of a run that
     # dies at minute 10 was never kept, and the record must not say otherwise.
     outcomes = []
+    pending: List[Dict[str, Any]] = []
+    fk_cache: Dict[str, Dict[int, int]] = {}
+    later_stages = {t for t, st in stages.items() if stage and st > stage}
 
-    # --- phase 1: load --------------------------------------------------------
-    total = len(order)
-    for i, table in enumerate(order, start=1):
-        mapping = mappings.get(table)
-        if mapping is None:
-            continue
-
-        percent = 5 + int((i / total) * 60)  # phase 1 owns 5..65
+    # --- load -------------------------------------------------------------------
+    total = len(run_tables)
+    for i, table in enumerate(run_tables, start=1):
+        mapping = mappings[table]
+        percent = 5 + int((i / total) * 80)  # loading owns 5..85
 
         # "Loading X" goes to the status label, which is transient by nature. The
-        # log line is written *after* the table finishes and states the outcome:
-        # a red line reading "Loading fetchmail_server" tells the operator that
-        # something went wrong but not what, and the reason used to be visible
-        # only for the instant the status label held it.
+        # log line is written *after* the table finishes and states the outcome.
         say(f"[{i}/{total}] Loading {table}", percent)
 
         # Inside the run's transaction (see workflow.run step), each table gets a
         # savepoint: a table that fails is undone on its own - no half-written table
-        # stays behind - and the run carries on, as before.
+        # stays behind - and the run carries on.
         sp = None
         if not dry_run and hasattr(target_db, "savepoint"):
             sp = target_db.savepoint()
             await sp.start()
         res = await migrate_mapped_table(
-            db, project, mapping, source_db, target_db, dry_run=dry_run
+            db, project, mapping, source_db, target_db, dry_run=dry_run,
+            deferred_parents=set(run_tables[i:]) | later_stages,
+            fk_cache=fk_cache,
         )
+        fk_cache.pop(table, None)
         if sp is not None:
             if res.ok or res.skipped_reason:
                 await sp.commit()
@@ -173,10 +259,12 @@ async def run_migration(
             out.loaded.append(res.to_dict())
             out.rows_inserted += res.inserted
             out.rows_updated += res.updated
+            pending += [{**p, "child": table} for p in res.pending_fks]
             step_done(
                 step(
                     f"[{i}/{total}] {table}: +{res.inserted} inserted, "
                     f"~{res.updated} updated"
+                    + (f" ({res.on_match})" if res.on_match != "overwrite" else "")
                 )
             )
         else:
@@ -187,91 +275,60 @@ async def run_migration(
         outcomes.append((table, res.ok, "; ".join(res.errors[:3]) or None))
 
     if dry_run:
+        waiting = len(pending)
+        if waiting:
+            step_done(step(f"{waiting} link(s) would be filled once their table loads"))
         say("Dry run complete - nothing was written", 100)
         return out
 
-    # --- phase 2: repair the foreign keys ------------------------------------
-    # Every loaded table's children may point at source ids. Remap each loaded
-    # parent's children, whether or not the parent was inside a cycle.
-    loaded_tables = [r["table"] for r in out.loaded]
-    remapper = FKRemapper(target_db)
-
-    total = len(loaded_tables) or 1
-    for i, parent in enumerate(loaded_tables, start=1):
-        percent = 65 + int((i / total) * 33)  # phase 2 owns 65..98
-        msg = step(f"[{i}/{total}] Repairing FKs pointing at {parent}")
-        say(msg, percent)
-
-        # Reuse the already-fetched graph rather than re-reading the catalog per table.
-        stats = await remapper.discover_and_remap_fks(parent, fks=fks)
-        for target, s in stats.items():
-            updated = s.get("updated", 0)
-            unmapped = s.get("unmapped", 0)
-            out.fks_rewritten += updated
-            out.unmapped_fk_rows += unmapped
-            if updated or unmapped or s.get("errors"):
-                out.remapped.append({"fk": target, **s})
+    # --- links that waited for a table loaded later ------------------------------
+    loaded = {r["table"] for r in out.loaded}
+    pending += await _load_pending(target_db)
+    now, keep = [], []
+    for p in pending:
+        if p["parent"] in loaded:
+            now.append(p)
+        elif p["parent"] in later_stages:
+            keep.append(p)
+        else:
+            # Parent failed in this run, or was never loaded: stays empty, counted.
+            out.unmapped_fk_rows += 1
+    if now:
+        msg = step(f"Filling {len(now)} link(s) to tables loaded after them")
+        say(msg, 88)
+        by_child: Dict[str, List[Dict[str, Any]]] = {}
+        for p in now:
+            by_child.setdefault(p["child"], []).append(p)
+        for child, items in by_child.items():
+            try:
+                resolved, unresolved = await resolve_pending(
+                    source_db, target_db, child, items
+                )
+            except Exception as e:  # noqa: BLE001 - reported, the run goes on
+                out.remapped.append({"fk": child, "errors": [str(e)]})
+                continue
+            out.fks_rewritten += resolved
+            out.unmapped_fk_rows += sum(unresolved.values())
+            out.remapped.append({"fk": child, "updated": resolved,
+                                 "unmapped": sum(unresolved.values())})
         step_done(msg)
+    out.pending_saved = len(keep)
+    await _save_pending(target_db, loaded, loaded, keep)
+    if keep:
+        step_done(step(
+            f"{len(keep)} link(s) wait for a later stage's table - filled when it runs"
+        ))
 
-    # --- phase 2b: links into tables the template owns -------------------------------
-    # A migrated row pointing at a table that was *not* migrated (views, groups,
-    # countries, units...) still holds the source's id: the pass above only follows
-    # loaded parents. Those records exist in the template under the same xmlid, so
-    # translate through it. Values with no xmlid counterpart are left and counted -
-    # the validation below reports them; nothing is guessed.
-    from src.services.migration_service import _id_translation
-
-    loaded_set = set(loaded_tables)
-    # Only tables that carry x_legacy_id: link tables were translated on insert.
-    stamped = {
-        r["table_name"] for r in await target_db.fetch(
-            "SELECT table_name FROM information_schema.columns "
-            "WHERE table_schema = 'public' AND column_name = 'x_legacy_id'"
-        )
-    }
-    owned = sorted({
-        (fk.child_table, fk.fk_column, fk.parent_table) for fk in fks
-        if fk.child_table in loaded_set and fk.child_table in stamped
-        and fk.parent_table not in loaded_set
-        and fk.child_table != fk.parent_table
-    })
-    xmlid_maps = {}
-    for child, col, parent in owned:
-        if parent not in xmlid_maps:
-            xmlid_maps[parent] = await _id_translation(source_db, target_db, parent)
-        table_map = {k: v for k, v in xmlid_maps[parent].items() if k != v}
-        if not table_map:
-            continue
-        try:
-            rows = await target_db.fetch(
-                f"""
-                UPDATE "{child}" AS c SET "{col}" = m.new_id
-                FROM (SELECT unnest($1::bigint[]) AS old_id,
-                             unnest($2::bigint[]) AS new_id) AS m
-                WHERE c."{col}" = m.old_id AND c.x_legacy_id IS NOT NULL
-                RETURNING 1
-                """,
-                list(table_map.keys()), list(table_map.values()),
-            )
-        except Exception as e:  # noqa: BLE001 - reported, the run goes on
-            out.remapped.append({"fk": f"{child}.{col}", "errors": [str(e)]})
-            continue
-        if rows:
-            out.fks_rewritten += len(rows)
-            out.remapped.append({"fk": f"{child}.{col}", "updated": len(rows),
-                                 "via": f"xmlid of {parent}"})
-
-    # --- phase 3: validate the constraints that waited for the repair -------------
-    # Constraints re-added NOT VALID while their rows still held source ids. Now the
-    # ids are repaired, prove them; whatever still fails points at a record that was
-    # never migrated, and is reported - the constraint stays defined either way.
-    pending = await target_db.fetch(
+    # --- validate the constraints that waited ------------------------------------------
+    # Constraints re-added NOT VALID because rows the target already had do not satisfy
+    # them. Prove what can be proven; report the rest - they stay defined either way.
+    unvalidated = await target_db.fetch(
         "SELECT conrelid::regclass::text AS tbl, conname FROM pg_constraint "
         "WHERE contype = 'f' AND NOT convalidated"
     )
     out.constraints_validated = 0
     out.constraints_still_invalid = []
-    for c in pending:
+    for c in unvalidated:
         try:
             await target_db.execute(
                 f'ALTER TABLE {c["tbl"]} VALIDATE CONSTRAINT "{c["conname"]}"'
@@ -279,9 +336,9 @@ async def run_migration(
             out.constraints_validated += 1
         except Exception as e:  # noqa: BLE001 - reported per constraint
             out.constraints_still_invalid.append(f'{c["tbl"]}.{c["conname"]}: {e}')
-    if pending:
+    if unvalidated:
         step_done(step(
-            f"Validated {out.constraints_validated} of {len(pending)} constraint(s) "
+            f"Validated {out.constraints_validated} of {len(unvalidated)} constraint(s) "
             f"re-added during loading"
             + (f"; {len(out.constraints_still_invalid)} still point at records never "
                "migrated" if out.constraints_still_invalid else "")
@@ -294,5 +351,5 @@ async def run_migration(
             except Exception:  # noqa: BLE001 - bookkeeping must never sink the run
                 pass
 
-    say("Migration complete", 100)
+    say(f"Stage {stage} complete" if stage else "Migration complete", 100)
     return out

@@ -127,7 +127,12 @@ class DatabaseService:
         """Fetch single row."""
         async with self.pool.acquire() as conn:
             return await conn.fetchrow(query, *args)
-    
+
+    async def fetchval(self, query: str, *args) -> Any:
+        """Fetch a single value. TransactionalDb has it too - callers use either."""
+        async with self.pool.acquire() as conn:
+            return await conn.fetchval(query, *args)
+
     @asynccontextmanager
     async def transaction(self):
         """Transaction context manager."""
