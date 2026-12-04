@@ -1,0 +1,114 @@
+{# Asks for the live Odoo settings at the moment they are needed.
+
+   Fetch Defaults used to finish with "No live Odoo configured" and a list of required
+   columns still empty, leaving the operator to find the setting on another page and
+   come back. Instead, when defaults are still missing and Odoo was not (or could not
+   be) asked, this offers the four fields right there, saves them on the project,
+   tests the connection, and lets the caller retry.
+
+   Usage: `const saved = await promptLiveOdoo({reason})` - true once saved and verified.
+   Needs `project` in the template context. #}
+<div id="live-odoo-dialog" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div class="absolute inset-0 bg-slate-900/50"></div>
+    <div class="relative bg-white rounded-xl shadow-xl border border-slate-200 w-full max-w-lg">
+        <div class="p-5 border-b border-slate-200">
+            <h3 class="text-lg font-semibold text-slate-900">Ask the live Odoo for defaults?</h3>
+            <p id="live-odoo-reason" class="mt-1 text-sm text-slate-600"></p>
+            <p class="mt-2 text-xs text-slate-500">
+                Odoo keeps most field defaults in its Python code, so the database alone cannot
+                answer them. A running Odoo {{ project.target_version }} on the target database can.
+                Saved on this project; change it later under <a class="underline" href="/projects/{{ project.id }}/edit">project settings</a>.
+            </p>
+        </div>
+        <div class="p-5 space-y-3">
+            <label class="block text-sm">
+                <span class="text-slate-700">Odoo URL</span>
+                <input id="lo-url" type="text" placeholder="http://odoo.example.com"
+                       class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg">
+            </label>
+            <label class="block text-sm">
+                <span class="text-slate-700">Database</span>
+                <input id="lo-db" type="text" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg">
+            </label>
+            <div class="grid grid-cols-2 gap-3">
+                <label class="block text-sm">
+                    <span class="text-slate-700">Odoo login</span>
+                    <input id="lo-user" type="text" class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg">
+                </label>
+                <label class="block text-sm">
+                    <span class="text-slate-700">Password</span>
+                    <input id="lo-pass" type="password" placeholder="{{ 'Leave blank to keep current' if project.target_odoo_password else '' }}"
+                           class="mt-1 w-full px-3 py-2 border border-slate-300 rounded-lg">
+                </label>
+            </div>
+            <p class="text-xs text-slate-500">This is the Odoo <strong>login</strong> (e.g. admin), not the DB user.</p>
+            <div id="lo-error" class="hidden p-3 text-sm bg-red-50 text-red-700 border border-red-200 rounded-lg"></div>
+        </div>
+        <div class="p-5 border-t border-slate-200 flex justify-end gap-2">
+            <button id="lo-cancel" class="px-4 py-2 text-sm text-slate-700 bg-slate-100 rounded-lg hover:bg-slate-200">Not now</button>
+            <button id="lo-save" class="px-4 py-2 text-sm text-white bg-indigo-600 rounded-lg hover:bg-indigo-700">Save, test and retry</button>
+        </div>
+    </div>
+</div>
+<script>
+function promptLiveOdoo({reason = ''} = {}) {
+    const el = id => document.getElementById(id);
+    const dialog = el('live-odoo-dialog');
+    // Current settings, or a guess: on a hostname-routed setup the database name is
+    // also the host (e.g. mydb.v200.localhost), which is the common local layout.
+    const targetDb = {{ project.target_db | tojson }};
+    el('lo-url').value = {{ (project.target_odoo_url or '') | tojson }}
+        || (targetDb.includes('.') ? `http://${targetDb}` : '');
+    el('lo-db').value = {{ (project.target_odoo_db or '') | tojson }} || targetDb;
+    el('lo-user').value = {{ (project.target_odoo_user or '') | tojson }} || 'admin';
+    el('lo-pass').value = '';
+    el('live-odoo-reason').textContent = reason;
+    el('lo-error').classList.add('hidden');
+    dialog.classList.remove('hidden');
+    el('lo-url').focus();
+
+    return new Promise(resolve => {
+        const close = ok => {
+            dialog.classList.add('hidden');
+            el('lo-save').onclick = el('lo-cancel').onclick = null;
+            resolve(ok);
+        };
+        const fail = msg => {
+            el('lo-error').textContent = msg;
+            el('lo-error').classList.remove('hidden');
+        };
+        el('lo-cancel').onclick = () => close(false);
+        el('lo-save').onclick = async () => {
+            const body = {
+                target_odoo_url: el('lo-url').value.trim(),
+                target_odoo_db: el('lo-db').value.trim(),
+                target_odoo_user: el('lo-user').value.trim(),
+            };
+            if (el('lo-pass').value) body.target_odoo_password = el('lo-pass').value;
+            if (!body.target_odoo_url) return fail('Enter the Odoo URL.');
+            el('lo-save').disabled = true;
+            try {
+                const saved = await fetch('/api/projects/{{ project.id }}', {
+                    method: 'PATCH', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(body),
+                });
+                if (!saved.ok) return fail(`Could not save: ${await saved.text()}`);
+                // Prove it before retrying: a wrong URL or login would otherwise just
+                // reproduce the same "nothing found" result.
+                const t = await (await fetch('/api/projects/{{ project.id }}/test-odoo')).json();
+                if (!t.connected) return fail(`Saved, but Odoo did not accept the login: ${t.error || 'unknown error'}`);
+                if (t.can_read_defaults === false) {
+                    return fail(`Logged in, but Odoo refused to answer: ${t.error || ''} `
+                              + `Try the admin user.`);
+                }
+                showToast('Live Odoo saved and working');
+                close(true);
+            } catch (e) {
+                fail(e.message);
+            } finally {
+                el('lo-save').disabled = false;
+            }
+        };
+    });
+}
+</script>

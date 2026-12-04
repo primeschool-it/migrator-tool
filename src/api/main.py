@@ -42,6 +42,8 @@ def create_app() -> FastAPI:
     # Templates
     templates = Jinja2Templates(directory=str(settings.template_dir))
     app.state.templates = templates
+    from src.schemas.project import ALLOWED_VERSIONS
+    templates.env.globals["odoo_versions"] = ALLOWED_VERSIONS
     
     # Mount static files
     # app.mount("/static", StaticFiles(directory="static"), name="static")
@@ -105,6 +107,29 @@ def create_app() -> FastAPI:
         db: AsyncSession = Depends(get_db)
     ):
         """Handle form submission and redirect."""
+        form = {
+            "name": name, "description": description,
+            "source_version": source_version, "target_version": target_version,
+            "source_host": source_host, "source_port": source_port, "source_db": source_db,
+            "source_user": source_user, "source_password": source_password,
+            "target_host": target_host, "target_port": target_port, "target_db": target_db,
+            "target_user": target_user, "target_password": target_password,
+            "template_host": template_host, "template_port": template_port,
+            "template_db": template_db, "template_user": template_user,
+            "template_password": template_password,
+            "pg_superuser": pg_superuser, "pg_superpass": pg_superpass,
+        }
+        # Refuse a project whose connections do not work, instead of finding out
+        # stages later. See src/services/connection_check.py.
+        from src.services.connection_check import check_connections
+        problems = await check_connections(form)
+        if problems:
+            return templates.TemplateResponse(
+                "project_form.html",
+                {"request": request, "project": form, "errors": problems},
+                status_code=422,
+            )
+
         data = ProjectCreate(
             name=name, description=description,
             source_version=source_version, target_version=target_version,
@@ -247,6 +272,19 @@ def create_app() -> FastAPI:
         if target_odoo_password:
             update_data["target_odoo_password"] = target_odoo_password
         
+        # Refuse settings whose connections do not work, instead of finding out stages
+        # later. A blank password means "keep the stored one", so check with that.
+        from src.services.connection_check import check_connections
+        check_cfg = dict(update_data)
+        for role in ("source", "target", "template"):
+            check_cfg.setdefault(f"{role}_password", getattr(existing, f"{role}_password"))
+        problems = await check_connections(check_cfg)
+        if problems:
+            return templates.TemplateResponse(
+                "partials/form_errors.html",
+                {"request": request, "problems": problems},
+            )
+
         data = ProjectUpdate(**update_data)
         project = await repo.update(existing, data)
         
@@ -563,6 +601,7 @@ def create_app() -> FastAPI:
         
         # Get target columns (exclude x_legacy_id - handled automatically)
         target_columns = []
+        related_defs = {}
         try:
             conn_string = (
                 f"postgresql://{project.target_user}:{project.target_password}"
@@ -572,6 +611,10 @@ def create_app() -> FastAPI:
             await target_db.connect()
             cols = await target_db.get_columns(mapping.target_table)
             target_columns = [c["column_name"] for c in cols if c["column_name"] != "x_legacy_id"]
+            # Stored related fields the target declares, so the page can show that a
+            # column with no source and no default will be filled through its path.
+            from src.services.related_fields import related_definitions
+            related_defs = await related_definitions(target_db, mapping.target_table)
             await target_db.disconnect()
         except:
             pass
@@ -585,7 +628,8 @@ def create_app() -> FastAPI:
                 "column_mappings": column_mappings,
                 "source_tables": source_tables,
                 "source_columns": source_columns,
-                "target_columns": target_columns
+                "target_columns": target_columns,
+                "related_defs": related_defs,
             }
         )
     

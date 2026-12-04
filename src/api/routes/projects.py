@@ -519,7 +519,15 @@ async def load_both_databases(
         
         created = 0
         columns_added = 0
-        
+
+        # Wizards and their link tables start out skipped: they hold temporary pop-up
+        # records and are never worth migrating (read from the target's catalog).
+        from src.services.system_tables import wizard_tables
+        try:
+            wizards = await wizard_tables(target_db)
+        except Exception:  # noqa: BLE001 - not an Odoo catalog: nothing is a wizard
+            wizards = {}
+
         # 1. Add new tables
         for table_name in tables_to_add:
             try:
@@ -534,7 +542,7 @@ async def load_both_databases(
                 project_id=project_id,
                 source_table=None,
                 target_table=table_name,
-                skip=False,
+                skip=table_name in wizards,
                 is_m2m=is_m2m
             )
             db.add(mapping)
@@ -550,7 +558,13 @@ async def load_both_databases(
                     target_column=col["column_name"],
                     source_column=None,
                     default_value=None,
-                    skip=True
+                    skip=True,
+                    # The target's own facts. Without them the page shows every column
+                    # as type "unknown" and nullable, so a NOT NULL column with no
+                    # source (v18's res_partner.autopost_bills) gets no REQ badge and
+                    # fails only at migration time.
+                    is_nullable=col.get("is_nullable", True),
+                    data_type=col.get("data_type"),
                 )
                 db.add(col_mapping)
         
@@ -567,14 +581,23 @@ async def load_both_databases(
                 columns = []
             
             current_col_names = {col["column_name"] for col in columns}
-            
+            col_facts = {col["column_name"]: col for col in columns}
+
             # Get existing columns
             result = await db.execute(
-                select(ColumnMapping.target_column).where(
-                    ColumnMapping.table_mapping_id == mapping.id
-                )
+                select(ColumnMapping).where(ColumnMapping.table_mapping_id == mapping.id)
             )
-            existing_col_names = {row[0] for row in result}
+            existing_cols = list(result.scalars())
+            existing_col_names = {c.target_column for c in existing_cols}
+
+            # Refresh the target's facts on columns we already have. Type and
+            # nullability belong to the target schema, not to the operator, so a re-sync
+            # may always update them; source/default/skip decisions are left alone.
+            for c in existing_cols:
+                facts = col_facts.get(c.target_column)
+                if facts:
+                    c.is_nullable = facts.get("is_nullable", True)
+                    c.data_type = facts.get("data_type")
             
             # Add only NEW columns (don't remove deleted ones)
             cols_to_add = current_col_names - existing_col_names
@@ -586,7 +609,9 @@ async def load_both_databases(
                     target_column=col_name,
                     source_column=None,
                     default_value=None,
-                    skip=True
+                    skip=True,
+                    is_nullable=col_facts[col_name].get("is_nullable", True),
+                    data_type=col_facts[col_name].get("data_type"),
                 )
                 db.add(col_mapping)
                 columns_added += 1
@@ -711,15 +736,24 @@ async def auto_map_tables(
         # made once ("res_users matches on login") applies to every project after it
         # instead of being re-picked table by table. Only fills gaps: a criterion
         # already chosen for this project always wins.
-        from defaults_library.matching_rules import library
+        # Version knowledge first, then the library; only criteria whose columns
+        # all exist in the target table (see src/services/criteria_suggestion.py).
+        from src.services.criteria_suggestion import suggest_criteria
 
         rules_applied = 0
         for mapping in matched_mappings:
             if mapping.skip or mapping.matching_columns:
                 continue
-            rule = library.find_rule(mapping.target_table)
-            if rule:
-                mapping.matching_columns = list(rule.columns)
+            cols = (await db.execute(
+                select(ColumnMapping.target_column).where(
+                    ColumnMapping.table_mapping_id == mapping.id
+                )
+            )).scalars().all()
+            best = suggest_criteria(
+                project.source_version, project.target_version, mapping.target_table, cols
+            )
+            if best:
+                mapping.matching_columns = best["columns"]
                 rules_applied += 1
 
         await source_db.disconnect()

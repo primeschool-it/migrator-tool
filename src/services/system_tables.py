@@ -167,3 +167,45 @@ def classify(table: str) -> Verdict:
 def classify_all(tables: List[str]) -> List[Verdict]:
     """Classify every name, returning only the ones that should be skipped."""
     return [v for v in (classify(t) for t in tables) if v.skip]
+
+
+async def wizard_tables(db) -> Dict[str, str]:
+    """Wizard tables of an Odoo database, read from its own catalog: {table: reason}.
+
+    A wizard is a TransientModel (`ir_model.transient = true`): temporary pop-up records
+    Odoo deletes by itself. Its table - and every many-to-many link table with a wizard
+    on either side (account_account_account_merge_wizard_rel) - holds nothing worth
+    migrating. Read from the database rather than matched by name, so it covers every
+    module, custom ones included, in every version.
+
+    A link table also used by a field between two *real* models is not reported: it
+    holds real data whichever field declared it first.
+    """
+    out: Dict[str, str] = {}
+    for r in await db.fetch(
+        "SELECT translate(model, '.', '_') AS t, model FROM ir_model WHERE transient"
+    ):
+        out[r["t"]] = (
+            f"wizard: {r['model']} is a transient model (temporary pop-up records "
+            "Odoo deletes itself)"
+        )
+    for r in await db.fetch(
+        """
+        SELECT DISTINCT f.relation_table AS t,
+               CASE WHEN ma.transient THEN ma.model ELSE mb.model END AS wizard
+        FROM ir_model_fields f
+        JOIN ir_model ma ON ma.model = f.model
+        JOIN ir_model mb ON mb.model = f.relation
+        WHERE f.ttype = 'many2many' AND coalesce(f.relation_table, '') <> ''
+          AND (ma.transient OR mb.transient)
+          AND NOT EXISTS (
+              SELECT 1 FROM ir_model_fields g
+              JOIN ir_model ga ON ga.model = g.model
+              JOIN ir_model gb ON gb.model = g.relation
+              WHERE g.ttype = 'many2many' AND g.relation_table = f.relation_table
+                AND NOT ga.transient AND NOT gb.transient
+          )
+        """
+    ):
+        out.setdefault(r["t"], f"link table of the wizard {r['wizard']}")
+    return out

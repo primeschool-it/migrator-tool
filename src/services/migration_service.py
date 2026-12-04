@@ -1,6 +1,10 @@
 """Migration service with clean dataframe-based workflow."""
 
 from typing import List, Dict, Any, Tuple, Optional
+import itertools
+
+import asyncpg
+import json
 from dataclasses import dataclass, field
 
 
@@ -24,6 +28,22 @@ class MigrationStats:
     constraint_repairs: Dict[str, int] = field(default_factory=dict)
     errors: List[str] = field(default_factory=list)
     transformations_applied: List[str] = field(default_factory=list)
+    #: target column -> related path it was read through (see related_fields.py)
+    related_filled: Dict[str, str] = field(default_factory=dict)
+    #: target column -> why its related path could not be followed in the source
+    related_unresolved: Dict[str, str] = field(default_factory=dict)
+    #: source rows recognised by their xmlid (module.name) in the target
+    matched_by_xmlid: int = 0
+    #: notes from the transformation's after_migrate hook
+    transform_notes: List[str] = field(default_factory=list)
+    #: FK constraints re-added NOT VALID (their rows await the id-repair pass)
+    constraints_not_valid: List[str] = field(default_factory=list)
+    #: FK constraints that could not be re-added at all - reported, never silent
+    constraints_lost: List[str] = field(default_factory=list)
+    #: link tables: column -> parent table whose ids were translated source->target
+    link_translated: Dict[str, str] = field(default_factory=dict)
+    #: link tables: rows left out because an id had no target counterpart, per column
+    link_untranslatable: Dict[str, int] = field(default_factory=dict)
 
 
 #: Rows per `executemany` when no project setting says otherwise. Ten thousand is a
@@ -31,6 +51,109 @@ class MigrationStats:
 #: batch of a wide table is not a memory problem and the event loop is handed back
 #: often enough for the UI to answer during a long load. Override per project.
 DEFAULT_BATCH_SIZE = 10_000
+
+
+def _match_keys(values) -> List[tuple]:
+    """Comparable keys for one row's matching values; empty if any value is missing.
+
+    Scalars compare as text, as before. A JSON *object* - a company-dependent column
+    such as v18+ account_account.code_store = {"1": "101000", "2": "1010"} - is compared
+    key by key: it yields one variant per entry, so a source {"1": "101000"} matches a
+    target account whose JSON contains that entry even when it also holds codes for
+    other companies. Several JSON columns yield every combination.
+    """
+    parts = []
+    for v in values:
+        if v is None:
+            return []
+        obj = v
+        if isinstance(v, str) and v[:1] == "{":
+            try:
+                obj = json.loads(v)
+            except ValueError:
+                obj = v
+        if isinstance(obj, dict):
+            entries = [f"{k}\x1f{val}" for k, val in obj.items() if val is not None]
+            if not entries:
+                return []
+            parts.append(entries)
+        else:
+            parts.append([str(v)])
+    return [tuple(p) for p in itertools.product(*parts)]
+
+
+async def _xmlid_matches(source_db, target_db, source_table: str, target_table: str) -> Dict[int, int]:
+    """{source id: target id} for rows carrying the same xmlid (module.name) in both.
+
+    Records a module ships - the main company, the admin user, currencies, units - have
+    the same xmlid in every database, while their ids and even names differ ("YourCompany"
+    vs "My Company"). That makes the xmlid the one identity safe to match on across
+    databases. Export/import xmlids (__export__, __import__) are made per database and
+    mean nothing elsewhere, so they are ignored.
+    """
+    try:
+        src = await source_db.fetch(
+            """
+            SELECT d.res_id, d.module, d.name FROM ir_model_data d
+            JOIN ir_model m ON m.model = d.model
+            WHERE translate(m.model, '.', '_') = $1 AND d.res_id IS NOT NULL
+              AND d.module NOT IN ('__export__', '__import__')
+            """,
+            source_table,
+        )
+        if not src:
+            return {}
+        tgt = await target_db.fetch(
+            f"""
+            SELECT d.res_id, d.module, d.name FROM ir_model_data d
+            JOIN ir_model m ON m.model = d.model
+            JOIN "{target_table}" t ON t.id = d.res_id
+            WHERE translate(m.model, '.', '_') = $1
+            """,
+            target_table,
+        )
+        by_name = {(r["module"], r["name"]): r["res_id"] for r in tgt}
+        return {
+            r["res_id"]: by_name[(r["module"], r["name"])]
+            for r in src if (r["module"], r["name"]) in by_name
+        }
+    except (asyncpg.PostgresError, KeyError):
+        # Not an Odoo catalog (no ir_model_data / ir_model): there are no xmlids to
+        # match on, which is an answer, not a failure.
+        return {}
+
+
+async def _id_translation(source_db, target_db, parent_table: str) -> Dict[int, int]:
+    """{source id: target id} for `parent_table`: migrated rows (x_legacy_id), then the
+    rows the template already had, recognised by xmlid (groups, tags, units...)."""
+    mapping: Dict[int, int] = {}
+    try:
+        for r in await target_db.fetch(
+            f'SELECT id, x_legacy_id FROM "{parent_table}" WHERE x_legacy_id IS NOT NULL'
+        ):
+            mapping[r["x_legacy_id"]] = r["id"]
+    except asyncpg.UndefinedColumnError:
+        pass  # parent never prepared/migrated: only xmlids can answer
+    for src_id, tgt_id in (await _xmlid_matches(
+        source_db, target_db, parent_table, parent_table
+    )).items():
+        mapping.setdefault(src_id, tgt_id)
+    return mapping
+
+
+async def _link_columns(target_db, table: str) -> Dict[str, str]:
+    """{column: referenced table} for a link table's foreign keys, from the catalog."""
+    rows = await target_db.fetch(
+        """
+        SELECT a.attname AS col, c.confrelid::regclass::text AS ref
+        FROM pg_constraint c
+        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+        WHERE c.contype = 'f' AND c.conrelid = $1::regclass
+          AND array_length(c.conkey, 1) = 1
+        """,
+        f'"{table}"',
+    )
+    return {r["col"]: r["ref"].strip('"') for r in rows}
 
 
 class MigrationService:
@@ -44,6 +167,8 @@ class MigrationService:
         target_table: str,
         column_sources: Dict[str, str],  # target_col -> source_col
         defaults: Dict[str, str] = None,  # target_col -> default_value
+        related: Dict[str, str] = None,  # target_col -> related path to follow in the source
+        related_defs: Dict[str, str] = None,  # every related definition of the target table
         id_mapping: Dict[str, int] = None,  # {str(target_id): source_id} - as persisted on TableMapping
         matching_columns: List[str] = None,  # Columns to match existing records (e.g., ['code', 'company_id'])
         update_existing: bool = True,
@@ -94,6 +219,23 @@ class MigrationService:
                 defaults = {t: v for t, v in defaults.items() if t in target_types}
                 stats.columns_not_in_target = sorted(absent)
 
+        # Stored related fields: read through joins in the source query. Each becomes an
+        # ordinary column_sources entry under an alias, so everything downstream -
+        # coercion, constraint repair, insert/update, FK remap - treats it like any
+        # other copied column. See src/services/related_fields.py.
+        related_plan = None
+        if related:
+            from src.services.related_fields import fetch_source_catalog, plan_related
+
+            columns, many2one = await fetch_source_catalog(source_db)
+            related_plan = plan_related(
+                related, source_table, column_sources, columns, many2one,
+                all_defs=related_defs or related,
+            )
+            column_sources = {**column_sources, **related_plan.sources}
+            stats.related_filled = dict(related_plan.paths)
+            stats.related_unresolved = dict(related_plan.unresolved)
+
         # Keyed by target column, which is the direction the domain actually runs in: a
         # target column can be filled from exactly one place, while a source column may
         # feed several - a field that was renamed and kept, or split in two. Keyed by
@@ -142,19 +284,29 @@ class MigrationService:
         )
         source_has_id_column = len(source_has_id_check) > 0
         
-        # 1. Read source records (including fields needed for transformations)
-        col_list = ", ".join([f'"{c}"' for c in source_cols])
-        
+        # 1. Read source records (including fields needed for transformations).
+        # Columns are qualified with the alias `t` so related joins can sit beside them;
+        # a related value is selected under its alias and arrives as an ordinary key.
+        rel_selects = related_plan.selects if related_plan else {}
+
+        def _select(c: str) -> str:
+            return f'{rel_selects[c]} AS "{c}"' if c in rel_selects else f't."{c}"'
+
+        col_list = ", ".join(_select(c) for c in source_cols)
+        from_clause = f'"{source_table}" t'
+        if related_plan and related_plan.joins:
+            from_clause += " " + " ".join(related_plan.joins)
+
         if source_has_id_column:
             # Regular table with id column
             source_rows = await source_db.fetch(
-                f'SELECT id, {col_list} FROM "{source_table}"'
+                f'SELECT t.id, {col_list} FROM {from_clause}'
             )
             source_df = [{**row, '_source_id': row['id']} for row in source_rows]
         else:
             # M2M table without id - use hash of values as synthetic id
             source_rows = await source_db.fetch(
-                f'SELECT {col_list} FROM "{source_table}"'
+                f'SELECT {col_list} FROM {from_clause}'
             )
             source_df = []
             for row in source_rows:
@@ -165,6 +317,9 @@ class MigrationService:
         
         # Apply transformations if available
         if transform:
+            # Lookups the transformation needs (company map, ...). An exception here
+            # stops the table with its message: rows are never transformed on guesses.
+            await transform.prefetch(source_db, target_db)
             transformed_df = []
             for row in source_df:
                 try:
@@ -195,11 +350,52 @@ class MigrationService:
         # of being a no-op. But such a row *is* its columns: the pair of foreign keys is
         # the natural key. Matching on all of them makes the run idempotent through the
         # same path regular tables use.
+        # Link tables (no id): their rows are pairs of record ids, and the source's ids
+        # are not the target's. Copied as they were, the rows pointed at unrelated
+        # records (account 400000's tag landed on 252000) and "already there" was a
+        # coincidence of numbers. Translate every id to the target's before matching,
+        # so duplicates are recognised for real and links point where they meant to.
+        # A row with an id that has no target counterpart is left out and counted -
+        # never written with a source id. The FK remap cannot do this afterwards: link
+        # rows have no x_legacy_id to tell them from the template's own.
+        if not has_id_column:
+            link_cols = await _link_columns(target_db, target_table)
+            translations = {}
+            for tgt_col, parent in link_cols.items():
+                if tgt_col in column_sources:
+                    translations[tgt_col] = await _id_translation(source_db, target_db, parent)
+                    stats.link_translated[tgt_col] = parent
+            if translations:
+                kept = []
+                for row in source_df:
+                    ok = True
+                    for tgt_col, table_map in translations.items():
+                        src_col = column_sources[tgt_col]
+                        value = row.get(src_col)
+                        if value is None:
+                            continue
+                        if value in table_map:
+                            row[src_col] = table_map[value]
+                        else:
+                            stats.link_untranslatable[tgt_col] = (
+                                stats.link_untranslatable.get(tgt_col, 0) + 1
+                            )
+                            ok = False
+                            break
+                    if ok:
+                        kept.append(row)
+                source_df = kept
+
         if not has_id_column and not matching_columns:
             matching_columns = [c for c in target_cols if c != "id"]
 
-        # 2. Read destination records
-        target_col_list = ", ".join([f'"{c}"' for c in target_cols if c != "id"])
+        # 2. Read destination records. Matching columns are read too even when no source
+        # column feeds them directly - a transformation's output (code_store) is compared
+        # against the target's value, which must therefore be in the row.
+        read_cols = list(dict.fromkeys(
+            [c for c in target_cols if c != "id"] + [c for c in matching_columns if c != "id"]
+        ))
+        target_col_list = ", ".join([f'"{c}"' for c in read_cols])
         
         # Only select x_legacy_id if table has 'id' column
         if has_id_column:
@@ -240,6 +436,17 @@ class MigrationService:
                 else:
                     stats.stale_id_mappings += 1
         
+        # Method 2b: by xmlid. Module-shipped records (main company, admin user,
+        # currencies...) carry the same module.name in every database - the one identity
+        # that survives different ids and names. Before criteria, after explicit choices.
+        if has_id_column:
+            for src_id, tgt_id in (await _xmlid_matches(
+                source_db, target_db, source_table, target_table
+            )).items():
+                if src_id not in target_lookup and tgt_id not in target_lookup.values():
+                    target_lookup[src_id] = tgt_id
+                    stats.matched_by_xmlid += 1
+
         # Method 3: By matching columns (e.g., code + company_id)
         # Build lookup: tuple(match_values) -> target_id
         match_lookup = {}
@@ -251,11 +458,9 @@ class MigrationService:
             # Build lookup from target records
             for row in target_rows:
                 try:
-                    match_key = tuple(row.get(col) for col in matching_columns)
-                    # Only add if all match columns have values
-                    if all(v is not None for v in match_key):
-                        # Normalize key types (convert to string for comparison)
-                        normalized_key = tuple(str(v) if v is not None else None for v in match_key)
+                    # One key per variant (JSON objects compare entry by entry);
+                    # none when a match column is empty.
+                    for normalized_key in _match_keys([row.get(col) for col in matching_columns]):
                         # For tables with id, store the id. For M2M without id, store True to indicate existence
                         if has_id_column:
                             match_lookup[normalized_key] = row['id']
@@ -284,15 +489,12 @@ class MigrationService:
                         value = row.get(source_col)
                         source_match_key.append(value)
                     
-                    match_key = tuple(source_match_key)
-                    if all(v is not None for v in match_key):
-                        # Normalize key (convert to string for comparison)
-                        normalized_key = tuple(str(v) if v is not None else None for v in match_key)
-                        # Find matching target record
+                    for normalized_key in _match_keys(source_match_key):
                         target_id = match_lookup.get(normalized_key)
                         if target_id:
                             target_lookup[source_id] = target_id
                             matched_by_criteria += 1
+                            break
                 except Exception as e:
                     pass
             
@@ -367,8 +569,9 @@ class MigrationService:
                             value = row.get(source_col)
                             match_key.append(value)
                         
-                        if all(v is not None for v in match_key):
-                            normalized_key = tuple(str(v) if v is not None else None for v in match_key)
+                        hit = next((k for k in _match_keys(match_key) if k in match_lookup), None)
+                        if hit is not None:
+                            normalized_key = hit
                             if normalized_key in match_lookup:
                                 # This record matches an existing target by criteria
                                 existing_match = match_lookup[normalized_key]
@@ -399,6 +602,8 @@ class MigrationService:
         stats.duplicates_detected = len(to_skip_duplicate)
         
         if dry_run:
+            if transform:
+                stats.transform_notes = await transform.after_migrate(source_db, target_db, True)
             return stats
         
         # 4. Drop constraints
@@ -426,8 +631,15 @@ class MigrationService:
             raise
         finally:
             # 8. Recreate constraints
-            await self._recreate_constraints(target_db, target_table, dropped_constraints)
-        
+            stats.constraints_not_valid, stats.constraints_lost = await self._recreate_constraints(
+                target_db, target_table, dropped_constraints
+            )
+
+        # What the rows cannot carry (link-table rows...). After the writes, so the rows
+        # just inserted already have their x_legacy_id.
+        if transform:
+            stats.transform_notes = await transform.after_migrate(source_db, target_db, False)
+
         return stats
     
     async def _drop_constraints(self, db, table: str) -> List[Dict]:
@@ -458,14 +670,28 @@ class MigrationService:
         return constraints
     
     async def _recreate_constraints(self, db, table: str, constraints: List[Dict]):
-        """Recreate dropped constraints."""
+        """Put every dropped FK back. Returns (re-added NOT VALID, could not re-add).
+
+        Right after a table loads, its optional FKs may still hold *source* ids - the
+        id-repair pass translates them once every table is in. Re-adding such a
+        constraint fails, and that failure used to be swallowed: the data was later
+        repaired but the constraint was gone for good (res_users_partner_id_fkey).
+        Now it goes back as NOT VALID - defined, enforced for new rows, visible in the
+        catalog - and the run validates it after the repair pass, reporting what is
+        still broken. Only if even that fails is it reported as lost.
+        """
+        not_valid, lost = [], []
         for c in constraints:
+            sql = f'ALTER TABLE "{table}" ADD CONSTRAINT "{c["name"]}" {c["def"]}'
             try:
-                await db.execute(
-                    f'ALTER TABLE "{table}" ADD CONSTRAINT "{c["name"]}" {c["def"]}'
-                )
-            except Exception:
-                pass  # Constraint might fail if data is invalid
+                await db.execute(sql)
+            except Exception:  # noqa: BLE001 - data not repaired yet: retry NOT VALID
+                try:
+                    await db.execute(sql + " NOT VALID")
+                    not_valid.append(c["name"])
+                except Exception as e:  # noqa: BLE001 - reported, never silent
+                    lost.append(f'{c["name"]}: {e}')
+        return not_valid, lost
     
     async def _bulk_insert(self, db, table: str, records: List[Dict],
                            batch_size: int = DEFAULT_BATCH_SIZE):

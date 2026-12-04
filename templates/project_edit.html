@@ -31,7 +31,7 @@
                 <div>
                     <label class="block text-sm font-medium text-slate-700 mb-2">Source Odoo Version</label>
                     <select name="source_version" required class="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
-                        {% for v in ["8.0", "9.0", "10.0", "11.0", "12.0", "13.0", "14.0", "15.0", "16.0", "17.0"] %}
+                        {% for v in odoo_versions %}
                         <option value="{{ v }}" {% if project.source_version == v %}selected{% endif %}>{{ v }}</option>
                         {% endfor %}
                     </select>
@@ -39,7 +39,7 @@
                 <div>
                     <label class="block text-sm font-medium text-slate-700 mb-2">Target Odoo Version</label>
                     <select name="target_version" required class="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
-                        {% for v in ["10.0", "11.0", "12.0", "13.0", "14.0", "15.0", "16.0", "17.0", "18.0"] %}
+                        {% for v in odoo_versions %}
                         <option value="{{ v }}" {% if project.target_version == v %}selected{% endif %}>{{ v }}</option>
                         {% endfor %}
                     </select>
@@ -67,9 +67,10 @@
                            class="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
                 </div>
                 <div>
-                    <label class="block text-sm font-medium text-slate-700 mb-2">Username</label>
+                    <label class="block text-sm font-medium text-slate-700 mb-2">DB User</label>
                     <input type="text" name="template_user" value="{{ project.template_user }}" required
                            class="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
+                        <p class="mt-1 text-xs text-slate-500">Postgres role Odoo connects as (<code>db_user</code> in odoo.conf), not the Odoo login</p>
                 </div>
                 <div>
                     <label class="block text-sm font-medium text-slate-700 mb-2">Password</label>
@@ -99,9 +100,10 @@
                            class="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
                 </div>
                 <div>
-                    <label class="block text-sm font-medium text-slate-700 mb-2">Username</label>
+                    <label class="block text-sm font-medium text-slate-700 mb-2">DB User</label>
                     <input type="text" name="source_user" value="{{ project.source_user }}" required
                            class="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
+                        <p class="mt-1 text-xs text-slate-500">Postgres role Odoo connects as (<code>db_user</code> in odoo.conf), not the Odoo login</p>
                 </div>
                 <div>
                     <label class="block text-sm font-medium text-slate-700 mb-2">Password</label>
@@ -131,9 +133,10 @@
                            class="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
                 </div>
                 <div>
-                    <label class="block text-sm font-medium text-slate-700 mb-2">Username</label>
+                    <label class="block text-sm font-medium text-slate-700 mb-2">DB User</label>
                     <input type="text" name="target_user" value="{{ project.target_user }}" required
                            class="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
+                        <p class="mt-1 text-xs text-slate-500">Postgres role Odoo connects as (<code>db_user</code> in odoo.conf), not the Odoo login</p>
                 </div>
                 <div>
                     <label class="block text-sm font-medium text-slate-700 mb-2">Password</label>
@@ -214,12 +217,13 @@
                            class="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
                 </div>
                 <div class="md:col-span-2">
-                    <label class="block text-sm font-medium text-slate-700 mb-2">Odoo source path (target version)</label>
+                    <label class="block text-sm font-medium text-slate-700 mb-2">Target Odoo code path (addons of version {{ project.target_version }})</label>
                     <input type="text" name="odoo_source_path" value="{{ project.odoo_source_path or '' }}"
                            placeholder="/path/to/odoo/addons, /path/to/custom/addons"
                            class="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500">
                     <p class="text-xs text-slate-500 mt-2">
-                        A checkout of the <strong>target</strong> version. Read for the field
+                        Odoo's program code (not a database) of the <strong>target</strong>
+                        version, {{ project.target_version }}. Read for the field
                         defaults Odoo declares in Python but not in the schema - most business
                         models keep them there, which is why the database alone finds none.
                         Comma-separated addons paths; no server needs to be running.

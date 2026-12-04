@@ -49,6 +49,26 @@ class BaseTransformation(ABC):
     target_version: str = ""
     table_name: str = ""
     
+    #: Matching criteria to use when the operator has set none for this table. The
+    #: operator's own criteria always win. Empty means "no opinion".
+    default_matching_columns: list = []
+
+    async def prefetch(self, source_db, target_db) -> None:
+        """Load lookups once, before any row is transformed (company map, ...).
+
+        `transform` stays a pure per-row function; anything that needs the databases
+        is read here. Raise to stop the table with a clear message when the data the
+        transformation needs is not there yet - never let rows be guessed at.
+        """
+
+    async def after_migrate(self, source_db, target_db, dry_run: bool) -> list:
+        """Write what the rows themselves cannot carry (link-table rows, ...).
+
+        Runs after the table's inserts/updates, and in a dry run too (then it must
+        write nothing and only report). Returns notes shown to the operator.
+        """
+        return []
+
     def get_field_transformations(self) -> Dict[str, FieldTransformation]:
         """Return dict of field_name -> FieldTransformation."""
         return {}

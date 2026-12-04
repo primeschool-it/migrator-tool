@@ -71,6 +71,7 @@ class TransformationRegistry:
     def auto_discover(self) -> None:
         """Auto-discover transformations from version modules."""
         from . import v12_to_v16  # Import to trigger registration
+        from . import v16_to_v20
         # Add more version modules as needed
 
 

@@ -466,12 +466,37 @@ async def skip_system_tables(
             "message": "Run Map Sync Tables first",
         }
 
+    # Wizards (transient models) and their link tables, from the target's own catalog -
+    # by Odoo's definition rather than by name, so custom modules' wizards are caught.
+    from src.models.project import Project
+    from src.services.database import DatabaseService
+    from src.services.system_tables import wizard_tables
+
+    project = (await db.execute(select(Project).where(Project.id == project_id))).scalar_one()
+    target = DatabaseService(
+        f"postgresql://{project.target_user}:{project.target_password}"
+        f"@{project.target_host}:{project.target_port}/{project.target_db}"
+    )
+    try:
+        await target.connect()
+        wizards = await wizard_tables(target)
+    except Exception as e:  # noqa: BLE001 - say so; do not silently skip the rule
+        return {"error": f"Cannot read the target's catalog for wizard tables: {e}"}
+    finally:
+        await target.disconnect()
+
     decided = []
     for mapping in mappings:
-        verdict = classify(mapping.target_table)
-        if not verdict.skip or mapping.skip:
+        if mapping.skip:
             continue
-        decided.append({"table": mapping.target_table, "reason": verdict.reason})
+        if mapping.target_table in wizards:
+            reason = wizards[mapping.target_table]
+        else:
+            verdict = classify(mapping.target_table)
+            if not verdict.skip:
+                continue
+            reason = verdict.reason
+        decided.append({"table": mapping.target_table, "reason": reason})
         if not dry_run:
             mapping.skip = True
 
@@ -998,9 +1023,22 @@ async def migrate_single_table(
         return {"error": f"Could not connect: {e}"}
 
     try:
-        res = await migrate_mapped_table(
-            db, project, mapping, source_db, target_db, dry_run=dry_run
-        )
+        if dry_run:
+            res = await migrate_mapped_table(
+                db, project, mapping, source_db, target_db, dry_run=True
+            )
+        else:
+            # One table, one transaction: written completely or not at all.
+            from src.services.database import RollbackRequested
+            try:
+                async with target_db.atomic() as tx:
+                    res = await migrate_mapped_table(
+                        db, project, mapping, source_db, tx, dry_run=False
+                    )
+                    if not res.ok and not res.skipped_reason:
+                        raise RollbackRequested()
+            except RollbackRequested:
+                res.warnings.append("rolled back: nothing of this table was kept")
     finally:
         await source_db.disconnect()
         await target_db.disconnect()
@@ -1045,18 +1083,30 @@ async def suggest_matching_rule(
     if not mapping:
         raise HTTPException(status_code=404, detail="Mapping not found")
     
-    # Check if we have a rule in the library
-    rule = library.find_rule(mapping.target_table)
-    
-    if rule:
+    # Version knowledge first, then the library - and only criteria whose columns the
+    # target actually has. Same function Auto-map uses, so the two cannot disagree.
+    from src.models.project import Project
+    from src.services.criteria_suggestion import suggest_criteria
+
+    project = (await db.execute(select(Project).where(Project.id == project_id))).scalar_one_or_none()
+    cols = (await db.execute(
+        select(ColumnMapping.target_column).where(ColumnMapping.table_mapping_id == mapping.id)
+    )).scalars().all()
+    best = suggest_criteria(
+        project.source_version if project else None,
+        project.target_version if project else None,
+        mapping.target_table,
+        cols,
+    )
+    if best:
         return {
             "found": True,
             "rule": {
-                "table_pattern": rule.table_pattern,
-                "columns": rule.columns,
-                "description": rule.description
+                "table_pattern": mapping.target_table,
+                "columns": best["columns"],
+                "description": best["description"],
             },
-            "source": "library"
+            "source": best["source"],
         }
     
     # Try to suggest based on column names
@@ -1327,6 +1377,9 @@ async def fetch_defaults_for_project(
         select(TableMapping).where(
             TableMapping.project_id == project_id,
             TableMapping.skip == False,  # noqa: E712
+            # A table with no source is not migrated, so its defaults do not matter
+            # and its NOT NULL columns are not "missing" anything.
+            TableMapping.source_table.isnot(None),
         )
     )
     mappings = result.scalars().all()
@@ -1347,7 +1400,7 @@ async def fetch_defaults_for_project(
         except Exception as e:  # noqa: BLE001
             source_warning = str(e)
     else:
-        source_warning = "No Odoo source path configured"
+        source_warning = "No target Odoo code path configured (project settings)"
 
     target = DatabaseService(
         f"postgresql://{project.target_user}:{project.target_password}"
@@ -1358,27 +1411,75 @@ async def fetch_defaults_for_project(
     except Exception as e:
         return {"error": f"Cannot connect to target database: {e}"}
 
+    from src.services.related_fields import related_definitions
+
     tables_touched = 0
     applied_total = 0
     still_missing = []
+    odoo_defaults_by_table = {}
+    odoo_warning = None
+    odoo_errors = {}
     try:
+        # Real model names from the target's catalog: guessing dots from underscores
+        # breaks on any model whose name itself contains an underscore.
+        table_model = {
+            r["t"]: r["model"] for r in await target.fetch(
+                "SELECT translate(model, '.', '_') AS t, model FROM ir_model"
+            )
+        }
+
+        # A live Odoo answers what neither the schema nor the source code can: every
+        # default Odoo would put on a new record, computed ones included. Asked once
+        # per model, all in one worker thread (xmlrpc blocks).
+        if use_odoo and project.target_odoo_url:
+            import asyncio
+            from src.services.odoo_defaults import OdooDefaultsService
+
+            wanted = {
+                m.target_table: table_model.get(m.target_table) or model_from_table(m.target_table)
+                for m in mappings
+            }
+
+            def ask_odoo():
+                svc = OdooDefaultsService(
+                    url=project.target_odoo_url,
+                    db=project.target_odoo_db or project.target_db,
+                    username=project.target_odoo_user or "admin",
+                    password=project.target_odoo_password or "",
+                )
+                answers, errors = {}, {}
+                for table, model in wanted.items():
+                    try:
+                        answers[table] = svc.get_field_defaults(model)
+                    except Exception as e:  # noqa: BLE001 - per model, reported below
+                        errors[table] = str(e)
+                return answers, errors
+
+            try:
+                odoo_defaults_by_table, odoo_errors = await asyncio.to_thread(ask_odoo)
+            except Exception as e:  # noqa: BLE001 - login/URL failure: say so, carry on
+                odoo_warning = f"Live Odoo did not answer: {e}"
+        elif use_odoo:
+            odoo_warning = "No live Odoo configured - set it on the project's edit page"
+
         for mapping in mappings:
             defaults = await fetch_schema_defaults(target, mapping.target_table)
-            for field, value in source_defaults.get(
-                model_from_table(mapping.target_table), {}
-            ).items():
+            # Odoo's value wins over the schema's: it is what Odoo itself would write.
+            defaults.update(odoo_defaults_by_table.get(mapping.target_table, {}))
+            model = table_model.get(mapping.target_table) or model_from_table(mapping.target_table)
+            for field, value in source_defaults.get(model, {}).items():
                 defaults.setdefault(field, value)
 
             required = await fetch_required_without_default(target, mapping.target_table)
+            related = await related_definitions(target, mapping.target_table)
 
+            result = await db.execute(
+                select(ColumnMapping).where(ColumnMapping.table_mapping_id == mapping.id)
+            )
+            cols = result.scalars().all()
             if defaults:
-                result = await db.execute(
-                    select(ColumnMapping).where(
-                        ColumnMapping.table_mapping_id == mapping.id
-                    )
-                )
                 applied_here = 0
-                for col in result.scalars().all():
+                for col in cols:
                     if (col.target_column in defaults
                             and not col.default_value
                             and not col.source_column):
@@ -1388,8 +1489,18 @@ async def fetch_defaults_for_project(
                     tables_touched += 1
                     applied_total += applied_here
 
-            # Report only what is still unanswered after everything was applied.
-            unanswered = [c for c in required if c not in defaults]
+            # Report only what is still unanswered after everything was applied: a
+            # column mapped from the source, given a default, or filled through a
+            # related path is answered. Counting those made nearly every table look
+            # broken and hid the few that really are.
+            answered = {
+                c.target_column for c in cols
+                if (c.source_column and not c.skip) or c.default_value
+            }
+            unanswered = [
+                c for c in required
+                if c not in defaults and c not in answered and c not in related
+            ]
             if unanswered:
                 still_missing.append(
                     {"table": mapping.target_table, "columns": unanswered}
@@ -1405,6 +1516,9 @@ async def fetch_defaults_for_project(
         "tables_updated": tables_touched,
         "defaults_applied": applied_total,
         "models_answered_by_source": len(source_defaults),
+        "models_answered_by_odoo": len(odoo_defaults_by_table),
+        "odoo_warning": odoo_warning,
+        "odoo_errors": dict(list(odoo_errors.items())[:10]),
         "source_warning": source_warning,
         "still_missing": still_missing,
     }
@@ -1519,7 +1633,7 @@ async def fetch_defaults(
         except Exception as e:  # noqa: BLE001 - a bad path must not fail the request
             source_warning = str(e)
     else:
-        source_warning = "No Odoo source path configured"
+        source_warning = "No target Odoo code path configured (project settings)"
 
     result = await db.execute(
         select(ColumnMapping).where(ColumnMapping.table_mapping_id == mapping.id)

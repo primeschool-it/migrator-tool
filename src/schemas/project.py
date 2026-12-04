@@ -6,10 +6,9 @@ from typing import List, Optional, Literal
 from pydantic import BaseModel, Field, field_validator, ConfigDict
 
 
-ALLOWED_VERSIONS = [
-    "8.0", "9.0", "10.0", "11.0", "12.0",
-    "13.0", "14.0", "15.0", "16.0", "17.0", "18.0"
-]
+# The one list of Odoo versions. The project forms render their dropdowns from it (it is a
+# Jinja global, see src/api/main.py), so adding a version is this line and nothing else.
+ALLOWED_VERSIONS = [f"{major}.0" for major in range(8, 23)]  # 8.0 .. 22.0
 
 
 class DatabaseConfig(BaseModel):

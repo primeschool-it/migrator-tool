@@ -118,14 +118,27 @@ async def build_column_mapping(
         if not column_sources:
             return {"error": "No matching columns found between source and target tables"}
 
+    # Stored related fields the target declares (journal_id = move_id.journal_id).
+    # They fill a column only when the operator supplied neither a source nor a
+    # default - an explicit choice always wins. See src/services/related_fields.py.
+    from src.services.related_fields import related_definitions
+
+    related_defs = await related_definitions(target_db, mapping.target_table)
+    related = {
+        col: path for col, path in related_defs.items()
+        if col not in column_sources and col not in defaults
+    }
+
     # Library defaults only fill columns nothing else supplies.
     for field_name, value in defaults_library.get_table_defaults(mapping.target_table).items():
-        if field_name not in column_sources and field_name not in defaults:
+        if field_name not in column_sources and field_name not in defaults and field_name not in related:
             defaults[field_name] = value
 
     return {
         "column_sources": column_sources,
         "defaults": defaults,
+        "related": related,
+        "related_defs": related_defs,
         "auto_mapped": auto_mapped,
     }
 
@@ -167,6 +180,49 @@ async def migrate_mapped_table(
         res.mapped_columns = len(built["column_sources"])
         res.auto_mapped = built["auto_mapped"]
 
+        # No criteria chosen: recognise the template's rows by the target's own unique
+        # key instead of inserting duplicates it will reject. Operator criteria win.
+        # See src/services/natural_keys.py for which keys are safe to use.
+        matching_columns = list(mapping.matching_columns or [])
+        natural_note = None
+        # Version knowledge may say how this table's rows are recognised (v20
+        # account_account: code per company in code_store). Operator criteria win.
+        if not matching_columns:
+            from src.transformations.registry import get_registry
+
+            t = get_registry().get_transformation(
+                project.source_version, project.target_version, mapping.target_table
+            )
+            if t and t.default_matching_columns:
+                matching_columns = list(t.default_matching_columns)
+                natural_note = (
+                    f"matched existing rows on {', '.join(matching_columns)} "
+                    f"(from the {project.source_version}->{project.target_version} knowledge "
+                    f"for {mapping.target_table}; no criteria were set)"
+                )
+        if not matching_columns:
+            from src.services.natural_keys import choose_natural_key, fk_columns, unique_keys
+
+            filled = set(built["column_sources"]) | set(built.get("related") or {})
+            chosen, suggestions = choose_natural_key(
+                await unique_keys(target_db, mapping.target_table),
+                filled,
+                await fk_columns(target_db, mapping.target_table),
+            )
+            if chosen:
+                matching_columns = chosen[1]
+                natural_note = (
+                    f"matched existing rows on {', '.join(chosen[1])} - the target's "
+                    f"unique key {chosen[0]} (no criteria were set)"
+                )
+            elif suggestions:
+                name, cols = suggestions[0]
+                natural_note = (
+                    f"no criteria set; the target's unique key {name} ({', '.join(cols)}) "
+                    "includes record ids, so it was not used automatically - set criteria "
+                    "if source rows duplicate the template's"
+                )
+
         stats = await MigrationService().migrate_table(
             source_db=source_db,
             target_db=target_db,
@@ -174,8 +230,10 @@ async def migrate_mapped_table(
             target_table=mapping.target_table,
             column_sources=built["column_sources"],
             defaults=built["defaults"],
+            related=built.get("related"),
+            related_defs=built.get("related_defs"),
             id_mapping=mapping.id_mapping or {},
-            matching_columns=mapping.matching_columns or [],
+            matching_columns=matching_columns,
             # Some tables must not have the template's row overwritten by the source's:
             # ir_config_parameter's value and ir_model_data's external ids belong to the
             # new version. The library rule carries that decision per table.
@@ -200,6 +258,43 @@ async def migrate_mapped_table(
             "did not have"
             for name, n in sorted(stats.constraint_repairs.items())
         ]
+        res.warnings += [
+            f"{col} filled from {path} (a related field in the target)"
+            for col, path in sorted(stats.related_filled.items())
+        ]
+        res.warnings += [
+            f"{col} is a related field in the target but cannot be followed in the "
+            f"source: {why} - left empty"
+            for col, why in sorted(stats.related_unresolved.items())
+        ]
+        if natural_note:
+            res.warnings.append(natural_note)
+        if stats.matched_by_xmlid:
+            res.warnings.append(
+                f"{stats.matched_by_xmlid} row(s) recognised by their xmlid (module.name) "
+                "as records the template already has"
+            )
+        res.warnings += list(stats.transform_notes)
+        if stats.constraints_not_valid:
+            res.warnings.append(
+                "kept as NOT VALID until the ids are repaired: "
+                + ", ".join(stats.constraints_not_valid)
+                + " - some rows still point at records not migrated yet; the full run "
+                "repairs the ids and validates these constraints at the end"
+            )
+        for lost in stats.constraints_lost:
+            res.warnings.append(f"FOREIGN KEY COULD NOT BE RE-ADDED: {lost}")
+        if stats.link_translated:
+            res.warnings.append(
+                "link table: ids translated to the target's for "
+                + ", ".join(f"{c} ({t})" for c, t in sorted(stats.link_translated.items()))
+            )
+        for col, n in sorted(stats.link_untranslatable.items()):
+            parent = stats.link_translated.get(col, "?")
+            res.warnings.append(
+                f"{n} link row(s) left out: their {col} has no counterpart in the target's "
+                f"{parent} - migrate {parent} first, or the record no longer exists"
+            )
         if stats.stale_id_mappings:
             res.warnings.append(
                 f"{stats.stale_id_mappings} saved match(es) pointed at target rows that "

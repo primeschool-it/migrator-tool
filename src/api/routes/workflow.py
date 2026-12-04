@@ -72,6 +72,7 @@ async def create_database_step(
             pg_port=pg_port,
             pg_user=pg_user,
             pg_password=pg_password,
+            target_user=(project.target_user or "").strip() or None,
             progress=progress,
         )
         if not outcome.get("success"):
@@ -243,10 +244,22 @@ async def start_migration_step(
                 await service.start_migration(project_id)
 
             proj = await service._get_project(project_id)
-            out = await run_migration(
-                bg_db, proj, source_db, target_db,
-                dry_run=dry_run, progress=progress, workflow_service=service,
-            )
+            if dry_run:
+                out = await run_migration(
+                    bg_db, proj, source_db, target_db,
+                    dry_run=True, progress=progress, workflow_service=service,
+                )
+            else:
+                # The whole run - loading every table and repairing the ids - is one
+                # transaction, committed only when it has finished. A crash, a killed
+                # process or a restart midway leaves the target exactly as it was,
+                # instead of half-loaded with source ids that mean something else.
+                # Other connections (the UI's row counts) see the result at the end.
+                async with target_db.atomic() as tx:
+                    out = await run_migration(
+                        bg_db, proj, source_db, tx,
+                        dry_run=False, progress=progress, workflow_service=service,
+                    )
 
             payload = out.to_dict()
             payload["dry_run"] = dry_run

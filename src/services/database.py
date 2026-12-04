@@ -135,6 +135,23 @@ class DatabaseService:
             async with conn.transaction():
                 yield conn
 
+    @asynccontextmanager
+    async def atomic(self):
+        """`async with target_db.atomic() as tx:` - everything done through `tx` commits
+        together at the end of the block, or not at all: an exception,
+        RollbackRequested, a killed process or a dropped connection all leave the
+        database as it was. `tx` has this class's interface (see TransactionalDb)."""
+        async with self.pool.acquire() as conn:
+            tr = conn.transaction()
+            await tr.start()
+            try:
+                yield TransactionalDb(conn)
+            except BaseException:
+                await tr.rollback()
+                raise
+            else:
+                await tr.commit()
+
 
 class ProjectDatabaseService:
     """Database service for a specific project."""
@@ -205,3 +222,65 @@ class ProjectDatabaseService:
             f"postgresql://{self.project.template_user}:{self.project.template_password}"
             f"@{self.project.template_host}:{self.project.template_port}/{self.project.template_db}"
         )
+
+
+class RollbackRequested(Exception):
+    """Raised inside `DatabaseService.atomic()` to undo the whole block on purpose."""
+
+
+class TransactionalDb:
+    """The DatabaseService interface over ONE connection inside ONE transaction.
+
+    Migration code is written against DatabaseService, whose methods each borrow a
+    pool connection - so every statement autocommitted on its own, and a run that died
+    halfway left the target holding source ids that mean something else. Passing this
+    instead makes the whole block atomic without touching that code.
+
+    Every statement runs in its own savepoint. In Postgres one failed statement aborts
+    the entire transaction - including failures the code catches on purpose (a
+    constraint that cannot be re-added, a catalog table a non-Odoo database lacks).
+    The savepoint confines such a failure to its own statement, so caught errors stay
+    harmless exactly as they were in autocommit mode.
+    """
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    async def _guarded(self, fn, *args):
+        async with self.conn.transaction():  # nested: a savepoint
+            return await fn(*args)
+
+    async def fetch(self, query: str, *args):
+        return await self._guarded(self.conn.fetch, query, *args)
+
+    async def fetchrow(self, query: str, *args):
+        return await self._guarded(self.conn.fetchrow, query, *args)
+
+    async def fetchval(self, query: str, *args):
+        return await self._guarded(self.conn.fetchval, query, *args)
+
+    async def execute(self, query: str, *args) -> None:
+        await self._guarded(self.conn.execute, query, *args)
+
+    async def executemany(self, query: str, args_list) -> None:
+        if args_list:
+            await self._guarded(self.conn.executemany, query, args_list)
+
+    async def get_columns(self, table: str, schema: str = "public"):
+        rows = await self.fetch(
+            """
+            SELECT column_name, data_type, is_nullable = 'YES' as is_nullable,
+                   column_default, character_maximum_length
+            FROM information_schema.columns
+            WHERE table_schema = $1 AND table_name = $2
+            ORDER BY ordinal_position
+            """,
+            schema, table,
+        )
+        return [dict(r) for r in rows]
+
+    def savepoint(self):
+        """A savepoint the caller starts and then commits or rolls back:
+        `sp = tx.savepoint(); await sp.start(); ...; await sp.rollback()`."""
+        return self.conn.transaction()
+

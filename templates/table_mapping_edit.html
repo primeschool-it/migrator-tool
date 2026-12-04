@@ -271,9 +271,8 @@
         <div class="mb-4">
             <label class="block text-sm font-medium text-slate-700 mb-2">Quick Select Presets</label>
             <div class="flex flex-wrap gap-2">
-                <button onclick="applyPreset(['id'])" class="px-3 py-1.5 bg-slate-100 text-slate-700 text-sm rounded-lg hover:bg-slate-200 border border-slate-300">
-                    Use ID
-                </button>
+                {# No "Use ID" preset: ids are numbered per database, so a source id never
+                   identifies the same record in the target - it matched unrelated rows. #}
                 <button onclick="applyPreset(['login'])" class="px-3 py-1.5 bg-slate-100 text-slate-700 text-sm rounded-lg hover:bg-slate-200 border border-slate-300">
                     Use Login
                 </button>
@@ -548,7 +547,14 @@
                 </thead>
                 <tbody class="divide-y divide-slate-200">
                     {% for col in column_mappings %}
-                    {% set is_required_missing = col.is_nullable == false and not col.source_column and not col.default_value and not col.skip %}
+                    {# Skipping does not exempt a NOT NULL column: the INSERT still has to put something
+                       there, so a required column with no source and no default fails the
+                       migration whether or not it is skipped. Show it red either way. #}
+                    {# A stored related field with nothing else supplying it is read through
+                       its path in the source (src/services/related_fields.py), so it is
+                       filled, not missing - unless the run reports the path unresolvable. #}
+                    {% set related_path = (related_defs or {}).get(col.target_column) if not col.source_column and not col.default_value else none %}
+                    {% set is_required_missing = col.is_nullable == false and not col.source_column and not col.default_value and not related_path %}
                     {% set has_mapping = col.source_column or col.default_value %}
                     <!-- {{ col.target_column }}: is_nullable={{ col.is_nullable }} type={{ col.data_type }} skip={{ col.skip }} -->
                     <tr class="hover:bg-slate-50 
@@ -585,6 +591,11 @@
                                 </option>
                                 {% endfor %}
                             </select>
+                            {% if related_path %}
+                            <div class="mt-1 text-xs text-indigo-700" title="A stored related field in the target. With no source column and no default, the tool reads it through this path in the source. Set a source or default to override.">
+                                &#8627; {{ related_path }} <span class="text-slate-400">(related, from Odoo)</span>
+                            </div>
+                            {% endif %}
                         </td>
                         
                         <!-- Default Value -->
@@ -1121,6 +1132,7 @@ async function runMigrationDirect(dryRun = false) {
     
     console.log('Starting migration...');
     
+    const before = lastTableCounts;
     try {
         const response = await fetch(`/api/mappings/tables/{{ mapping.target_table }}/migrate?project_id={{ project.id }}&dry_run=${dryRun}`, {
             method: 'POST'
@@ -1129,11 +1141,12 @@ async function runMigrationDirect(dryRun = false) {
         const data = await response.json();
         console.log('Migration response:', data);
         
+        const after = await refreshTableCounts();
         if (data.error) {
             showStatus(data.error, true);
-            showMigrationResults(data, dryRun, true);
+            showMigrationResults(data, dryRun, true, before, after);
         } else {
-            showMigrationResults(data, dryRun, false);
+            showMigrationResults(data, dryRun, false, before, after);
         }
     } catch (e) {
         console.error('Migration exception:', e);
@@ -1149,7 +1162,7 @@ async function runMigration(dryRun = false) {
     await runMigrationDirect(dryRun);
 }
 
-function showMigrationResults(data, dryRun, isError) {
+function showMigrationResults(data, dryRun, isError, before = null, after = null) {
     const panel = document.getElementById('migration-results');
     const icon = document.getElementById('result-icon');
     const title = document.getElementById('result-title');
@@ -1201,23 +1214,25 @@ function showMigrationResults(data, dryRun, isError) {
     document.getElementById('result-skipped').textContent = skipped;
     document.getElementById('result-time').textContent = (data.elapsed_seconds || 0) + 's';
     
-    // Set source/target counts
-    const sourceCount = data.source_count || 0;
-    const targetBefore = data.target_before || 0;
-    const targetAfter = data.target_after || 0;
-    
-    document.getElementById('result-source-count').textContent = sourceCount || '-';
-    document.getElementById('result-target-before').textContent = targetBefore || '-';
-    document.getElementById('result-target-after').textContent = targetAfter || '-';
-    
-    // Calculate migration percentage (migrated = target records with x_legacy_id)
-    // After migration, the migrated count is: (inserted + updated) from this run + previously migrated
-    const migratedCount = data.inserted + data.updated + (targetBefore - data.to_update);
-    const migrationPct = sourceCount > 0 ? Math.round((migratedCount / sourceCount) * 100) : 0;
+    // Source/target counts and % migrated. Taken from /table-counts before and after
+    // the run (x_legacy_id in the target), not derived from this run's insert/update
+    // numbers: those say nothing about earlier runs, and the target also holds the
+    // template's own rows. A real 0 is shown as 0; only an unknown value is '-'.
+    const fmt = v => (v === null || v === undefined) ? '-' : Number(v).toLocaleString();
+    const sourceCount = data.source_count ?? (after ? after.source_count : null);
+    document.getElementById('result-source-count').textContent = fmt(sourceCount);
+    document.getElementById('result-target-before').textContent = fmt(before ? before.target_count : null);
+    document.getElementById('result-target-after').textContent = fmt(after ? after.target_count : null);
+
     const pctEl = document.getElementById('result-migration-pct');
-    pctEl.textContent = migrationPct + '%';
-    // Color code: red < 50%, yellow 50-99%, green 100%
-    if (migrationPct >= 100) {
+    const migrationPct = (after && after.source_count > 0)
+        ? Math.round((after.migrated_count / after.source_count) * 100)
+        : null;
+    pctEl.textContent = migrationPct === null ? '-' : migrationPct + '%';
+    // Color code: grey unknown, red < 50%, yellow 50-99%, green 100%
+    if (migrationPct === null) {
+        pctEl.className = 'text-xl font-bold text-slate-400';
+    } else if (migrationPct >= 100) {
         pctEl.className = 'text-xl font-bold text-emerald-600';
     } else if (migrationPct >= 50) {
         pctEl.className = 'text-xl font-bold text-amber-600';
@@ -1560,19 +1575,25 @@ function displayLibrarySuggestion(data) {
     const container = document.getElementById('library-suggestion');
     
     if (data.found) {
-        // Rule found in library
+        // From the version knowledge the engine already uses it when no criteria are
+        // set; from the library it is a suggestion to apply. Say which.
+        const fromKnowledge = data.source === 'knowledge';
+        const heading = fromKnowledge
+            ? '✓ Used automatically (no criteria needed)'
+            : '✓ Rule Found in Library';
+        const applyLabel = fromKnowledge ? 'Pin to this project' : 'Apply Rule';
         container.innerHTML = `
             <div class="bg-green-50 border border-green-200 rounded-lg p-4">
                 <div class="flex items-start justify-between">
                     <div>
-                        <h3 class="font-semibold text-green-900">✓ Rule Found in Library</h3>
+                        <h3 class="font-semibold text-green-900">${heading}</h3>
                         <p class="text-sm text-green-800 mt-1">${escapeHtml(data.rule.description)}</p>
                         <div class="mt-2 text-sm text-green-700">
                             <span class="font-medium">Match on columns:</span> ${data.rule.columns.join(', ')}
                         </div>
                     </div>
                     <button onclick="applyLibraryRule()" class="px-3 py-1.5 bg-green-600 text-white text-sm rounded-lg hover:bg-green-700">
-                        Apply Rule
+                        ${applyLabel}
                     </button>
                 </div>
             </div>
@@ -1717,7 +1738,7 @@ document.addEventListener('DOMContentLoaded', function() {
 {% endif %}
 
 // Fetch Odoo defaults for this table
-async function fetchOdooDefaults() {
+async function fetchOdooDefaults(retried = false) {
     const btn = document.querySelector('button[onclick="fetchOdooDefaults()"]');
     const originalText = btn.innerHTML;
     btn.disabled = true;
@@ -1752,6 +1773,15 @@ async function fetchOdooDefaults() {
             // which source answered and which did not.
             const missingRequired = (data.required_no_default || []).length;
             const odooFailed = !!data.odoo_warning;
+            // Same as Fetch Defaults (all): offer the live Odoo instead of only saying
+            // it was missing.
+            if (missingRequired && odooFailed && !retried) {
+                const ok = await promptLiveOdoo({
+                    reason: `${missingRequired} required column(s) of ${data.table} have no `
+                          + `value. ${data.odoo_warning}`,
+                });
+                if (ok) return await fetchOdooDefaults(true);
+            }
             const lines = [
                 data.defaults_found
                     ? `${data.defaults_found} found, ${data.defaults_applied} applied to unmapped columns.`
@@ -1782,6 +1812,11 @@ async function fetchOdooDefaults() {
     }
 }
 
+// The counts card's numbers, kept so a migration result can show before/after.
+// They come from /table-counts, which counts x_legacy_id in the target - the same
+// truth the card shows. The migrate API itself does not return target counts.
+let lastTableCounts = null;
+
 // Fetch and display table record counts
 async function refreshTableCounts() {
     const sourceEl = document.getElementById('count-source');
@@ -1799,8 +1834,9 @@ async function refreshTableCounts() {
         
         if (data.error) {
             console.error('Error fetching counts:', data.error);
-            return;
+            return null;
         }
+        lastTableCounts = data;
         
         if (sourceEl) sourceEl.textContent = data.source_count !== undefined ? data.source_count.toLocaleString() : '-';
         if (targetEl) targetEl.textContent = data.target_count !== undefined ? data.target_count.toLocaleString() : '-';
@@ -1822,6 +1858,7 @@ async function refreshTableCounts() {
         } else if (pctEl) {
             pctEl.textContent = '-';
         }
+        return data;
     } catch (e) {
         console.error('Failed to fetch table counts:', e);
         if (sourceEl) sourceEl.textContent = '?';
@@ -1837,4 +1874,5 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 {% endif %}
 </script>
+{% include 'partials/live_odoo_prompt.html' %}
 {% endblock %}

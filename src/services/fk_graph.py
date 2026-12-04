@@ -24,6 +24,10 @@ class ForeignKey:
     parent_table: str
     parent_column: str = "id"
     constraint_name: str = ""
+    #: NOT NULL column: a row cannot exist without its parent. Only these order the
+    #: migration; optional FKs (create_uid, a partner's salesperson...) are filled by
+    #: the id-repair pass after everything is loaded.
+    is_required: bool = True
 
     @property
     def is_self_reference(self) -> bool:
@@ -39,7 +43,8 @@ _FK_QUERY = """
         child.relname                        AS child_table,
         child_col.attname                    AS fk_column,
         parent.relname                       AS parent_table,
-        parent_col.attname                   AS parent_column
+        parent_col.attname                   AS parent_column,
+        child_col.attnotnull                 AS is_required
     FROM pg_constraint con
     JOIN pg_class child            ON child.oid = con.conrelid
     JOIN pg_class parent           ON parent.oid = con.confrelid
@@ -66,6 +71,7 @@ async def fetch_foreign_keys(db) -> List[ForeignKey]:
             parent_table=r["parent_table"],
             parent_column=r["parent_column"],
             constraint_name=r["constraint_name"],
+            is_required=bool(r["is_required"]),
         )
         for r in rows
     ]
@@ -88,6 +94,15 @@ def build_dependency_graph(
     """
     graph: Dict[str, Set[str]] = {}
     for fk in fks:
+        # Only required FKs order the load. Counting optional ones (create_uid on
+        # every table, res_partner.user_id...) welded 47 Odoo tables into one cycle and
+        # put account_move before res_partner and res_groups_users_rel before res_users;
+        # with required FKs only, Odoo 20 has no cycle at all. Optional FKs are
+        # translated by the id-repair pass once every table is loaded.
+        if not fk.is_required:
+            if tables is None or fk.child_table in tables:
+                graph.setdefault(fk.child_table, set())
+            continue
         if tables is not None and (
             fk.child_table not in tables or fk.parent_table not in tables
         ):

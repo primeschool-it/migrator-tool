@@ -85,7 +85,8 @@ async def test_the_source_column_is_read_once_however_many_targets_it_feeds():
         column_sources={"partner_id": "partner_id", "customer_id": "partner_id"},
     )
 
-    select_row = next(q for q in seen if q.strip().startswith("SELECT id,"))
+    # Columns are qualified with the alias `t` (related-field joins sit beside them).
+    select_row = next(q for q in seen if q.strip().startswith("SELECT t.id,"))
     assert select_row.count('"partner_id"') == 1, select_row
 
 

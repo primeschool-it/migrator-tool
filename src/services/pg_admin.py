@@ -113,7 +113,21 @@ async def copy_database(
 
     `target_db` must not exist. Raises a message naming the blocking sessions
     if the source cannot be freed.
+
+    With no explicit `owner`, the copy gets the **template's owner**. Postgres
+    otherwise makes the role running the statement the owner - the superuser the
+    tool connects as - and Odoo only lists databases owned by its own role
+    (`datdba = current_user`). The copy was then invisible to the Odoo that
+    serves the template: `/web/login` redirected to the database selector. The
+    template is by definition a database the operator's Odoo already serves, so
+    its owner is the right one whatever that role is called.
     """
+    if owner is None:
+        owner = await conn.fetchval(
+            "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = $1",
+            template_db,
+        )
+
     sql = f'CREATE DATABASE "{target_db}" TEMPLATE "{template_db}"'
     if owner:
         sql += f' OWNER "{owner}"'

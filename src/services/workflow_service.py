@@ -52,6 +52,7 @@ class WorkflowService:
         pg_port: int = 5432,
         pg_user: str = "postgres",
         pg_password: str = "",
+        target_user: Optional[str] = None,
         progress=None,
     ) -> Dict[str, Any]:
         """
@@ -102,6 +103,24 @@ class WorkflowService:
                     raise Exception(
                         f"Template database '{template_db_name}' does not exist on "
                         f"{pg_host}:{pg_port}. Check the template setting in project settings."
+                    )
+                done(msg)
+
+            # The project's DB user is what every later stage connects as. Check it
+            # exists *before* dropping anything: a wrong one (typically the Odoo login
+            # typed where the Postgres role belongs) otherwise surfaces only at Prepare,
+            # after the target has already been dropped and recreated.
+            if target_user:
+                msg = f"Checking DB user '{target_user}'"
+                step(msg, 20)
+                role_exists = await conn.fetchval(
+                    "SELECT 1 FROM pg_roles WHERE rolname = $1", target_user
+                )
+                if not role_exists:
+                    raise Exception(
+                        f'Target DB user "{target_user}" does not exist on {pg_host}:{pg_port}. '
+                        f"Use the Postgres role Odoo connects as (db_user in odoo.conf), "
+                        f"not the Odoo login. Fix it in project settings. Nothing was dropped."
                     )
                 done(msg)
 

@@ -6,7 +6,7 @@
 
 A web tool for **migrating an Odoo database from one version to another**. It is a FastAPI + Jinja app driven by a human operator, interactively, one table at a time — not a batch job.
 
-It is a **general** tool: it is not tied to one database or one version pair. Version-specific knowledge belongs in `src/transformations/` (registry keyed by `(source_ver, target_ver, table)`), and everything else — FK discovery, ordering, remapping — is derived from the catalog at runtime. `v12_to_v16` is currently the only implemented pair, but nothing outside `transformations/` may assume it.
+It is a **general** tool: it is not tied to one database or one version pair. Version-specific knowledge belongs in `src/transformations/` (registry keyed by `(source_ver, target_ver, table)`), and everything else — FK discovery, ordering, remapping — is derived from the catalog at runtime. Implemented pairs: `v12_to_v16` and `v16_to_v20` (started 2026-12-02: `account_reconcile_model`, whose `rule_type` values and new required `trigger` changed meaning). Nothing outside `transformations/` may assume a pair. The registry matches the exact pair, so a 16→18 project does not get v16_to_v20's rules - see ISSUES.md for keying knowledge by the version that changed it instead.
 
 Assumes **superuser on the destination** — it runs `CREATE DATABASE ... TEMPLATE`,
 `DROP DATABASE ... WITH (FORCE)` and `ALTER TABLE` on every table. The source is only ever read.
@@ -31,6 +31,14 @@ createdb migrator             # the tool's OWN metadata db - not a db being migr
 python app.py                 # -> http://127.0.0.1:5000  (/docs, /redoc)
 ```
 
+If `python -m venv` fails with `ensurepip is not available` (Debian/Ubuntu without the
+`python3.X-venv` package) and you have no sudo, use uv:
+`uv venv .venv --python /usr/bin/python3 && uv pip install --python .venv/bin/python -r requirements.txt`.
+A `.venv` copied from another machine does not work: its `pyvenv.cfg` points at the
+other machine's interpreter, so `.venv/bin/python` is missing. Rebuild it, don't copy it.
+Note `pyproject.toml` declares `requires-python >=3.11` while this file says 3.10+; the app
+and all tests run on 3.10.12 (verified 2026-12-02), so the pyproject bound is the stale one.
+
 Tables are auto-created on startup by `init_db()`; there is no migration step to run
 (see Dead code for what `alembic` in the dependencies is worth). CLI: `python -m src.cli.main`
 (`init`, `list-projects`, `create`, `prepare <id>`, `migrate <id> -t <table>`).
@@ -45,7 +53,7 @@ the knowledge base below is worth exporting.
 ### Verify the machine can actually run a migration
 
 ```bash
-pytest tests/                                    # 57 tests
+pytest tests/                                    # 125 unit tests pass without postgres (2026-12-02)
 pytest tests/test_integration_new_project.py -v  # needs a real postgres superuser
 ```
 
@@ -100,7 +108,7 @@ src/api/main.py          app factory + ALL the HTML page routes, defined inline
 src/api/routes/          projects.py, mappings.py (~1500 lines, the real one), migrations.py, workflow.py
 src/models/              project.py, mapping.py, workflow.py (SQLAlchemy 2.0)
 src/services/            the migration engine — see below
-src/transformations/     registry keyed by (source_ver, target_ver, table); only v12_to_v16 exists
+src/transformations/     registry keyed by (source_ver, target_ver, table); v12_to_v16, v16_to_v20
 defaults_library/        field defaults + matching rules (static list + user JSON overlay)
 templates/               Jinja pages
 ```
@@ -167,6 +175,13 @@ beats `SKIP_EXACT` beats `SKIP_PATTERNS`. **Unrecognised tables are kept**: a ta
 is silent data loss, one wrongly migrated is visible and fixable. For calibration, on a v16 target
 carrying `base` + `mail` + one business module it skipped 124 of 199 tables.
 
+**Wizards are recognised from the catalog, not by name** (`system_tables.wizard_tables`, added
+2026-12-02): every model with `ir_model.transient = true`, and every many-to-many link table with a
+transient model on either side (`account_account_account_merge_wizard_rel`), read from the target.
+Skip system tables applies it before the name rules (the dry run gives each table's reason), and
+Load both creates wizard tables already skipped, so a new project never sets them to migrate. A link
+table also declared by a field between two real models is not treated as a wizard's.
+
 ### Reading the two databases
 
 `GET /api/projects/{id}/odoo-report` (UI: "Database Report" on the project page) reports each side's
@@ -189,6 +204,67 @@ already parses as a JSON *object* is passed through, not double-wrapped.
 
 Only lossless, unambiguous conversions belong there. Anything requiring a decision about *meaning*
 — a renamed column, a v12 boolean becoming a v16 rank — is a transformation in `src/transformations/`.
+
+### Stored related fields — followed through the source, from the target's own definition
+
+Newer Odoo stores fields older versions only computed: v17 made
+`account_bank_statement_line.journal_id` a stored, required column
+(`related='move_id.journal_id'`), which v16 reached through the move. `src/services/related_fields.py`
+reads `ir_model_fields.related` from the **target** and follows the same path in the **source** with
+`LEFT JOIN`s in the source query, so nothing is configured per table, client or version. The value
+read is a *source* id like any copied FK, so the normal remap converts it once the parent is
+migrated (parents first). Precedence: operator's source column > operator's default > related path
+> library defaults - a related path never overrides an explicit choice. The first step follows the
+operator's column mapping (a renamed many-to-one still works) and is expanded through other related
+fields when the source lacks it. Unfollowable paths are reported as run warnings and left empty,
+never guessed: steps that are not a stored many-to-one in the source, `_inherits` delegation
+(`res_users.tz` lives on `res_partner`), and values computed in Python. Only real target columns
+count (`store` is also true for attachment-backed `image_*` fields). The column page shows
+`↳ move_id.journal_id (related, from Odoo)` and does not flag such a NOT NULL column red.
+On 16→20: `account_bank_statement_line.journal_id`/`company_id` and `account_move_line.invoice_date`
+are followed; `mail_activity.user_tz` and `product_product.is_favorite` are reported. Pinned by
+`tests/test_related_fields.py`.
+
+### No criteria set — the target's own unique key recognises template rows
+
+With no matching criteria, every source row used to be inserted as new and the target's unique key
+rejected the ones the template already had (`account_payment_method_name_code_unique`). Now
+`table_migrator` falls back to a unique key read from the target (`src/services/natural_keys.py`):
+plain unique indexes only (no partial, no expression), every column filled from the source, and
+**no column holding a record id** - FK columns come from both `pg_constraint` and Odoo's `many2one`
+fields, because a source id and a target id are different numberings and `(code, company_id)` could
+match the wrong row by coincidence. Such keys are only suggested in the run warnings. Narrowest safe
+key wins; operator criteria always win. Each run says which key it used. Pinned by
+`tests/test_natural_keys.py`.
+
+### xmlid matching, company-dependent JSON, transformation hooks (2026-12-02)
+
+- **xmlid layer** (`migration_service._xmlid_matches`): after `x_legacy_id` and the saved
+  `id_mapping`, before criteria, a source row whose xmlid (`module.name`) also exists in the target
+  is matched to that row. Module-shipped records keep their xmlid across databases while ids and
+  names differ (`base.main_company`: "YourCompany" vs "My Company" - name criteria would have
+  inserted a second company). `__export__`/`__import__` xmlids are per database and ignored.
+- **Company-dependent JSON matching** (`_match_keys`): a JSON-object match value compares entry by
+  entry, so source `{"1": "101000"}` matches a target `code_store` that holds that entry even if the
+  account is shared with other companies. Scalars compare as text, as before.
+- **Transformation hooks** (`BaseTransformation`): `prefetch(source, target)` loads lookups once
+  and raises to stop the table rather than guess; `after_migrate(source, target, dry_run)` writes
+  what rows cannot carry and returns notes; `default_matching_columns` supplies criteria when the
+  operator set none (operator criteria win). `src/transformations/lookups.company_map` gives
+  source->target company ids (migrated `res_company` first, then the same xmlid).
+- **v16_to_v20/account_account**: `code`+`company_id` -> `code_store {target company: code}`,
+  `deprecated` -> `active`, a row per account in `account_account_res_company_rel`, criteria
+  `code_store`. Never merges accounts across companies. On a v16 demo chart against a v20 template:
+  43 source accounts -> 40 matched, 3 inserted. Watch for criteria set to `["id"]` (the "Use ID" preset) - they win over
+  the knowledge and match unrelated accounts by number.
+- **Suggested criteria come from one place** (`src/services/criteria_suggestion.py`), used by both
+  the table page (`suggest-rule`) and Auto-map: version knowledge first, then the rule library, and
+  only if every column exists in the target table and none is `id`. The built-in
+  `account_account: code + company_id` rule is therefore still offered for 12->16 but not for a v20
+  target, where it would have matched nothing and overridden the knowledge. The page says
+  "Used automatically" for a knowledge suggestion. The "Use ID" preset was removed, and the two
+  `id` rules it had saved into `user_rules.json` (account_account, res_partner) were deleted
+  (backup in /tmp, 2026-12-02).
 
 ### `on_existing` — when the template's row should win
 
@@ -315,14 +391,50 @@ Check the direction every single time.
   an Odoo was running against the template. `pg_admin.py` had been written to solve exactly this but
   was imported by nothing; both callers now use it. Verified against a template with 30 live Odoo
   sessions: the copy succeeds and the template is left accepting connections again.
+- (2026-12-02) The target created by Create/Recreate Database was **owned by the superuser** that ran
+  the copy, so the Odoo serving the template could not see it - Odoo lists only databases owned by
+  its own role, and `/web/login` redirected to the database selector. `copy_database` now defaults
+  `OWNER` to the template's owner (an explicit `owner=` still wins). Pinned by
+  `tests/test_pg_admin_owner.py`.
+- (2026-12-02) A wrong DB user was **accepted on save** and only failed stages later - typically the
+  Odoo login (`admin`) typed where the Postgres role belongs. Saving (create and edit) now runs
+  `src/services/connection_check.py` and refuses to store a project whose source, template or
+  target connection fails, naming which and why. A target that does not exist yet is fine (stage 0
+  creates it); then only its credentials are checked, against the template db on the same server or
+  `postgres`. Recreate Database also checks the target DB user exists *before* dropping anything.
+  The form field is labelled **DB User** with a hint. Note: where `pg_hba` trusts localhost, a wrong
+  *password* is still accepted - only the role is checked. Pinned by `tests/test_connection_check.py`.
+- (2026-12-02) **Load both** (`projects.py` `load-both`) created column mappings without the target's
+  `data_type` / `is_nullable`, so every target-only column showed as type "unknown" and nullable - a
+  NOT NULL column with no source (v18+ `res_partner.autopost_bills`) got no REQ badge and failed only
+  at INSERT. It now stores both, and a re-run refreshes them on existing columns (schema facts only;
+  source/default/skip decisions are untouched). The column table also shows a required column with
+  no source and no default in red **even when skipped** - skipping does not exempt it from NOT NULL.
 
 **Still live:**
-- **No transactions.** Every statement autocommits on its own pooled connection; a mid-table
-  failure leaves rows committed and unrollbackable. `DatabaseService.transaction()` exists and
-  is used by nothing.
+- (Fixed 2026-12-02) **Transactions.** The full run (load + id repair + validation) is one
+  transaction (`DatabaseService.atomic()` -> `TransactionalDb`), committed only at the end; each
+  table is a savepoint, rolled back alone if it fails. The per-table Migrate is one transaction too.
+  Every statement runs in its own savepoint, because one failed statement aborts a Postgres
+  transaction even when the code catches it on purpose. Consequence: other connections (the UI's
+  counts) see a full run's rows only when it finishes; per-table outcomes are recorded only then.
 - `_bulk_insert`/`_bulk_update` are **not bulk** — one round-trip per row.
-- `_recreate_constraints` **swallows failures**; FK-violating data leaves the FK dropped silently.
-- M2M tables still cannot be FK-remapped (no `x_legacy_id`), and their synthetic `_source_id` uses
+- (Fixed 2026-12-02) `_recreate_constraints` swallowed failures, so an FK whose rows still held
+  source ids was dropped for good. It now re-adds such a constraint `NOT VALID`; the run validates
+  every NOT VALID FK after the id repair and reports what still fails ("lost" only if even NOT
+  VALID fails).
+- (Fixed 2026-12-02) **Order by required FKs only** (`fk_graph`, `ForeignKey.is_required` from
+  `attnotnull`). Counting optional FKs (`create_uid` on every table) put 47 Odoo tables in one cycle
+  and their order was arbitrary (`account_move` before `res_partner`). With required FKs only,
+  Odoo 20 has no cycle. Optional FKs are translated by the repair pass, which now also translates
+  links into tables the template owns (not migrated) through their xmlid (phase 2b).
+- (Fixed 2026-12-02) M2M link rows are now **translated before matching**: each FK column's source id
+  becomes the target id through the parent's `x_legacy_id`, then its xmlid (template-owned parents:
+  groups, tags...). Rows with an id that has no counterpart are left out and counted, never written
+  with source ids. Before this, `account_account_account_tag` inserted 8 links on the wrong accounts
+  and treated 5 as "already there" by coincidence of numbers. Still true: the remapper skips link
+  tables (no `x_legacy_id`), so a link table migrated *before* its parents loses those rows - parents
+  first. And their synthetic `_source_id` uses
   per-process-salted `hash()` so it means nothing across runs. Re-inserting is fixed: with no `id`
   column, the mapped columns *are* the natural key, so `migrate_table` matches on all of them and a
   second run recognises existing links instead of failing on the primary key.
@@ -337,6 +449,13 @@ Check the direction every single time.
 - `OdooDefaultsService` is synchronous XML-RPC. The live callers (`projects.test-odoo`,
   `mappings.fetch-defaults`) push it onto `asyncio.to_thread`; the older
   `mappings.fetch-odoo-defaults` still blocks the event loop.
+
+**Not handled yet — see [ISSUES.md](ISSUES.md)** (recorded 2026-12-02): polymorphic
+`res_model`/`res_id` references are never remapped; FKs into template-owned tables keep source ids
+(no xmlid resolution); most 12→16 data-model changes have no transformation (`account_invoice` →
+`account_move` above all); non-English `ir_translation` values are dropped; `ir_sequence_<id>` PG
+sequences do not follow the new ids; the filestore is not copied; no post-migration `-u all` or
+accounting checks. Read it before starting new work, and update it as items are fixed.
 
 ## Dead and duplicated code
 
@@ -392,7 +511,7 @@ Check the direction every single time.
   connection forms that reads as "the button does nothing". `partials/form_success.html` therefore
   fires `showToast()` and scrolls itself into view; keep that when adding new form results.
 - Explicit SQL over dynamic cleverness.
-- `tests/` holds 57 tests (`pytest tests/`). They cover the engine's pure logic — fk graph, remapper,
+- `tests/` holds 125 unit tests (`pytest tests/`, 2026-12-02). They cover the engine's pure logic — fk graph, remapper,
   transformations, knowledge base, operations, progress, type coercion, schema defaults — plus two
   integration tests that skip unless a superuser Postgres is reachable. Nothing covers the HTML routes
   or the UI, so changes there still have to be verified by driving the actual flow against a real

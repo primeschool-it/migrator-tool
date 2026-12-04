@@ -531,7 +531,7 @@ async function verifyReferences() {
 
 // Fills every mapped table in one pass: the per-table button reopens the target and
 // re-walks the Odoo source each time, which does not scale to a couple of hundred.
-async function fetchAllDefaults() {
+async function fetchAllDefaults(retried = false) {
     const btn = document.getElementById('defaults-btn');
     const original = btn.innerHTML;
     btn.disabled = true;
@@ -542,15 +542,33 @@ async function fetchAllDefaults() {
         if (d.error) { showStatus(d.error, true); return; }
 
         const missing = d.still_missing || [];
+        // Required columns are still empty and Odoo was not asked (or could not be):
+        // offer to set the live Odoo now and retry, rather than only reporting it.
+        const odooUnasked = d.odoo_warning || Object.keys(d.odoo_errors || {}).length;
+        if (missing.length && odooUnasked && !retried) {
+            const ok = await promptLiveOdoo({
+                reason: `${missing.length} table(s) still have required columns with no value. `
+                      + (d.odoo_warning || 'The live Odoo refused some models.'),
+            });
+            if (ok) return await fetchAllDefaults(true);
+        }
         const lines = [
             `${d.defaults_applied} default(s) applied across ${d.tables_updated} of `
             + `${d.tables_examined} table(s). `
-            + `Odoo's source answered for ${d.models_answered_by_source} model(s).`,
+            + `Live Odoo answered for ${d.models_answered_by_odoo || 0} model(s); `
+            + `target Odoo code for ${d.models_answered_by_source} model(s).`,
         ];
-        if (d.source_warning) lines.push(`Odoo source: ${d.source_warning}`);
+        if (d.odoo_warning) lines.push(`Live Odoo: ${d.odoo_warning}`);
+        const odooErrors = Object.entries(d.odoo_errors || {});
+        if (odooErrors.length) {
+            lines.push(`Live Odoo refused ${odooErrors.length} model(s), e.g. `
+                     + `${odooErrors[0][0]}: ${odooErrors[0][1]}`);
+        }
+        if (d.source_warning) lines.push(`Target Odoo code: ${d.source_warning}`);
         if (missing.length) {
-            lines.push(`${missing.length} table(s) still have NOT NULL columns with no `
-                     + `default - those must be mapped or given a value by hand.`);
+            lines.push(`${missing.length} table(s) still have required columns with no `
+                     + `source, no default and no related path - those must be mapped or `
+                     + `given a value by hand.`);
         }
         await uiAlert({
             title: `${d.defaults_applied} default(s) applied`,
@@ -873,4 +891,5 @@ function filterTables(filter) {
     applyFilters();
 }
 </script>
+{% include 'partials/live_odoo_prompt.html' %}
 {% endblock %}
