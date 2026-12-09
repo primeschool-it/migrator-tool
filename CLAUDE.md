@@ -43,16 +43,19 @@ commit, push. If a machine-local memory about this project exists, move its cont
   Check with `ssh -i ~/.ssh/id_ed25519_github2 -o IdentitiesOnly=yes -T git@github.com`
   ("Hi primeschool-it!"). Push with `git push master claude/critical-bug-fixes` - remote
   `master` is ssh; `origin` is https and has no stored login.
-- Tests: `pytest tests/` -> 186 pass, including the 2 integration tests when a superuser
+- Tests: `pytest tests/` -> 195 pass, including the 2 integration tests when a superuser
   Postgres is reachable (they create and drop `migrator_it_*` throwaway databases - tell the user
   before running them on a new machine).
 - Current goal: **migrate Odoo 16.0 -> 20.0** with the staged flow, using it as the test case for
   the general tool (later: direct 12->18 / 12->20). The user tests in the UI; the session fixes the
   process, never the target database.
-- The staged flow is built but **not yet run for real end to end**. Last verified: classification
-  of a 16->20 demo pair (3 foundation, 39 config, 54 data, 45 link, 7 lookup, rest not migrated)
-  and a stage-1 dry run, which failed only because that target predated the automatic
-  `x_legacy_id` (now: the run stops up front and says "Recreate target").
+- **First real staged run (2026-12-09, 16->20 demo pair):** stages 1 and 2 run. Stage 2 loaded
+  57 tables; 2 failed and were fixed in the process (see WORKLOG 2026-12-09):
+  `account_tax_repartition_line` (new v16_to_v20 transformation) and `res_users_settings`
+  (unique key on a translated FK now used for matching). The fix for load order (optional FKs
+  order parents first, per stage) changes stage-2 matching, so the user should **Recreate
+  target and redo stages 1-2** before stage 3; the stage-2 dry run after the fixes is clean
+  (59 tables, 0 failed). Stage 3 has not been run yet.
 
 ### What the user does next (and what to expect)
 
@@ -61,16 +64,16 @@ commit, push. If a machine-local memory about this project exists, move its cont
 2. **Create / Recreate target** -> **Map tables** -> review types on the Tables page.
 3. Stage 1 dry run -> run; stage 2 dry run -> run; stage 3 dry run -> run. Read each report
    (failed tables, links left empty, rows not written, constraints still invalid).
-4. Expected trouble, not yet handled: stage 2 `account_tax_repartition_line` and
-   `account_payment_term_line` (their models changed in Odoo 17 - need v16_to_v20
-   transformations); stage 3 `account_payment` (fields that lived on the move in v16),
+4. Expected trouble, not yet handled: stage 2 `account_payment_term_line` (model changed in
+   Odoo 17; it loaded without error on the demo pair - check its values); stage 3 `account_payment` (fields that lived on the move in v16),
    `uom_uom` redesign, `payment_method_id` on payment transaction/token. See ISSUES.md §9.
 
 ### Next development steps (in order)
 
 1. Help the user through the first real staged run; fix what it shows in the process.
 2. v16_to_v20 transformations for the stage-2 tables above (check field definitions in the
-   Odoo 20 source - see "Odoo source" below), with tests.
+   Odoo 20 source - see "Odoo source" below), with tests. Done: `account_account`,
+   `account_reconcile_model`, `account_tax_repartition_line`.
 3. MIGRATION_PLAN.md item 9 remainder; ISSUES.md §9 items; then §1 (polymorphic
    `res_model`/`res_id`), §4 (sequences), §5 (filestore), §7 (post-migration checks).
 4. Design debt: knowledge keyed by exact version pair (ISSUES §8); `user_rules.json` is global
@@ -283,7 +286,11 @@ bare skip flag as the decision; `skip` is kept in step with it so older code pat
 | data | yes | 3 | everything else |
 
 `plan_stages` raises a table's stage to that of every migrated table it **requires** (NOT NULL
-FK), so a stage never needs a later one; link tables land after both sides. Optional links that
+FK), so a stage never needs a later one; link tables land after both sides. The load order is
+then computed **per stage**: required FKs are hard, optional FKs are preferences (parent first
+unless that is impossible inside a cycle) so a parent is translated in time for matching on that
+column. Ordered across all stages, `account_tax` waited on a chain through `res_company` and
+`account_move` and loaded after its own repartition lines (`tax_id` empty during matching). Optional links that
 point *forward* (`res_company` -> its journals) are written empty and stored in the target's
 `migrator.pending_fk` table; the run that loads the parent fills them. A stage refuses to run
 (non-dry) when a required parent of an earlier stage has no migrated rows yet.

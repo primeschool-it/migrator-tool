@@ -2,7 +2,8 @@
 
 > **Status 2026-12-04:** items 1-8 below are built (table types, stages, gate, load-time FK
 > translation, forward links kept in `migrator.pending_fk`, on_match, dry-run report). Item 9
-> (16->20 knowledge for repartition / payment-term lines, tax criteria) is open. Lookup tables
+> (16->20 knowledge for repartition / payment-term lines, tax criteria) is open; repartition
+> lines are done (2026-12-09). Lookup tables
 > are not run at all (links go through the xmlid) rather than run with keep_target.
 
 The full run loads every mapped table in one go. That is hard to follow and hard to

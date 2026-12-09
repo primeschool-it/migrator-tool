@@ -93,3 +93,24 @@ def test_plain_and_transactional_db_answer_the_same_calls():
     from src.services.database import DatabaseService, TransactionalDb
     for name in ("fetch", "fetchrow", "fetchval", "execute", "executemany"):
         assert hasattr(DatabaseService, name) and hasattr(TransactionalDb, name), name
+
+
+def test_stage_order_ignores_chains_through_other_stages():
+    # Stage 2's account_tax reached its own repartition lines through res_company
+    # (stage 1) and account_move (stage 3); ordered globally, the lines loaded first
+    # and could not match the template's lines on tax_id.
+    types = {"res_company": "foundation", "account_tax": "config",
+             "account_tax_repartition_line": "config", "account_move": "data",
+             "account_move_line": "data"}
+    fks = [
+        _fk("account_tax", "company_id", "res_company", True),
+        _fk("res_company", "account_opening_move_id", "account_move", False),
+        _fk("account_move_line", "move_id", "account_move", True),
+        _fk("account_move", "line_ref_id", "account_move_line", False),
+        _fk("account_move_line", "tax_repartition_line_id", "account_tax_repartition_line", False),
+        _fk("account_tax_repartition_line", "tax_id", "account_tax", False),
+    ]
+    stages, order = plan_stages(types, fks)
+    assert stages["account_tax_repartition_line"] == 2
+    assert order.index("account_tax") < order.index("account_tax_repartition_line")
+    assert order.index("res_company") < order.index("account_tax")

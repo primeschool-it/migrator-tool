@@ -220,11 +220,22 @@ async def migrate_mapped_table(
         if not matching_columns:
             from src.services.natural_keys import choose_natural_key, fk_columns, unique_keys
 
+            from src.services.migration_service import _fk_columns
+
             filled = set(built["column_sources"]) | set(built.get("related") or {})
+            # FK columns migrate_table translates before matching: single-column FKs
+            # whose parent is already in the target (not later in this run, not self).
+            waiting = set(deferred_parents or ()) | {mapping.target_table}
+            translated = {
+                c for c, (parent, _req) in
+                (await _fk_columns(target_db, mapping.target_table)).items()
+                if parent not in waiting
+            }
             chosen, suggestions = choose_natural_key(
                 await unique_keys(target_db, mapping.target_table),
                 filled,
                 await fk_columns(target_db, mapping.target_table),
+                translated,
             )
             if chosen:
                 matching_columns = chosen[1]

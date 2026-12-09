@@ -102,9 +102,12 @@ With no matching criteria, every source row used to be inserted as new and the t
 rejected the ones the template already had (`account_payment_method_name_code_unique`). Now
 `table_migrator` falls back to a unique key read from the target (`src/services/natural_keys.py`):
 plain unique indexes only (no partial, no expression), every column filled from the source, and
-**no column holding a record id** - FK columns come from both `pg_constraint` and Odoo's `many2one`
-fields, because a source id and a target id are different numberings and `(code, company_id)` could
-match the wrong row by coincidence. Such keys are only suggested in the run warnings. Narrowest safe
+**no column holding an untranslated record id** - FK columns come from both `pg_constraint` and
+Odoo's `many2one` fields, because a source id and a target id are different numberings and
+`(code, company_id)` could match the wrong row by coincidence. Since 2026-12-09 an FK column the
+load translates before matching (single-column FK, parent already in the target) counts as safe:
+`res_users_settings` has only `UNIQUE (user_id)` and the template already holds admin's row.
+Keys with any other id column are only suggested in the run warnings. Narrowest safe
 key wins; operator criteria always win. Each run says which key it used. Pinned by
 `tests/test_natural_keys.py`.
 

@@ -499,7 +499,9 @@ class MigrationService:
         if has_id_column:
             fk_info = {
                 c: v for c, v in (await _fk_columns(target_db, target_table)).items()
-                if c in column_sources
+                # A transformation's output is a source value too (v16 invoice_tax_id
+                # -> v20 tax_id) and needs the same translation.
+                if c in column_sources or c in transform_target_fields
             }
         wait_for = set(deferred_parents or ()) | {target_table}
         fk_maps: Dict[str, Dict[int, int]] = {}

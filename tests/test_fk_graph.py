@@ -119,3 +119,24 @@ if __name__ == "__main__":
             print(f"  PASS  {name}")
             passed += 1
     print(f"\n{passed} passed")
+
+
+def test_optional_parent_loads_first_when_nothing_forbids_it():
+    # v20 account_tax_repartition_line.tax_id is optional, yet matching template lines
+    # needs it translated - so the tax must load first. Alphabetically it came first.
+    fks = [ForeignKey("account_tax_repartition_line", "tax_id", "account_tax", is_required=False)]
+    order, cycles = migration_order(fks, tables={"account_tax", "account_tax_repartition_line"})
+    assert order == ["account_tax", "account_tax_repartition_line"]
+    assert cycles == []
+
+
+def test_cycle_of_optional_fks_is_broken_not_reported():
+    fks = [
+        ForeignKey("res_partner", "user_id", "res_users", is_required=False),
+        ForeignKey("res_users", "partner_id", "res_partner"),
+        ForeignKey("account_move", "create_uid", "res_users", is_required=False),
+    ]
+    order, cycles = migration_order(fks, tables={"res_partner", "res_users", "account_move"})
+    # required wins: partner before users; account_move after its optional parent
+    assert order.index("res_partner") < order.index("res_users") < order.index("account_move")
+    assert cycles == []

@@ -153,6 +153,15 @@ def plan_stages(types: Dict[str, str], fks) -> Tuple[Dict[str, int], List[str]]:
     for t in order:  # parents before children, so one pass settles it
         for p in required.get(t, ()):
             stage[t] = max(stage[t], stage[p])
+    # The load order, one stage at a time. Within a stage, optional FKs order too
+    # (fk_graph: a parent loaded first is translated in time for matching); tables of
+    # other stages are left out, since they are loaded already or come later anyway.
+    # Ordered globally, account_tax waited on a chain through res_company (stage 1)
+    # and account_move (stage 3) and loaded after its own repartition lines.
+    order = []
+    for n in sorted(set(stage.values())):
+        part, _cycles = migration_order(fks, tables={t for t in migrated if stage[t] == n})
+        order += [t for t in part if t in migrated]
     return stage, order
 
 

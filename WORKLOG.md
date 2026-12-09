@@ -11,6 +11,37 @@ right database with no manual step.
 
 ---
 
+## 2026-12-09 — first real stage 2: two failed tables, and the load order
+
+### account_tax_repartition_line: "document_type is required and arrived empty"
+- **cause:** v16 hangs a line on its tax by `invoice_tax_id` or `refund_tax_id`; Odoo 17+ has
+  `tax_id` + `document_type` (invoice/refund). Nothing filled the new columns.
+- **fix:** `src/transformations/v16_to_v20/account_tax_repartition_line.py` merges them and
+  matches template lines on `tax_id, document_type, repartition_type, sequence`. Columns produced
+  by a transformation now go through FK translation like mapped ones (`migration_service`).
+- **test:** `tests/test_v16_to_v20_tax_repartition.py`.
+
+### res_users_settings: duplicate key `res_users_settings_unique_user_id`
+- **cause:** the template already has admin's settings row; the unique-key fallback refused
+  `UNIQUE (user_id)` because it holds a record id - a rule from before FKs were translated at
+  load time.
+- **fix:** `natural_keys.choose_natural_key(..., translated)`: FK columns the load translates
+  before matching count as safe.
+- **test:** `tests/test_natural_keys.py`.
+
+### Repartition lines loaded before their taxes
+- **symptom:** after the two fixes the dry run passed, but `tax_id` was reported "filled once
+  their table is loaded" - empty during matching, so a real run would have given every tax a
+  second set of lines.
+- **cause:** the order followed required FKs only (`tax_id` is optional in v20), across all
+  stages at once; `account_tax` also sat behind a chain through `res_company` (stage 1) and
+  `account_move` (stage 3).
+- **fix:** `fk_graph.migration_order` treats optional FKs as preferences (broken only inside a
+  cycle, releasing a table of the cycle, not one downstream of it); `plan_stages` orders each
+  stage on its own.
+- **test:** `tests/test_fk_graph.py` (optional parent first, optional cycle),
+  `tests/test_table_types.py::test_stage_order_ignores_chains_through_other_stages`.
+
 ## 2026-12-04 — staged migration; foreign keys translated while writing
 
 ### A repaired link was repaired again

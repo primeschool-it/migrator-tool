@@ -136,14 +136,29 @@ def migration_order(
     """
     graph = build_dependency_graph(fks, tables)
 
+    # Optional FKs are preferences: a parent loaded first is translated while the row
+    # loads, so criteria on that column can match (account_tax_repartition_line on
+    # tax_id - optional in v20 - loaded before account_tax, matched nothing and would
+    # have given every tax a second set of lines). Only required FKs are hard; an
+    # optional one is broken only inside a cycle of optional FKs (create_uid etc.).
+    soft: Dict[str, Set[str]] = {t: set() for t in graph}
+    for fk in fks:
+        if (not fk.is_required and not fk.is_self_reference
+                and fk.child_table in graph and fk.parent_table in graph):
+            soft[fk.child_table].add(fk.parent_table)
+
     ordered: List[str] = []
     done: Set[str] = set()
 
-    # Kahn's algorithm, alphabetical within each layer.
+    # Kahn's algorithm, alphabetical within each layer. When only optional FKs block,
+    # release the one table with the fewest unmet optional parents and go on.
     while True:
-        ready = sorted(t for t, deps in graph.items() if t not in done and deps <= done)
-        if not ready:
+        hard_ready = sorted(t for t, deps in graph.items() if t not in done and deps <= done)
+        if not hard_ready:
             break
+        ready = [t for t in hard_ready if soft[t] <= done]
+        if not ready:
+            ready = [_break_soft_cycle(hard_ready, graph, soft, done)]
         ordered.extend(ready)
         done.update(ready)
 
@@ -153,6 +168,31 @@ def migration_order(
     # Everything left is in (or downstream of) a cycle. Emit deterministically.
     ordered.extend(remaining)
     return ordered, cycles
+
+
+def _break_soft_cycle(candidates, graph, soft, done) -> str:
+    """The table to load next when only optional FKs block every candidate.
+
+    Only a table inside the cycle may go early: each of its unmet optional parents
+    must, directly or not, be waiting for it. A table merely downstream of the cycle
+    (account_move.create_uid -> res_users) waits until the cycle is loaded.
+    """
+    def reaches(start: str, goal: str) -> bool:
+        seen, todo = set(), [start]
+        while todo:
+            n = todo.pop()
+            if n == goal:
+                return True
+            if n in seen or n in done:
+                continue
+            seen.add(n)
+            todo.extend(graph.get(n, ()))
+            todo.extend(soft.get(n, ()))
+        return False
+
+    in_cycle = [t for t in candidates if all(reaches(d, t) for d in soft[t] - done)]
+    pool = in_cycle or candidates
+    return min(pool, key=lambda t: (len(soft[t] - done), t))
 
 
 def _find_cycles(graph: Dict[str, Set[str]], remaining: List[str]) -> List[List[str]]:

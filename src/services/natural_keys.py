@@ -12,9 +12,13 @@ from the catalog: nothing here names a table, a client or a version.
 Only keys that are safe to compare are used automatically:
   - plain unique indexes on columns (no expressions, no WHERE clause);
   - every column filled from the source, so the source row has the values;
-  - no column that is a foreign key. A source id and a target id are different
-    numberings - (code, company_id) compared across them can match the wrong row by
-    coincidence. Such keys are returned as suggestions only.
+  - a column that holds a record id only when the load translates it to the target's
+    id before comparing (a single-column FK whose parent is already in the target).
+    Untranslated, a source id and a target id are different numberings - (code,
+    company_id) compared across them can match the wrong row by coincidence. Keys with
+    such a column are returned as suggestions only. res_users_settings is the case
+    that needed translated ids: its only key is user_id, and the template already
+    holds admin's settings row.
 Criteria the operator set always win; this is a fallback, never an override.
 """
 
@@ -25,18 +29,20 @@ def choose_natural_key(
     keys: Dict[str, List[str]],
     filled: Set[str],
     fk_columns: Set[str],
+    translated: Set[str] = frozenset(),
 ) -> Tuple[Optional[Tuple[str, List[str]]], List[Tuple[str, List[str]]]]:
     """Pick the unique key to match on; return ((name, columns) | None, suggestions).
 
     Pure, for tests. `keys` is {constraint/index name: columns}; `filled` the target
-    columns the migration fills from the source; `fk_columns` the target's FK columns.
+    columns the migration fills from the source; `fk_columns` the target's FK columns;
+    `translated` the FK columns the load turns into target ids before matching.
     The narrowest safe key wins (fewest columns, then name, so the choice is stable).
     """
     safe, suggestions = [], []
     for name, cols in sorted(keys.items()):
         if not cols or not set(cols) <= filled:
             continue
-        if set(cols) & fk_columns:
+        if set(cols) & (set(fk_columns) - set(translated)):
             suggestions.append((name, cols))
         else:
             safe.append((name, cols))

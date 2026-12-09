@@ -37,3 +37,21 @@ def test_narrowest_safe_key_wins():
 
 def test_no_unique_keys_means_no_matching():
     assert choose_natural_key({}, {"code"}, set()) == (None, [])
+
+
+def test_key_with_a_translated_record_id_is_used():
+    # res_users_settings: UNIQUE (user_id), and the template already has admin's row.
+    # The load translates user_id to the target's id before matching, so comparing is
+    # safe - target id against target id.
+    keys = {"res_users_settings_unique_user_id": ["user_id"]}
+    chosen, suggestions = choose_natural_key(keys, {"user_id"}, {"user_id"}, {"user_id"})
+    assert chosen == ("res_users_settings_unique_user_id", ["user_id"])
+    assert suggestions == []
+
+
+def test_key_with_an_untranslated_record_id_stays_a_suggestion():
+    # company_id translated, partner_id not (its parent loads later in the run).
+    keys = {"k": ["company_id", "partner_id"]}
+    fks = {"company_id", "partner_id"}
+    chosen, suggestions = choose_natural_key(keys, set(fks), fks, {"company_id"})
+    assert chosen is None and suggestions == [("k", ["company_id", "partner_id"])]
