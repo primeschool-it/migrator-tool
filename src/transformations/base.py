@@ -52,6 +52,10 @@ class BaseTransformation(ABC):
     #: Matching criteria to use when the operator has set none for this table. The
     #: operator's own criteria always win. Empty means "no opinion".
     default_matching_columns: list = []
+    # Outputs that are already ids of the *target* (a record chosen in the target, such
+    # as v20 res_partner_bank.clearing_label_id, which v16 does not have). Every other
+    # output that is a foreign key is a source id and is translated like a mapped one.
+    target_id_fields: frozenset = frozenset()
 
     async def prefetch(self, source_db, target_db) -> None:
         """Load lookups once, before any row is transformed (company map, ...).

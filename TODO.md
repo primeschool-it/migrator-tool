@@ -24,13 +24,6 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
   `uom.uom_square_meter` -> `uom.product_uom_square_meter`, `uom.uom_square_foot` ->
   `uom.product_uom_square_foot` (m², ft² were inserted twice); client-made units converted
   (category reference unit -> `relative_uom_id`, `factor`/`uom_type` -> `relative_factor`).
-- [ ] **Dry run that catches database errors**: run the real writes inside a transaction and
-  roll back. Today a dry run only plans, so check constraints / NOT NULL fail only in a real run.
-- [ ] **`account_move.document_tax_mode`** (new in v20, computed in Python, required on
-  invoices by `account_move_check_document_tax_mode_set`): v16->v20 transformation - invoice
-  types get the target company's `account_price_include`, other moves empty (Odoo 20's
-  `_compute_document_tax_mode`).
-- [ ] **Stage 3: the other 3 failed tables** - rerun to see them (lost on restart).
 - [ ] **c2) `res_groups` and `ir_cron`: match, keep the template's values** (on match = keep
   target). They were overwritten with v16 values; Odoo 20 redesigned groups.
 - [ ] **d) Tax-included prices.** v16 `account_tax.price_include` -> v20 `price_include_override`;
@@ -43,9 +36,9 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
 - [ ] **xmlids of migrated records.** `ir_model_data` is not copied any more (it pointed at
   wrong records). Records that had an xmlid in the source (`__export__` ones used by imports,
   custom modules' data) need one written in the target with `res_id` translated.
-- [ ] **Stage 3 not run yet.** Expected: `account_payment` (fields that lived on the move in v16,
-  state values), `uom_uom` redesign, `payment_method_id` on payment transactions/tokens,
-  `res_partner_bank.acc_number`, `product_supplierinfo.uom_id` (ISSUES §9).
+- [ ] **Stage 3 on real client data.** Demo pair: 0 failed. Not covered by the demo (0 rows):
+  `account_payment` (fields that lived on the move in v16, state values), `payment_method_id`
+  on payment transactions/tokens (ISSUES §9).
 - [ ] **Document numbering, filestore, post-migration checks** (ISSUES §4, §5, §7): sequences
   continue from the source, attachment files copied, business checks (balances, open items).
 
@@ -61,6 +54,9 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
 
 ## Done
 
+- [x] Dry run = real run rolled back (catches database rules); stage 3 fields new in v20
+  (`document_tax_mode` x2, supplierinfo `uom_id`, bank `clearing_label_id`/`country_id`), bank
+  account columns renamed + `res_bank` folded in, bad defaults reported (2026-12-11).
 - [x] Journal payment method lines matched on journal + method; owned-lines rule only for
   parents a migration claimed (2026-12-11).
 - [x] a) Lines of matched parents: add / keep template / replace, per table (2026-12-11).

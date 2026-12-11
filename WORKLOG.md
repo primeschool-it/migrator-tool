@@ -11,6 +11,27 @@ right database with no manual step.
 
 ---
 
+## 2026-12-11 — stage 3: dry run that hits the database; fields new in v20
+
+- **dry run = real run, rolled back** (`run_migration(rehearsal=True)`, `RollbackRequested`):
+  the old dry run planned writes without sending them, so stage 3 reported 0 failures where the
+  real run had 4. Now the database's own rules answer and nothing is kept (sequences do advance:
+  ids skip numbers, harmless). Verified: target counts identical before/after.
+- **new in v20, computed in Python, required** - transformations copying Odoo 20's compute
+  (read in the Odoo 20 source):
+  `account_move.document_tax_mode` (invoice types: company `account_price_include`),
+  `sale_order.document_tax_mode`, `product_supplierinfo.uom_id` (v16 purchase unit),
+  `res_partner_bank.country_id` + `clearing_label_id` (label of the country, else
+  `base.clearing_label_all`; a target id: new `BaseTransformation.target_id_fields`).
+- **`res_partner_bank` renamed** (`acc_number` -> `account_number`, NOT NULL; `acc_holder_name`
+  -> `holder_name`; `sanitized_acc_number` -> `sanitized_account_number`) and `res_bank` gone:
+  bank name/BIC/address copied onto the account. Account numbers would have arrived empty.
+- **bad defaults** (project setting `has_phishing_warnings = 'odoo80'` on a boolean): checked
+  once per table (`pg_coerce.default_problem`), not used, reported by column and value -
+  instead of asyncpg's "invalid input for query argument $10".
+- **result:** stage 3 rolled-back dry run on the demo pair: 77 tables, 0 failed.
+- **test:** `tests/test_v16_to_v20_account_move.py`, `tests/test_v16_to_v20_new_required_fields.py`.
+
 ## 2026-12-11 — project page says where you are; run log kept; routine notes lighter
 
 - **symptom (user):** "I don't remember where I was and what is next". Run reports lived only in

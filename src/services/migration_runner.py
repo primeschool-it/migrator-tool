@@ -136,8 +136,16 @@ async def run_migration(
     progress=None,
     workflow_service=None,
     stage: Optional[int] = None,
+    rehearsal: bool = False,
 ) -> RunResult:
-    """Load one stage's tables (all stages if `stage` is None), parents first."""
+    """Load one stage's tables (all stages if `stage` is None), parents first.
+
+    `rehearsal`: the dry run. Everything is written exactly as in a real run - so the
+    database's own rules (check constraints, NOT NULL, unique keys) answer - inside a
+    transaction the caller rolls back. Nothing is logged as migrated, and the earlier-
+    stage gate only warns. (The old dry run planned writes without sending them, and
+    stage 3 reported 0 failures where the real run had 4.)
+    """
     from src.services.migration_service import resolve_pending
     from src.services.table_migrator import migrate_mapped_table
     from src.services.table_types import STAGES
@@ -210,7 +218,7 @@ async def run_migration(
         if missing:
             text = ("Run the earlier stage(s) first - nothing migrated yet in: "
                     + "; ".join(sorted(set(missing))[:10]))
-            if not dry_run:
+            if not dry_run and not rehearsal:
                 raise Exception(text)
             step_done(step("Dry run: " + text), "error")
 
@@ -241,6 +249,7 @@ async def run_migration(
             await sp.start()
         res = await migrate_mapped_table(
             db, project, mapping, source_db, target_db, dry_run=dry_run,
+            write_log=not rehearsal,
             deferred_parents=set(run_tables[i:]) | later_stages,
             fk_cache=fk_cache,
         )
@@ -352,5 +361,8 @@ async def run_migration(
             except Exception:  # noqa: BLE001 - bookkeeping must never sink the run
                 pass
 
-    say(f"Stage {stage} complete" if stage else "Migration complete", 100)
+    if rehearsal:
+        say("Dry run complete - everything was rolled back, nothing was kept", 100)
+    else:
+        say(f"Stage {stage} complete" if stage else "Migration complete", 100)
     return out

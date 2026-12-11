@@ -78,6 +78,28 @@ def to_jsonb(value: Any) -> Any:
     return json.dumps({DEFAULT_LANG: str(value)})
 
 
+def default_problem(value: Any, pg_type: str):
+    """Why `value` cannot be a default for a column of `pg_type`, or None if it can.
+
+    Defaults are project settings, checked once before any row is written: a bad one
+    (has_phishing_warnings = 'odoo80' on a boolean) otherwise fails the whole table with
+    asyncpg's "invalid input for query argument $10", which names no column.
+    """
+    if value is None or not pg_type:
+        return None
+    t = pg_type.lower()
+    v = coerce(value, t)
+    if t == "boolean" and not isinstance(v, bool) and v is not None:
+        return "is not true/false"
+    if t in INT_TYPES and isinstance(v, str):
+        return "is not a whole number"
+    if t in (NUMERIC_TYPES | FLOAT_TYPES) and isinstance(v, str):
+        return "is not a number"
+    if t in FROM_TEXT_TYPES - NUMERIC_TYPES - FLOAT_TYPES and isinstance(v, str):
+        return "is not a date/time"
+    return None
+
+
 def coerce(value: Any, pg_type: str) -> Any:
     """Convert `value` to something asyncpg will accept for a column of `pg_type`."""
     if value is None or not pg_type:

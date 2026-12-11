@@ -56,6 +56,8 @@ class MigrationStats:
     fk_deferred: Dict[str, int] = field(default_factory=dict)
     #: [{"col", "parent", "legacy_id", "value"}] still to resolve after this table
     pending_fks: List[Dict[str, Any]] = field(default_factory=list)
+    #: column -> why its configured default was not used (wrong type for the column)
+    bad_defaults: Dict[str, str] = field(default_factory=dict)
     #: on_match policy applied to rows that matched an existing target row
     on_match: str = "overwrite"
     #: lines owned by a parent that matched a template row with its own lines
@@ -361,6 +363,15 @@ class MigrationService:
             check_rules = []
 
         target_types = await fetch_column_types(target_db, target_table)
+        if target_types and defaults:
+            from src.services.pg_coerce import default_problem
+
+            bad = {c: (v, default_problem(v, target_types.get(c, '')))
+                   for c, v in defaults.items()}
+            bad = {c: vp for c, vp in bad.items() if vp[1]}
+            if bad:
+                defaults = {c: v for c, v in defaults.items() if c not in bad}
+                stats.bad_defaults = {c: f"{v!r} {why}" for c, (v, why) in bad.items()}
         if target_types:
             absent = [c for c in column_sources if c not in target_types]
             absent += [c for c in defaults if c not in target_types and c not in absent]
@@ -554,8 +565,10 @@ class MigrationService:
             fk_info = {
                 c: v for c, v in (await _fk_columns(target_db, target_table)).items()
                 # A transformation's output is a source value too (v16 invoice_tax_id
-                # -> v20 tax_id) and needs the same translation.
-                if c in column_sources or c in transform_target_fields
+                # -> v20 tax_id) and needs the same translation - unless it says it
+                # already holds a target id (BaseTransformation.target_id_fields).
+                if (c in column_sources or c in transform_target_fields)
+                and not (transform and c in getattr(transform, "target_id_fields", ()))
             }
         wait_for = set(deferred_parents or ()) | {target_table}
         fk_maps: Dict[str, Dict[int, int]] = {}

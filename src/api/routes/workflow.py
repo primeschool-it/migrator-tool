@@ -258,11 +258,21 @@ async def start_migration_step(
 
             proj = await service._get_project(project_id)
             if dry_run:
-                out = await run_migration(
-                    bg_db, proj, source_db, target_db,
-                    dry_run=True, progress=progress, workflow_service=service,
-                    stage=stage,
-                )
+                # The real run, rolled back: the database itself says what it would
+                # refuse. See run_migration(rehearsal=True).
+                from src.services.database import RollbackRequested
+
+                out = None
+                try:
+                    async with target_db.atomic() as tx:
+                        out = await run_migration(
+                            bg_db, proj, source_db, tx,
+                            dry_run=False, progress=progress, workflow_service=None,
+                            stage=stage, rehearsal=True,
+                        )
+                        raise RollbackRequested()
+                except RollbackRequested:
+                    pass
             else:
                 # The whole run - loading every table and repairing the ids - is one
                 # transaction, committed only when it has finished. A crash, a killed

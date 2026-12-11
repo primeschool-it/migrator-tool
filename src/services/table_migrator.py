@@ -319,6 +319,11 @@ async def migrate_mapped_table(
         res.pending_fks = list(stats.pending_fks)
         res.on_match = stats.on_match
         res.matched_lines = stats.matched_lines
+        for col, why in sorted(stats.bad_defaults.items()):
+            res.warnings.append(
+                f"default for {col} not used: {why} - fix it on the table's column page "
+                "(the column is left to the target's own default)"
+            )
         for col, (parents, n) in sorted(stats.lines_kept_template.items()):
             res.warnings.append(
                 f"{n} source line(s) not written: their {col} matched a template record "
