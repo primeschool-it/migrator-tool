@@ -11,7 +11,7 @@
    names, ids or credentials in code or notes); version knowledge only in `src/transformations/`.
    Restart the server after Python changes and say so - the user tests in the browser.
 3. **Finish each change:** tests pass (add one that pins the fix) -> update "Where the work
-   stands" / "Next development steps" below, the matching section of `docs/ENGINE.md`, and a
+   stands" / "Next development steps" below, `TODO.md`, the matching section of `docs/ENGINE.md`, and a
    `WORKLOG.md` entry (symptom / cause / fix / test) -> commit -> `git push`. Squash when many
    small commits pile up. Report anything not pushed or not verified, plainly.
 
@@ -75,6 +75,9 @@ commit, push. If a machine-local memory about this project exists, move its cont
    `uom_uom` redesign, `payment_method_id` on payment transaction/token. See ISSUES.md §9.
 
 ### Next development steps (in order)
+
+**`TODO.md` is the list of what must be finished before a client's final migration** - keep it
+current: add what a run or the user's questions uncover, tick what is done (with a WORKLOG entry).
 
 1. Help the user through the first real staged run; fix what it shows in the process.
 2. v16_to_v20 transformations for the stage-2 tables above (check field definitions in the

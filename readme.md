@@ -8,7 +8,7 @@ the template already has (accounts, taxes, journals…), then business data.
 - Everything an engineer or an AI session needs: **[CLAUDE.md](CLAUDE.md)** — start with its
   "Start here" section (current state, setup on a new PC, working rules).
 - Engine details by area: [docs/ENGINE.md](docs/ENGINE.md)
-- Open gaps: [ISSUES.md](ISSUES.md) · Staged plan: [MIGRATION_PLAN.md](MIGRATION_PLAN.md) ·
+- Before the final migration: [TODO.md](TODO.md) · Open gaps: [ISSUES.md](ISSUES.md) · Staged plan: [MIGRATION_PLAN.md](MIGRATION_PLAN.md) ·
   History: [WORKLOG.md](WORKLOG.md)
 
 Quick start (details in CLAUDE.md):

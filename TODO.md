@@ -1,0 +1,54 @@
+# Before the final migration
+
+What must be finished (or consciously decided) before a client database is migrated for real.
+Found on the 16.0 -> 20.0 test pair; the fixes must stay generic. Tick an item only when it is
+built, tested, noted in WORKLOG.md, and checked on a fresh Recreate target -> Map tables ->
+stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
+
+## Open
+
+- [ ] **b) Payment term lines, 16 -> 20 conversion** (`account_payment_term_line`). v16 `value =
+  'balance'` no longer exists in v20 (explicit percentages), day settings changed. Lines of
+  *matched* terms are already handled (template's kept); still needed for terms that exist only
+  in the source.
+- [ ] **c1) Attachments and chatter to stage 3, `res_id` translated.** `ir_attachment`,
+  `mail_message` (and `mail_followers`, `mail_activity`, `rating_rating`...) point at "any record"
+  through `res_model`/`model` + `res_id`, which is not a foreign key, so the engine does not
+  translate it. Today they load in stage 2 and hang on the wrong records, or on records that come
+  in stage 3. Translate `res_id` through the named model's `x_legacy_id` / xmlid; load after the
+  records they point at. (ISSUES §1.)
+- [ ] **c2) `res_groups` and `ir_cron`: match, keep the template's values** (on match = keep
+  target). They were overwritten with v16 values; Odoo 20 redesigned groups.
+- [ ] **d) Tax-included prices.** v16 `account_tax.price_include` -> v20 `price_include_override`;
+  not mapped, so a tax-included tax would silently become tax-excluded.
+- [ ] **e) Per-company values in `ir_property`** (v16) -> v20 JSON columns on the record
+  (`res_partner.property_payment_term_id = {"<company>": <id>}`). `ir_property` does not exist in
+  v20 and nothing converts it, so partners lose their customer/vendor payment terms,
+  receivable/payable accounts, pricelists; products their income/expense accounts. Translate
+  record, company and value (`'account.payment.term,4'`).
+- [ ] **xmlids of migrated records.** `ir_model_data` is not copied any more (it pointed at
+  wrong records). Records that had an xmlid in the source (`__export__` ones used by imports,
+  custom modules' data) need one written in the target with `res_id` translated.
+- [ ] **Stage 3 not run yet.** Expected: `account_payment` (fields that lived on the move in v16,
+  state values), `uom_uom` redesign, `payment_method_id` on payment transactions/tokens,
+  `res_partner_bank.acc_number`, `product_supplierinfo.uom_id` (ISSUES §9).
+- [ ] **Document numbering, filestore, post-migration checks** (ISSUES §4, §5, §7): sequences
+  continue from the source, attachment files copied, business checks (balances, open items).
+
+## Check by hand on the real client data
+
+- [ ] Account 110200: v16 `stock_in` matches v20 `stock_variation` by code - same meaning?
+- [ ] States / currencies that Odoo 20 renamed or removed (127 v16 states, ZWL): links to them
+  are left empty and reported; add renames (e.g. India `OR` -> `OD`) if the client uses them.
+- [ ] Hand-made states/countries/currencies (no xmlid): matched by ISO code - confirm none are
+  left empty in the report.
+- [ ] Tables reported as "source lines added to records that already had template lines": choose
+  keep template's / replace on the Tables page.
+
+## Done
+
+- [x] a) Lines of matched parents: add / keep template / replace, per table (2026-12-11).
+- [x] Chart-of-accounts xmlids renamed in 17 (`l10n_*` -> `account.<company>_`) (2026-12-11).
+- [x] `ir_model_data` never migrated, whatever a project stored (2026-12-11).
+- [x] Currencies, countries, states (country + code), languages matched by ISO code (2026-12-11).
+- [x] Tax repartition lines 16 -> 20; unique keys on translated FKs; load order per stage (2026-12-09).
