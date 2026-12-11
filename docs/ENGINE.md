@@ -111,6 +111,18 @@ Keys with any other id column are only suggested in the run warnings. Narrowest 
 key wins; operator criteria always win. Each run says which key it used. Pinned by
 `tests/test_natural_keys.py`.
 
+## Reference records: not migrated, links translated by ISO code (2026-12-11)
+
+`res_currency`, `res_country`, `res_country_state`, `res_lang` are system tables (the target ships
+them). Links into them are translated by `_id_translation`: x_legacy_id, xmlid, then
+`reference_keys.code_matches` - currency ISO code (`name`), country ISO `code`, state = **country
+ISO code + state code** (the country's id differs per database), language `code`. Case-insensitive;
+an ambiguous target code is not used. Covers hand-made records (no module xmlid). On the 16->20
+demo pair everything used by data translates; 127 v16 states have no v20 counterpart by xmlid or
+code (Odoo re-keyed SA and VN, renamed IN Orissa OR -> Odisha OD, merged IN DD, dropped 2 EG) and
+ZWL became ZWG - a link to one of those is left empty and reported. Renames like OR -> OD could be
+added as version knowledge when a client needs them.
+
 ## xmlids Odoo renamed (version knowledge, 2026-12-11)
 
 `registry.register_xmlid_renames(src, tgt, fn)`; `_xmlid_matches(..., versions)` tries the exact

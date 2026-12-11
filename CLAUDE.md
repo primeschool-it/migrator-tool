@@ -43,7 +43,7 @@ commit, push. If a machine-local memory about this project exists, move its cont
   Check with `ssh -i ~/.ssh/id_ed25519_github2 -o IdentitiesOnly=yes -T git@github.com`
   ("Hi primeschool-it!"). Push with `git push master claude/critical-bug-fixes` - remote
   `master` is ssh; `origin` is https and has no stored login.
-- Tests: `pytest tests/` -> 203 pass, including the 2 integration tests when a superuser
+- Tests: `pytest tests/` -> 207 pass, including the 2 integration tests when a superuser
   Postgres is reachable (they create and drop `migrator_it_*` throwaway databases - tell the user
   before running them on a new machine).
 - Current goal: **migrate Odoo 16.0 -> 20.0** with the staged flow, using it as the test case for

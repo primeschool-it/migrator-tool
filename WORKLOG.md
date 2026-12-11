@@ -11,6 +11,15 @@ right database with no manual step.
 
 ---
 
+## 2026-12-11 — currencies, countries, states, languages matched by ISO code
+
+- **ask (user):** these differ between databases and are never migrated, but links to them must
+  map by code - currency by code, country by code, state by country + code.
+- **before:** only x_legacy_id and xmlid; a hand-made state or currency (no module xmlid) left
+  every link to it empty.
+- **fix:** `src/services/reference_keys.py`, used by `_id_translation` after the xmlid.
+- **test:** `tests/test_reference_keys.py`.
+
 ## 2026-12-11 — chart-of-accounts xmlids renamed in Odoo 17; ir_model_data not copied
 
 - **symptom:** after stage 2 the target had two "Tax 15%" tax groups; the migrated taxes pointed

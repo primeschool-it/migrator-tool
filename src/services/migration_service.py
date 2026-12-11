@@ -172,6 +172,11 @@ async def _id_translation(source_db, target_db, parent_table: str, versions=None
         source_db, target_db, parent_table, parent_table, versions
     )).items():
         mapping.setdefault(src_id, tgt_id)
+    # Reference records the target ships (currencies, countries, states, languages):
+    # by their ISO code where the xmlid found nothing. See reference_keys.
+    from src.services.reference_keys import code_matches
+    for src_id, tgt_id in (await code_matches(source_db, target_db, parent_table)).items():
+        mapping.setdefault(src_id, tgt_id)
     return mapping
 
 
