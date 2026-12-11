@@ -119,7 +119,10 @@ exists in the target. Threaded through `_id_translation` and `resolve_pending` s
 finds renamed parents too. 16->20 (`v16_to_v20/xmlids.py`): Odoo 17 moved chart-of-accounts
 records from `l10n_*.<company>_X` to `account.<target company>_X`; records shared in 16 (tax
 groups, no company) become `account.<company>_X`. On the demo pair: accounts 32/37, taxes 2/2,
-tax group 1/1 (the other 5 accounts have no v20 xmlid: matched by code or inserted). Before this,
+tax group 1/1 (the other 5 accounts have no v20 xmlid: matched by code or inserted). Journals: a v16
+source has **no journal xmlids** (16 created them in code; 20's `account.1_sale` etc. are new), so
+they are matched by the rule library's `code` + `company_id` (unique per company in every
+version): 6/7 on the demo pair, the cash journal CSH1 has no v20 counterpart and is inserted. Before this,
 taxes matched only because a raw copy of `ir_model_data` had put the source's xmlid into the
 target with coincidentally equal ids; `ir_model_data` is now a system table.
 

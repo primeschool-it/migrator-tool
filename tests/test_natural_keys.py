@@ -55,3 +55,12 @@ def test_key_with_an_untranslated_record_id_stays_a_suggestion():
     fks = {"company_id", "partner_id"}
     chosen, suggestions = choose_natural_key(keys, set(fks), fks, {"company_id"})
     assert chosen is None and suggestions == [("k", ["company_id", "partner_id"])]
+
+
+def test_journals_match_on_code_and_company():
+    # v16 journals carry no xmlid (Odoo created them in code); the rule library must
+    # recognise them by code within company, unique in every version.
+    from defaults_library.matching_rules import DEFAULT_MATCHING_RULES
+    rule = next(r for r in DEFAULT_MATCHING_RULES if r.matches_table("account_journal"))
+    assert rule.columns == ["code", "company_id"]
+    assert rule.on_existing == "update"

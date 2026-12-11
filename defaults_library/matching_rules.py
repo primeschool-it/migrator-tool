@@ -49,7 +49,11 @@ DEFAULT_MATCHING_RULES = [
     MatchingRule(
         table_pattern="account_journal",
         columns=["code", "company_id"],
-        description="Match journals by code within company",
+        # Up to 16 Odoo created journals in code when installing a chart of accounts,
+        # with no xmlid (from 17 they get account.<company>_sale ...), so xmlid matching
+        # finds nothing for a 16 source. Code is unique per company in every version
+        # (account_journal_code_company_uniq), so this key is exact, not a guess.
+        description="Match journals by code within company (v16 and older journals have no xmlid)",
         priority=100
     ),
     MatchingRule(
