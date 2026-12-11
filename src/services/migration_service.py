@@ -232,13 +232,13 @@ async def _fk_columns(target_db, table: str) -> Dict[str, Tuple[str, bool]]:
     return {r["col"]: (r["ref"].strip('"'), bool(r["is_required"])) for r in rows or []}
 
 
-async def _owner_columns(target_db, table: str) -> List[str]:
-    """Columns tying a row to the parent that owns it: required, single-column FK to
-    another table, ON DELETE CASCADE (payment term line -> payment term)."""
+async def _owner_columns(target_db, table: str) -> Dict[str, str]:
+    """{column: parent table} tying a row to the parent that owns it: required,
+    single-column FK to another table, ON DELETE CASCADE (payment term line -> term)."""
     try:
         rows = await target_db.fetch(
             """
-            SELECT a.attname AS col
+            SELECT a.attname AS col, c.confrelid::regclass::text AS ref
             FROM pg_constraint c
             JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
             WHERE c.contype = 'f' AND c.conrelid = $1::regclass
@@ -248,8 +248,8 @@ async def _owner_columns(target_db, table: str) -> List[str]:
             f'"{table}"',
         )
     except (asyncpg.PostgresError, KeyError, TypeError):
-        return []
-    return [r["col"] for r in rows or []]
+        return {}
+    return {r["col"]: r["ref"].strip('"') for r in rows or []}
 
 
 async def resolve_pending(source_db, target_db, table: str, pending: List[Dict[str, Any]], versions=None):
@@ -725,14 +725,22 @@ class MigrationService:
         owner_template_lines: Dict[str, Dict[int, List[int]]] = {}
         if has_id_column and fk_info:
             matched_now = set(target_lookup.values())
-            for col in await _owner_columns(target_db, target_table):
+            for col, parent in (await _owner_columns(target_db, target_table)).items():
                 if col not in fk_info:
                     continue
+                # Only parents a migration claimed (x_legacy_id set): a field definition
+                # owning an ir_default, a model owning a mail_alias are system records,
+                # never "matched", and their rows are not lines of a matched record.
                 lines: Dict[int, List[int]] = {}
-                for r in await target_db.fetch(
-                    f'SELECT id, "{col}" AS p FROM "{target_table}" '
-                    f'WHERE x_legacy_id IS NULL AND "{col}" IS NOT NULL'
-                ):
+                try:
+                    found = await target_db.fetch(
+                        f'SELECT c.id, c."{col}" AS p FROM "{target_table}" c '
+                        f'JOIN "{parent}" o ON o.id = c."{col}" '
+                        f'WHERE c.x_legacy_id IS NULL AND o.x_legacy_id IS NOT NULL'
+                    )
+                except asyncpg.UndefinedColumnError:
+                    found = []  # parent never prepared: not a migrated table
+                for r in found:
                     if r["id"] not in matched_now:
                         lines.setdefault(r["p"], []).append(r["id"])
                 if lines:

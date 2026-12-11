@@ -47,6 +47,8 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
 
 ## Done
 
+- [x] Journal payment method lines matched on journal + method; owned-lines rule only for
+  parents a migration claimed (2026-12-11).
 - [x] a) Lines of matched parents: add / keep template / replace, per table (2026-12-11).
 - [x] Chart-of-accounts xmlids renamed in 17 (`l10n_*` -> `account.<company>_`) (2026-12-11).
 - [x] `ir_model_data` never migrated, whatever a project stored (2026-12-11).

@@ -11,6 +11,19 @@ right database with no manual step.
 
 ---
 
+## 2026-12-11 — stage 2 rerun checked; payment method lines; owner noise
+
+- **checked in the target** after Recreate + stages 1-2: no copied xmlids, one "Tax 15%" group
+  (template's, by xmlid) used by both taxes, payment terms keep the template's lines (10 source
+  lines skipped, 3 lines of the 2 source-only terms written), standard calendar 5 rows.
+- **still doubled:** journal BNK1's Manual in/out payment method lines. v20
+  `account_payment_method_line.journal_id` is optional (`ON DELETE SET NULL`), so not an owned
+  line. **fix:** library rule `journal_id` + `payment_method_id` (applied by Map tables).
+- **noise:** "lines added to records that already had template lines" on `ir_default`
+  (owner: a field definition) and `mail_alias` (owner: a model). **fix:** only parents a
+  migration claimed (`x_legacy_id` set) count.
+- **test:** `tests/test_natural_keys.py::test_payment_method_lines_match_on_journal_and_method`.
+
 ## 2026-12-11 — lines of matched parents: add / keep template / replace
 
 - **symptom:** after stage 2 every matched payment term had the template's lines *and* the
@@ -23,7 +36,7 @@ right database with no manual step.
   `replace` (the parent's unclaimed template lines deleted, source lines inserted; plain DELETE
   so anything pointing at them fails the table instead of cascading). Owner = required
   single-column `ON DELETE CASCADE` FK. Defaults `keep_template` for payment term lines, calendar
-  attendances, payment method lines, reconcile model lines (`table_types.DEFAULT_MATCHED_LINES`);
+  attendances, reconcile model lines (`table_types.DEFAULT_MATCHED_LINES`);
   every other table `add`, with a run warning when lines were added next to template lines
   (`crm_team_member`'s members are real data - not skipped by default).
 - **test:** `tests/test_integration_matched_lines.py` (all three modes, dry run deletes nothing).

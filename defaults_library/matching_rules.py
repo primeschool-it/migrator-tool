@@ -57,6 +57,16 @@ DEFAULT_MATCHING_RULES = [
         priority=100
     ),
     MatchingRule(
+        table_pattern="account_payment_method_line",
+        # A journal's payment method line is that journal + that method (Manual in,
+        # Manual out...). The template's journals already have theirs; without this the
+        # source's were inserted next to them. journal_id is optional in v20 (ON DELETE
+        # SET NULL), so these rows are not "owned" lines and matched_lines does not apply.
+        columns=["journal_id", "payment_method_id"],
+        description="Match payment method lines by journal and payment method",
+        priority=100
+    ),
+    MatchingRule(
         table_pattern="account_account",
         columns=["code", "company_id"],
         description="Match accounts by code within company",

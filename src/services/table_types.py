@@ -82,14 +82,14 @@ def effective_type(table: str, table_type: Optional[str], skip: bool) -> str:
 # template row that has lines of its own. The template's lines already describe the
 # record in the new version's terms, so for these the source's are not added:
 # payment term lines doubled every matched term's schedule; the standard calendar got a
-# second week of attendances; a matched journal got its payment methods twice.
+# second week of attendances. (A journal's payment method lines are not owned - journal_id
+# is optional in v20 - they match on journal + method instead: matching_rules.)
 # Any other owned table keeps "add" (crm_team_member: the source's members are real
 # data) and the run report says when lines were added next to the template's.
 MATCHED_LINES = ("add", "keep_template", "replace")
 DEFAULT_MATCHED_LINES = {
     "account_payment_term_line": "keep_template",
     "resource_calendar_attendance": "keep_template",
-    "account_payment_method_line": "keep_template",
     "account_reconcile_model_line": "keep_template",
 }
 

@@ -64,3 +64,12 @@ def test_journals_match_on_code_and_company():
     rule = next(r for r in DEFAULT_MATCHING_RULES if r.matches_table("account_journal"))
     assert rule.columns == ["code", "company_id"]
     assert rule.on_existing == "update"
+
+
+def test_payment_method_lines_match_on_journal_and_method():
+    # The template's journals have their own Manual in/out lines; journal_id is optional
+    # in v20, so they are not "owned" lines - they must be recognised by this pair.
+    from defaults_library.matching_rules import DEFAULT_MATCHING_RULES
+    rule = next(r for r in DEFAULT_MATCHING_RULES
+                if r.matches_table("account_payment_method_line"))
+    assert rule.columns == ["journal_id", "payment_method_id"]
