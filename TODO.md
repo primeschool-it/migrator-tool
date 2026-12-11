@@ -18,6 +18,12 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
   translate it. Today they load in stage 2 and hang on the wrong records, or on records that come
   in stage 3. Translate `res_id` through the named model's `x_legacy_id` / xmlid; load after the
   records they point at. (ISSUES §1.)
+- [ ] **Units of measure (`uom_uom`), found 2026-12-11.** Overwriting matched units wrote v16
+  meanings into v20 columns (Dozens = 1 Unit, kg = 1 g in the target). Fix: Odoo's own units keep
+  the template's values (on match = keep target by default); xmlid renames
+  `uom.uom_square_meter` -> `uom.product_uom_square_meter`, `uom.uom_square_foot` ->
+  `uom.product_uom_square_foot` (m², ft² were inserted twice); client-made units converted
+  (category reference unit -> `relative_uom_id`, `factor`/`uom_type` -> `relative_factor`).
 - [ ] **c2) `res_groups` and `ir_cron`: match, keep the template's values** (on match = keep
   target). They were overwritten with v16 values; Odoo 20 redesigned groups.
 - [ ] **d) Tax-included prices.** v16 `account_tax.price_include` -> v20 `price_include_override`;

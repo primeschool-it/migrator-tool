@@ -57,29 +57,36 @@ async def list_projects(
         if not projects:
             return HTMLResponse(content='<div class="text-center text-slate-500 py-8">No projects yet. <a href="/projects/new" class="text-indigo-600">Create one</a></div>')
         
+        from html import escape
+
+        # The whole card is the link (it used to be a small "View" button), with the
+        # project id up front so "project 5" is easy to find. Names are escaped.
         html = ""
         for p in projects:
+            dbs = ""
+            if p.source_db or p.target_db:
+                dbs = (f'<span class="text-slate-400">·</span>'
+                       f'<span class="font-mono text-xs text-slate-500">{escape(p.source_db or "?")}'
+                       f' → {escape(p.target_db or "?")}</span>')
+            desc = (f'<p class="text-sm text-slate-500 mt-0.5 truncate">{escape(p.description)}</p>'
+                    if p.description else "")
             html += f'''
-            <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 hover:shadow-md transition-shadow">
-                <div class="flex items-start justify-between">
-                    <div>
-                        <h3 class="text-lg font-semibold text-slate-900">{p.name}</h3>
-                        <p class="text-sm text-slate-500 mt-1">{p.description or ""}</p>
-                        <div class="flex items-center gap-4 mt-3 text-sm">
-                            <span class="text-slate-500">{p.source_version}</span>
-                            <svg class="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"/>
-                            </svg>
-                            <span class="font-medium text-green-600">{p.target_version}</span>
-                        </div>
-                    </div>
-                    <div class="flex items-center gap-2">
-                        <a href="/projects/{p.id}" class="px-3 py-1.5 text-sm font-medium text-indigo-600 hover:bg-indigo-50 rounded-lg">
-                            View
-                        </a>
+            <a href="/projects/{p.id}" class="group flex items-center gap-4 bg-white rounded-xl shadow-sm border border-slate-200 px-5 py-3 hover:shadow-md hover:border-indigo-300 transition">
+                <span class="flex-shrink-0 w-12 h-12 rounded-lg bg-indigo-50 text-indigo-700 font-bold flex items-center justify-center">#{p.id}</span>
+                <div class="min-w-0 flex-1">
+                    <div class="font-semibold text-slate-900 group-hover:text-indigo-700 truncate">{escape(p.name or "")}</div>
+                    {desc}
+                    <div class="flex items-center gap-2 mt-1 text-sm">
+                        <span class="text-slate-500">{escape(p.source_version or "")}</span>
+                        <span class="text-slate-400">→</span>
+                        <span class="font-medium text-green-600">{escape(p.target_version or "")}</span>
+                        {dbs}
                     </div>
                 </div>
-            </div>
+                <svg class="w-5 h-5 text-slate-300 group-hover:text-indigo-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
+                </svg>
+            </a>
             '''
         return HTMLResponse(content=html)
     
