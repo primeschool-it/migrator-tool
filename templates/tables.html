@@ -214,6 +214,14 @@
                                 <option value="fill_empty" {% if mapping.on_match == 'fill_empty' %}selected{% endif %}>on match: fill empty only</option>
                                 <option value="keep_target" {% if mapping.on_match == 'keep_target' %}selected{% endif %}>on match: keep target</option>
                             </select>
+                            <select onchange="setTableSetting('{{ mapping.target_table }}', {matched_lines: this.value})"
+                                    title="Lines of a parent that matched a template record which already has its own lines (payment term lines, calendar hours...)"
+                                    class="px-1.5 py-0.5 border border-slate-300 rounded bg-white text-slate-700">
+                                <option value="" {% if not mapping.matched_lines %}selected{% endif %}>lines of matched parent: default</option>
+                                <option value="add" {% if mapping.matched_lines == 'add' %}selected{% endif %}>lines of matched parent: add</option>
+                                <option value="keep_template" {% if mapping.matched_lines == 'keep_template' %}selected{% endif %}>lines of matched parent: keep template's</option>
+                                <option value="replace" {% if mapping.matched_lines == 'replace' %}selected{% endif %}>lines of matched parent: replace with source</option>
+                            </select>
                             {% endif %}
                         </div>
                         {% endif %}

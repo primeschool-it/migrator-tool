@@ -34,6 +34,10 @@ class TableMapping(Base):
     # A source row matching an existing target row: overwrite / fill_empty / keep_target.
     # NULL = the type's default.
     on_match: Mapped[Optional[str]] = mapped_column(String(20), default=None, nullable=True)
+    # Rows owned by a parent (payment term lines) whose parent matched a template row
+    # that already has its own lines: add / keep_template / replace. NULL = default
+    # (table_types.default_matched_lines).
+    matched_lines: Mapped[Optional[str]] = mapped_column(String(20), default=None, nullable=True)
 
     # Matching columns for ID mapping
     matching_columns: Mapped[Optional[List[str]]] = mapped_column(JSON, default=None)

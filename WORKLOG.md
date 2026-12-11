@@ -11,6 +11,23 @@ right database with no manual step.
 
 ---
 
+## 2026-12-11 — lines of matched parents: add / keep template / replace
+
+- **symptom:** after stage 2 every matched payment term had the template's lines *and* the
+  source's (a 30/70 term with 4 lines); the standard calendar 15 attendances; a journal its
+  manual payment methods twice.
+- **cause:** the parent matched a template row; its source lines matched nothing and were
+  inserted next to the template's own lines.
+- **fix (user's design):** per-table `matched_lines` (`TableMapping`, Tables page select,
+  `PATCH /api/stages/...`): `add` | `keep_template` (source lines of such parents not written) |
+  `replace` (the parent's unclaimed template lines deleted, source lines inserted; plain DELETE
+  so anything pointing at them fails the table instead of cascading). Owner = required
+  single-column `ON DELETE CASCADE` FK. Defaults `keep_template` for payment term lines, calendar
+  attendances, payment method lines, reconcile model lines (`table_types.DEFAULT_MATCHED_LINES`);
+  every other table `add`, with a run warning when lines were added next to template lines
+  (`crm_team_member`'s members are real data - not skipped by default).
+- **test:** `tests/test_integration_matched_lines.py` (all three modes, dry run deletes nothing).
+
 ## 2026-12-11 — currencies, countries, states, languages matched by ISO code
 
 - **ask (user):** these differ between databases and are never migrated, but links to them must

@@ -111,6 +111,17 @@ Keys with any other id column are only suggested in the run warnings. Narrowest 
 key wins; operator criteria always win. Each run says which key it used. Pinned by
 `tests/test_natural_keys.py`.
 
+## Lines of matched parents (2026-12-11)
+
+`migrate_table(matched_lines=)`: for a table with an owner column (required, single-column FK,
+`ON DELETE CASCADE`, to another table), a parent "has template lines" when the target holds rows
+for it with empty `x_legacy_id` that no source row matched in this run. A *new* source line of
+such a parent is: written next to them (`add`), not written (`keep_template`), or written after
+those template lines are deleted (`replace`). Re-runs behave the same (kept lines stay
+unclaimed, replaced ones are gone, migrated lines match by x_legacy_id). Default per table in
+`table_types.DEFAULT_MATCHED_LINES`, operator choice on the Tables page wins. The report counts
+parents and lines for each case.
+
 ## Reference records: not migrated, links translated by ISO code (2026-12-11)
 
 `res_currency`, `res_country`, `res_country_state`, `res_lang` are system tables (the target ships

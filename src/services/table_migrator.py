@@ -39,6 +39,7 @@ class TableResult:
     #: FK values waiting for a parent loaded later (see MigrationService.migrate_table)
     pending_fks: List[Dict[str, Any]] = field(default_factory=list)
     on_match: str = "overwrite"
+    matched_lines: str = "add"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -57,6 +58,7 @@ class TableResult:
             "warnings": self.warnings[:10],
             "error_details": self.error_details[:10],
             "on_match": self.on_match,
+            "matched_lines": self.matched_lines,
         }
 
 
@@ -79,6 +81,15 @@ def on_match_for(mapping: TableMapping) -> str:
     return default_on_match(
         effective_type(mapping.target_table, mapping.table_type, mapping.skip)
     )
+
+
+def matched_lines_for(mapping: TableMapping) -> str:
+    """add / keep_template / replace: the operator's choice, else the default."""
+    from src.services.table_types import MATCHED_LINES, default_matched_lines
+
+    if mapping.matched_lines in MATCHED_LINES:
+        return mapping.matched_lines
+    return default_matched_lines(mapping.target_table)
 
 
 async def build_column_mapping(
@@ -264,6 +275,8 @@ async def migrate_mapped_table(
             matching_columns=matching_columns,
             # overwrite / fill_empty / keep_target - see on_match_for.
             on_match=on_match_for(mapping),
+            # add / keep_template / replace - see matched_lines_for.
+            matched_lines=matched_lines_for(mapping),
             deferred_parents=deferred_parents,
             fk_cache=fk_cache,
             dry_run=dry_run,
@@ -305,6 +318,23 @@ async def migrate_mapped_table(
         res.warnings += list(stats.transform_notes)
         res.pending_fks = list(stats.pending_fks)
         res.on_match = stats.on_match
+        res.matched_lines = stats.matched_lines
+        for col, (parents, n) in sorted(stats.lines_kept_template.items()):
+            res.warnings.append(
+                f"{n} source line(s) not written: their {col} matched a template record "
+                f"that has its own lines ({parents} record(s)) - the template's lines kept"
+            )
+        for col, (parents, n) in sorted(stats.lines_replaced.items()):
+            res.warnings.append(
+                f"{n} template line(s) of {parents} matched {col} record(s) replaced by "
+                "the source's lines"
+            )
+        for col, (parents, n) in sorted(stats.lines_added_to_template.items()):
+            res.warnings.append(
+                f"{n} source line(s) added to {parents} {col} record(s) that already had "
+                "template lines - check for doubles; set 'lines of matched parent' to "
+                "keep the template's or replace them"
+            )
         if stats.fk_translated:
             res.warnings.append(
                 "links translated to the target's ids: "

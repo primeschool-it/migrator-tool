@@ -58,6 +58,12 @@ class MigrationStats:
     pending_fks: List[Dict[str, Any]] = field(default_factory=list)
     #: on_match policy applied to rows that matched an existing target row
     on_match: str = "overwrite"
+    #: lines owned by a parent that matched a template row with its own lines
+    #: (add / keep_template / replace), and per owner column (parents, lines):
+    matched_lines: str = "add"
+    lines_kept_template: Dict[str, Tuple[int, int]] = field(default_factory=dict)
+    lines_replaced: Dict[str, Tuple[int, int]] = field(default_factory=dict)
+    lines_added_to_template: Dict[str, Tuple[int, int]] = field(default_factory=dict)
 
 
 #: Rows per `executemany` when no project setting says otherwise. Ten thousand is a
@@ -226,6 +232,26 @@ async def _fk_columns(target_db, table: str) -> Dict[str, Tuple[str, bool]]:
     return {r["col"]: (r["ref"].strip('"'), bool(r["is_required"])) for r in rows or []}
 
 
+async def _owner_columns(target_db, table: str) -> List[str]:
+    """Columns tying a row to the parent that owns it: required, single-column FK to
+    another table, ON DELETE CASCADE (payment term line -> payment term)."""
+    try:
+        rows = await target_db.fetch(
+            """
+            SELECT a.attname AS col
+            FROM pg_constraint c
+            JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+            WHERE c.contype = 'f' AND c.conrelid = $1::regclass
+              AND array_length(c.conkey, 1) = 1 AND c.confdeltype = 'c'
+              AND a.attnotnull AND c.confrelid <> c.conrelid
+            """,
+            f'"{table}"',
+        )
+    except (asyncpg.PostgresError, KeyError, TypeError):
+        return []
+    return [r["col"] for r in rows or []]
+
+
 async def resolve_pending(source_db, target_db, table: str, pending: List[Dict[str, Any]], versions=None):
     """Fill FK values written empty because their parent loaded later.
 
@@ -286,6 +312,7 @@ class MigrationService:
         on_match: Optional[str] = None,
         deferred_parents: Optional[set] = None,
         fk_cache: Optional[Dict[str, Dict[int, int]]] = None,
+        matched_lines: Optional[str] = None,
     ) -> MigrationStats:
         """
         Migrate data using dataframe approach.
@@ -314,6 +341,7 @@ class MigrationService:
         if on_match not in ON_MATCH:
             on_match = "overwrite" if update_existing else "keep_target"
         stats.on_match = on_match
+        stats.matched_lines = matched_lines or "add"
 
         # A column the target does not have cannot be written to, whatever the mapping
         # says. That happens for ordinary reasons - the column was dropped in the new
@@ -689,6 +717,41 @@ class MigrationService:
         
         stats.target_before_count = len(target_rows)
         
+        # 2c. Lines of a parent that matched a template row (see table_types.MATCHED_LINES).
+        # Owner = a required, single-column, ON DELETE CASCADE FK to another table. A
+        # parent "has template lines" when the target holds rows for it that no source
+        # row claimed: x_legacy_id empty and not matched in this run. Works the same on a
+        # re-run (kept template lines are still unclaimed; replaced ones are gone).
+        owner_template_lines: Dict[str, Dict[int, List[int]]] = {}
+        if has_id_column and fk_info:
+            matched_now = set(target_lookup.values())
+            for col in await _owner_columns(target_db, target_table):
+                if col not in fk_info:
+                    continue
+                lines: Dict[int, List[int]] = {}
+                for r in await target_db.fetch(
+                    f'SELECT id, "{col}" AS p FROM "{target_table}" '
+                    f'WHERE x_legacy_id IS NULL AND "{col}" IS NOT NULL'
+                ):
+                    if r["id"] not in matched_now:
+                        lines.setdefault(r["p"], []).append(r["id"])
+                if lines:
+                    owner_template_lines[col] = lines
+        replace_lines: Dict[str, set] = {}
+
+        def _owned_by_template(row):
+            """(owner column, target parent id) when a new row joins template lines."""
+            for col, lines in owner_template_lines.items():
+                state = row.get("__fk__", {}).get(col)
+                if state and state[0] == "ok" and state[1] in lines:
+                    return col, state[1]
+            return None
+
+        def _tally(bucket, col, parent):
+            parents, n = bucket.get(col, (set(), 0))
+            parents = set(parents) | {parent}
+            bucket[col] = (parents, n + 1)
+
         # 3. Split into insert/update
         to_insert = []  # New records
         to_update = []  # Existing records to update
@@ -799,7 +862,14 @@ class MigrationService:
             elif drop_reason:
                 _count(stats.fk_rows_dropped, drop_reason)
                 continue
+            elif (owned := _owned_by_template(row)) and stats.matched_lines == 'keep_template':
+                _tally(stats.lines_kept_template, *owned)
+                continue
             else:
+                if owned and stats.matched_lines == 'replace':
+                    replace_lines.setdefault(owned[0], set()).add(owned[1])
+                elif owned:
+                    _tally(stats.lines_added_to_template, *owned)
                 to_insert.append({
                     'values': values,
                     'source_id': source_id
@@ -809,6 +879,15 @@ class MigrationService:
         stats.to_insert = len(to_insert)
         stats.to_update = len(to_update)
         stats.duplicates_detected = len(to_skip_duplicate)
+        replace_ids = []
+        for col, parents in replace_lines.items():
+            ids = [i for p in parents for i in owner_template_lines[col][p]]
+            replace_ids += ids
+            stats.lines_replaced[col] = (len(parents), len(ids))
+        # (parents, lines) as counts for the report
+        for bucket in (stats.lines_kept_template, stats.lines_added_to_template):
+            for col, (parents, n) in list(bucket.items()):
+                bucket[col] = (len(parents), n)
 
         if dry_run:
             if transform:
@@ -819,6 +898,14 @@ class MigrationService:
         dropped_constraints = await self._drop_constraints(target_db, target_table)
 
         try:
+            # 5a. Template lines replaced by the source's (matched_lines = replace).
+            # Plain DELETE: anything still pointing at them fails the table (rolled back
+            # by the runner's savepoint) instead of cascading away silently.
+            if replace_ids:
+                await target_db.execute(
+                    f'DELETE FROM "{target_table}" WHERE id = ANY($1::int[])', replace_ids
+                )
+
             # 5. Bulk INSERT
             if to_insert:
                 await self._bulk_insert(target_db, target_table, to_insert, batch_size)

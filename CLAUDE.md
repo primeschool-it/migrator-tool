@@ -43,7 +43,7 @@ commit, push. If a machine-local memory about this project exists, move its cont
   Check with `ssh -i ~/.ssh/id_ed25519_github2 -o IdentitiesOnly=yes -T git@github.com`
   ("Hi primeschool-it!"). Push with `git push master claude/critical-bug-fixes` - remote
   `master` is ssh; `origin` is https and has no stored login.
-- Tests: `pytest tests/` -> 207 pass, including the 2 integration tests when a superuser
+- Tests: `pytest tests/` -> 211 pass, including the 2 integration tests when a superuser
   Postgres is reachable (they create and drop `migrator_it_*` throwaway databases - tell the user
   before running them on a new machine).
 - Current goal: **migrate Odoo 16.0 -> 20.0** with the staged flow, using it as the test case for
@@ -58,9 +58,8 @@ commit, push. If a machine-local memory about this project exists, move its cont
   (59 tables, 0 failed). Stage 3 has not been run yet.
 - **Stage 2 rerun checked in the target (2026-12-10/11)** - clean report, wrong data:
   duplicate tax groups (fixed 2026-12-11: xmlid renames, `ir_model_data` now system). Still open,
-  proposed to the user and **awaiting their go**: (a) when a parent matches a template row its
-  sub-lines replace the template's (payment term lines, calendar attendances, payment method
-  lines were doubled); (b) v16->v20 `account_payment_term_line` (`balance` value gone);
+  proposed to the user and **awaiting their go**: (a) DONE 2026-12-11 as per-table
+  `matched_lines` add / keep_template / replace (WORKLOG); (b) v16->v20 `account_payment_term_line` (`balance` value gone);
   (c) `ir_attachment` / `mail_message` to stage 3 with `res_id` translated, `res_groups` /
   `ir_cron` keep_target; (d) `price_include` -> `price_include_override`.
 

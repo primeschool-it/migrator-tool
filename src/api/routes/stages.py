@@ -99,6 +99,7 @@ async def classify(project_id: int, overwrite: bool = False, db: AsyncSession = 
 class TableSettings(BaseModel):
     table_type: Optional[str] = None
     on_match: Optional[str] = None
+    matched_lines: Optional[str] = None
 
 
 @router.patch("/projects/{project_id}/tables/{table}")
@@ -123,9 +124,15 @@ async def update_table(project_id: int, table: str, body: TableSettings,
         if body.on_match and body.on_match not in ON_MATCH:
             raise HTTPException(status_code=422, detail=f"on_match must be one of {ON_MATCH}")
         m.on_match = body.on_match or None
+    if body.matched_lines is not None:
+        from src.services.table_types import MATCHED_LINES
+        if body.matched_lines and body.matched_lines not in MATCHED_LINES:
+            raise HTTPException(status_code=422,
+                                detail=f"matched_lines must be one of {MATCHED_LINES}")
+        m.matched_lines = body.matched_lines or None
     await db.commit()
     return {"table": table, "table_type": m.table_type, "on_match": m.on_match,
-            "skip": m.skip}
+            "matched_lines": m.matched_lines, "skip": m.skip}
 
 
 @router.get("/projects/{project_id}")

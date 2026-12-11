@@ -78,6 +78,26 @@ def effective_type(table: str, table_type: Optional[str], skip: bool) -> str:
     return "foundation" if table in FOUNDATION else "data"
 
 
+# Lines owned by a parent (required FK, ON DELETE CASCADE) whose parent matched a
+# template row that has lines of its own. The template's lines already describe the
+# record in the new version's terms, so for these the source's are not added:
+# payment term lines doubled every matched term's schedule; the standard calendar got a
+# second week of attendances; a matched journal got its payment methods twice.
+# Any other owned table keeps "add" (crm_team_member: the source's members are real
+# data) and the run report says when lines were added next to the template's.
+MATCHED_LINES = ("add", "keep_template", "replace")
+DEFAULT_MATCHED_LINES = {
+    "account_payment_term_line": "keep_template",
+    "resource_calendar_attendance": "keep_template",
+    "account_payment_method_line": "keep_template",
+    "account_reconcile_model_line": "keep_template",
+}
+
+
+def default_matched_lines(table: str) -> str:
+    return DEFAULT_MATCHED_LINES.get(table, "add")
+
+
 def default_on_match(table_type: str) -> str:
     return "keep_target" if table_type == "lookup" else "overwrite"
 
