@@ -111,6 +111,15 @@ Keys with any other id column are only suggested in the run warnings. Narrowest 
 key wins; operator criteria always win. Each run says which key it used. Pinned by
 `tests/test_natural_keys.py`.
 
+## Finalize - "model + number" links (2026-12-11)
+
+`src/services/finalize.py`, run after the last stage. Finds tables with an integer `res_id`, a
+`res_model`/`model` column and `x_legacy_id`. For each migrated row it reads the **source row**
+(by x_legacy_id), renames the model (`registry.get_model_renames`), translates `res_id` with the
+same chain as FKs (x_legacy_id, xmlid incl. version renames, ISO code), and removes rows whose
+model is gone or whose record is not in the target. Never translates a value already in the
+target, so running it again is a no-op. One transaction, savepoint per table.
+
 ## Lines of matched parents (2026-12-11)
 
 `migrate_table(matched_lines=)`: for a table with an owner column (required, single-column FK,

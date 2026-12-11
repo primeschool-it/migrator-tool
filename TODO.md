@@ -11,7 +11,8 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
   'balance'` no longer exists in v20 (explicit percentages), day settings changed. Lines of
   *matched* terms are already handled (template's kept); still needed for terms that exist only
   in the source.
-- [ ] **c1) Attachments and chatter to stage 3, `res_id` translated.** `ir_attachment`,
+- [x] **c1) Attachments and chatter: `res_id` translated** - done as step 4 Finalize (2026-12-11).
+  Was: `ir_attachment`,
   `mail_message` (and `mail_followers`, `mail_activity`, `rating_rating`...) point at "any record"
   through `res_model`/`model` + `res_id`, which is not a foreign key, so the engine does not
   translate it. Today they load in stage 2 and hang on the wrong records, or on records that come

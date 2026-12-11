@@ -164,6 +164,28 @@
                 </div>
             </div>
         </div>
+
+        <!-- 4: Finalize - "model + number" links -->
+        <div id="stage-finalize" class="mt-6">
+            <div class="flex items-start gap-4">
+                <div class="stage-number w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold flex-shrink-0">4</div>
+                <div class="flex-1">
+                    <h3 class="font-semibold text-slate-900">Finalize</h3>
+                    <p class="text-slate-600 text-sm">
+                        After the last stage. Attachments, messages, followers and activities name their
+                        record as model + number: the number is translated to the target's record, renamed
+                        models get their new name, rows whose model or record is not in the target are
+                        removed. Safe to run again.
+                    </p>
+                    <div class="flex gap-2 mt-3">
+                        <button onclick="runFinalize(true, this)" class="px-3 py-1.5 bg-white text-slate-700 border border-slate-300 text-sm rounded hover:bg-slate-50 disabled:opacity-50">Dry run</button>
+                        <button onclick="runFinalize(false, this)" class="px-3 py-1.5 bg-green-600 text-white text-sm rounded hover:bg-green-700 disabled:opacity-50">Finalize</button>
+                    </div>
+                    <div id="finalize-status" class="hidden mt-3 text-sm"></div>
+                    <div id="finalize-result" class="hidden mt-2 text-xs"></div>
+                </div>
+            </div>
+        </div>
     </div>
 
     <!-- Database Cards -->
@@ -584,6 +606,64 @@ const TONE_CLASS = {
     red:   'bg-red-50 border-red-200',
     slate: 'bg-slate-50 border-slate-200',
 };
+
+async function runFinalize(dryRun, btn) {
+    if (!dryRun) {
+        const ok = await uiConfirm({
+            title: 'Finalize?',
+            message: 'This writes into the TARGET database.',
+            detail: 'Translates the record numbers of attachments, messages, followers and '
+                  + 'activities, and removes the ones whose record is not in the target. One '
+                  + 'transaction; running it again gives the same result.',
+            confirmLabel: 'Finalize',
+            tone: 'warning',
+        });
+        if (!ok) return;
+    }
+    const buttons = document.querySelectorAll('#stage-finalize button');
+    buttons.forEach(b => b.disabled = true);
+    const original = btn.textContent;
+    btn.textContent = dryRun ? 'Checking...' : 'Running...';
+    const status = document.getElementById('finalize-status');
+    const box = document.getElementById('finalize-result');
+    status.className = 'mt-3 text-sm text-slate-600';
+    status.textContent = 'Starting...';
+    box.classList.add('hidden');
+
+    const r = await trackOperation(
+        `/api/workflow/projects/{{ project.id }}/finalize?dry_run=${dryRun}`,
+        {onProgress: (pct, msg) => { status.textContent = `${pct}% ${msg || ''}`; }}
+    );
+    btn.textContent = original;
+    buttons.forEach(b => b.disabled = false);
+    if (!r.ok) {
+        status.className = 'mt-3 text-sm text-red-700';
+        status.textContent = r.message;
+        return;
+    }
+    const d = r.result || {};
+    status.className = 'mt-3 text-sm text-green-700';
+    status.textContent = r.message || 'Done';
+    const fmt = o => Object.entries(o || {}).map(([k, v]) => `${escapeHtml(k)} ${v}`).join(', ');
+    let rows = (d.tables || []).filter(t => t.rows).map(t => `<tr class="border-t border-slate-100">
+        <td class="py-1 pr-3 font-mono">${escapeHtml(t.table)}</td>
+        <td class="py-1 pr-3">${t.rows}</td>
+        <td class="py-1 pr-3">${t.translated}</td>
+        <td class="py-1 pr-3">${t.unchanged}</td>
+        <td class="py-1 pr-3">${t.renamed || ''}</td>
+        <td class="py-1 pr-3 text-amber-700">${fmt(t.removed_model_gone)}</td>
+        <td class="py-1 text-amber-700">${fmt(t.removed_record_missing)}${t.error ? ' <span class="text-red-700">' + escapeHtml(t.error) + '</span>' : ''}</td>
+    </tr>`).join('');
+    let html = '';
+    if (d.warning) html += `<div class="text-amber-700 mb-1">${escapeHtml(d.warning)}</div>`;
+    html += `<table class="w-full"><tr class="text-slate-500 text-left"><th>table</th><th>linked rows</th>
+        <th>${dryRun ? 'would translate' : 'translated'}</th><th>already right</th><th>model renamed</th>
+        <th>removed: model gone</th><th>removed: record not in target</th></tr>${rows}</table>`;
+    const renamed = fmt(d.renamed);
+    if (renamed) html += `<div class="mt-1">Model names renamed: ${renamed}</div>`;
+    box.innerHTML = html;
+    box.classList.remove('hidden');
+}
 
 function renderWarnings(warned) {
     // These tables migrated. Something about them was quietly adjusted - usually a

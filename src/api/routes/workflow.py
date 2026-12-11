@@ -302,6 +302,99 @@ async def start_migration_step(
     )
 
 
+@router.post("/projects/{project_id}/finalize")
+async def finalize_step(
+    project_id: int,
+    background_tasks: BackgroundTasks,
+    dry_run: bool = False,
+    db: AsyncSession = Depends(get_db)
+):
+    """Step 4: fix "model + number" links (res_model/res_id) once every stage ran.
+
+    See src/services/finalize.py. One transaction; a dry run counts what it would do.
+    """
+    result = await db.execute(select(Project).where(Project.id == project_id))
+    project = result.scalar_one_or_none()
+    if not project:
+        return {"success": False, "error": "Project not found"}
+
+    source_conn = (
+        f"postgresql://{project.source_user}:{project.source_password}"
+        f"@{project.source_host}:{project.source_port}/{project.source_db}"
+    )
+    target_conn = (
+        f"postgresql://{project.target_user}:{project.target_password}"
+        f"@{project.target_host}:{project.target_port}/{project.target_db}"
+    )
+
+    async def work(progress, bg_db):
+        from src.services.finalize import run_finalize
+        from src.services.migration_runner import stage_plan
+
+        source_db = DatabaseService(source_conn)
+        target_db = DatabaseService(target_conn)
+        try:
+            await source_db.connect()
+            await target_db.connect()
+        except Exception as e:
+            progress.set_error(f"Cannot connect: {e}")
+            return
+        try:
+            proj = await WorkflowService(bg_db)._get_project(project_id)
+            mappings, _types, stages, _order, _fks = await stage_plan(bg_db, proj, target_db)
+            # A record a stage has not brought yet is "not in the target": its
+            # attachments and messages would be removed. Every stage first.
+            not_run = []
+            for n in sorted(set(stages.values())):
+                tables = [t for t, s in stages.items() if s == n]
+                loaded = False
+                for t in tables:
+                    try:
+                        if await target_db.fetchval(
+                            f'SELECT EXISTS (SELECT 1 FROM "{t}" WHERE x_legacy_id IS NOT NULL)'
+                        ):
+                            loaded = True
+                            break
+                    except Exception:  # noqa: BLE001 - table missing: not loaded
+                        continue
+                if not loaded:
+                    not_run.append(str(n))
+            if not_run and not dry_run:
+                raise Exception(
+                    f"Run stage(s) {', '.join(not_run)} first - Finalize removes links to "
+                    "records that are not in the target, and those stages bring records."
+                )
+            sources = {t: m.source_table for t, m in mappings.items() if m.source_table}
+            if dry_run:
+                out = await run_finalize(proj, source_db, target_db, dry_run=True,
+                                         progress=progress, source_tables=sources)
+            else:
+                async with target_db.atomic() as tx:
+                    out = await run_finalize(proj, source_db, tx, dry_run=False,
+                                             progress=progress, source_tables=sources)
+            if not_run:
+                out["warning"] = f"stage(s) {', '.join(not_run)} not run yet"
+            progress.set_result(out)
+            progress.percent = 100
+            progress.set_status(
+                "complete",
+                ("Dry run: " if dry_run else "")
+                + f"{out['rows_translated']} link(s) translated, {out['rows_removed']} row(s) "
+                + ("would be " if dry_run else "") + "removed"
+                + (f" - {len(out['errors'])} table(s) FAILED" if out["errors"] else ""),
+            )
+        except Exception as e:
+            progress.set_error(str(e))
+        finally:
+            await source_db.disconnect()
+            await target_db.disconnect()
+
+    return start_operation(
+        background_tasks, f"finalize-{project_id}", work,
+        start_message="Dry run..." if dry_run else "Finalizing...",
+    )
+
+
 @router.post("/projects/{project_id}/complete")
 async def complete_migration_step(
     project_id: int,

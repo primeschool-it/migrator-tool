@@ -21,6 +21,16 @@ class TransformationRegistry:
         # Where the target version renamed records the source shipped (v17 moved
         # chart-of-accounts xmlids from l10n_* to account.<company>_...).
         self._xmlid_renames: Dict[tuple, Callable] = {}
+        # {(source_ver, target_ver): {old model: new model}} - Odoo renamed models
+        # (mail.channel -> discuss.channel in 17). Used where a model is named in data
+        # (mail_message.model, ir_attachment.res_model...).
+        self._model_renames: Dict[tuple, Dict[str, str]] = {}
+
+    def register_model_renames(self, source_version: str, target_version: str, renames: Dict[str, str]) -> None:
+        self._model_renames.setdefault((source_version, target_version), {}).update(renames)
+
+    def get_model_renames(self, source_version, target_version) -> Dict[str, str]:
+        return dict(self._model_renames.get((source_version, target_version), {}))
 
     def register_xmlid_renames(self, source_version: str, target_version: str, fn: Callable) -> None:
         self._xmlid_renames[(source_version, target_version)] = fn

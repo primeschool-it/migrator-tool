@@ -11,6 +11,22 @@ right database with no manual step.
 
 ---
 
+## 2026-12-11 — Finalize: "model + number" links translated (step 4)
+
+- **problem:** `mail_message (model, res_id)`, `ir_attachment`, `mail_followers`, `mail_activity`
+  name their record as model + integer - not a foreign key, so the load copied source ids.
+  Partners shifted (template had 5: source 29 -> target 7), id gaps shift empty tables too;
+  `mail.channel` is `discuss.channel` from 17; `payment.icon`, `account.account.template` gone.
+- **fix (user's design):** `src/services/finalize.py`, `POST /api/workflow/projects/{id}/finalize`,
+  step 4 on the project page. Tables found from the catalog (integer `res_id` + `res_model`/`model`
+  + `x_legacy_id`). Per migrated row: model renamed (version knowledge `register_model_renames`,
+  `v16_to_v20/models.py`), `res_id` translated from the **source row's** value (found by
+  x_legacy_id) through x_legacy_id / xmlid / ISO code - re-run safe; rows whose model or record is
+  not in the target removed and counted. Plain model-name columns (`mail_template.model`) renamed
+  too. Real run refused until every stage loaded something.
+- **test:** `tests/test_integration_finalize.py` (shifted ids, gap, rename, gone model, missing
+  record, dry run, twice = same).
+
 ## 2026-12-11 — stage 2 rerun checked; payment method lines; owner noise
 
 - **checked in the target** after Recreate + stages 1-2: no copied xmlids, one "Tax 15%" group
