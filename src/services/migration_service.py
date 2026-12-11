@@ -56,6 +56,9 @@ class MigrationStats:
     fk_deferred: Dict[str, int] = field(default_factory=dict)
     #: [{"col", "parent", "legacy_id", "value"}] still to resolve after this table
     pending_fks: List[Dict[str, Any]] = field(default_factory=list)
+    #: new rows that kept their source id (it was free in the target) / got a new one
+    ids_kept: int = 0
+    ids_new: int = 0
     #: column -> why its configured default was not used (wrong type for the column)
     bad_defaults: Dict[str, str] = field(default_factory=dict)
     #: on_match policy applied to rows that matched an existing target row
@@ -234,6 +237,16 @@ async def _fk_columns(target_db, table: str) -> Dict[str, Tuple[str, bool]]:
     return {r["col"]: (r["ref"].strip('"'), bool(r["is_required"])) for r in rows or []}
 
 
+async def _sync_id_sequence(db, table: str) -> None:
+    """Move the id counter of `table` past its highest id (after explicit ids)."""
+    rows = await db.fetch(
+        "SELECT pg_get_serial_sequence($1, 'id') AS seq", f'"{table}"') or []
+    seq = rows[0].get("seq") if rows and hasattr(rows[0], "get") else None
+    if seq:
+        await db.fetch(
+            f'SELECT setval($1::regclass, GREATEST((SELECT max(id) FROM "{table}"), 1))', seq)
+
+
 async def _owner_columns(target_db, table: str) -> Dict[str, str]:
     """{column: parent table} tying a row to the parent that owns it: required,
     single-column FK to another table, ON DELETE CASCADE (payment term line -> term)."""
@@ -315,6 +328,7 @@ class MigrationService:
         deferred_parents: Optional[set] = None,
         fk_cache: Optional[Dict[str, Dict[int, int]]] = None,
         matched_lines: Optional[str] = None,
+        keep_source_ids: bool = True,
     ) -> MigrationStats:
         """
         Migrate data using dataframe approach.
@@ -760,6 +774,12 @@ class MigrationService:
                     owner_template_lines[col] = lines
         replace_lines: Dict[str, set] = {}
 
+        # A new row keeps its source id when the target does not hold that id: sale
+        # order 7 stays 7. Ids the template already uses get a new one. (Without this,
+        # every rolled-back dry run used up ids and a table empty in the template came
+        # out as 47-66 instead of 1-20.)
+        taken_ids = {r['id'] for r in target_rows} if has_id_column else set()
+
         def _owned_by_template(row):
             """(owner column, target parent id) when a new row joins template lines."""
             for col, lines in owner_template_lines.items():
@@ -891,6 +911,13 @@ class MigrationService:
                     replace_lines.setdefault(owned[0], set()).add(owned[1])
                 elif owned:
                     _tally(stats.lines_added_to_template, *owned)
+                if has_id_column and keep_source_ids:
+                    if isinstance(source_id, int) and source_id > 0 and source_id not in taken_ids:
+                        values['id'] = source_id
+                        taken_ids.add(source_id)
+                        stats.ids_kept += 1
+                    else:
+                        stats.ids_new += 1
                 to_insert.append({
                     'values': values,
                     'source_id': source_id
@@ -927,9 +954,16 @@ class MigrationService:
                     f'DELETE FROM "{target_table}" WHERE id = ANY($1::int[])', replace_ids
                 )
 
-            # 5. Bulk INSERT
+            # 5. Bulk INSERT - rows keeping their source id first, then the counter
+            # moved past the highest id, then rows that need a new id: drawn before,
+            # a new id could be one a later row wants to keep.
             if to_insert:
-                await self._bulk_insert(target_db, target_table, to_insert, batch_size)
+                kept = [r for r in to_insert if 'id' in r['values']]
+                fresh = [r for r in to_insert if 'id' not in r['values']]
+                await self._bulk_insert(target_db, target_table, kept, batch_size)
+                if kept:
+                    await _sync_id_sequence(target_db, target_table)
+                await self._bulk_insert(target_db, target_table, fresh, batch_size)
                 stats.inserted = len(to_insert)
 
             # 6. Bulk UPDATE

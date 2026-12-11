@@ -319,6 +319,11 @@ async def migrate_mapped_table(
         res.pending_fks = list(stats.pending_fks)
         res.on_match = stats.on_match
         res.matched_lines = stats.matched_lines
+        if stats.ids_kept or stats.ids_new:
+            res.warnings.append(
+                f"source ids kept on {stats.ids_kept} new row(s)"
+                + (f"; {stats.ids_new} got a new id (theirs is used in the target)"
+                   if stats.ids_new else ""))
         for col, why in sorted(stats.bad_defaults.items()):
             res.warnings.append(
                 f"default for {col} not used: {why} - fix it on the table's column page "

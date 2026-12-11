@@ -11,6 +11,17 @@ right database with no manual step.
 
 ---
 
+## 2026-12-11 — new rows keep their source id when it is free
+
+- **symptom (user):** sale orders 1-20 came out as 47-66 although the table was empty -
+  Postgres id counters do not roll back, and every rolled-back dry run used up 20 ids. "I would
+  have liked the same id if it was not occupied."
+- **fix:** `migrate_table(keep_source_ids=True)`: a new row gets its source id when the target
+  does not hold it (gaps included), otherwise a new one; rows keeping their id are written first,
+  then the counter is set past the highest id (`_sync_id_sequence`), then the rest. Reported as a
+  routine note "source ids kept on N new row(s)".
+- **test:** `tests/test_integration_keep_ids.py`.
+
 ## 2026-12-11 — first full run (16 -> 20 demo pair): stages 1-3 + Finalize, no failures
 
 - **checked against the source:** partners 41/41, products 29/29, sale orders 20/20 (lines

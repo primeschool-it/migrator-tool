@@ -111,6 +111,14 @@ Keys with any other id column are only suggested in the run warnings. Narrowest 
 key wins; operator criteria always win. Each run says which key it used. Pinned by
 `tests/test_natural_keys.py`.
 
+## Ids of new rows (2026-12-11)
+
+A new row keeps its source id when the target does not hold it (sale order 7 stays 7, gaps
+included); ids the template uses get a new one. Rows keeping their id are inserted first, then
+the id counter is moved past the highest id, then the rest draw new ids - so nothing collides
+and Odoo's next record does not either. x_legacy_id is still written (equal to id when kept);
+all translation goes through it, never through "same number".
+
 ## Finalize - "model + number" links (2026-12-11)
 
 `src/services/finalize.py`, run after the last stage. Finds tables with an integer `res_id`, a
