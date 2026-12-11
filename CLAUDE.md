@@ -43,7 +43,7 @@ commit, push. If a machine-local memory about this project exists, move its cont
   Check with `ssh -i ~/.ssh/id_ed25519_github2 -o IdentitiesOnly=yes -T git@github.com`
   ("Hi primeschool-it!"). Push with `git push master claude/critical-bug-fixes` - remote
   `master` is ssh; `origin` is https and has no stored login.
-- Tests: `pytest tests/` -> 201 pass, including the 2 integration tests when a superuser
+- Tests: `pytest tests/` -> 203 pass, including the 2 integration tests when a superuser
   Postgres is reachable (they create and drop `migrator_it_*` throwaway databases - tell the user
   before running them on a new machine).
 - Current goal: **migrate Odoo 16.0 -> 20.0** with the staged flow, using it as the test case for
@@ -291,6 +291,10 @@ bare skip flag as the decision; `skip` is kept in step with it so older code pat
 | lookup | no | - | template has rows and **every** source row's xmlid exists in the template (ids checked against the source table: `ir_model_data` keeps xmlids of deleted rows) - links to it go through the xmlid |
 | config | yes | 2 | the **template** has rows (classified from the template, not the target) |
 | data | yes | 3 | everything else |
+
+Tables on the system list (`system_tables.SKIP_EXACT` / `SKIP_PATTERNS`) are never migrated
+whatever type the project stored (`effective_type`): Map tables keeps existing types, so adding a
+table to the list must still take effect on old projects. `ir_model_data` is on it (2026-12-11).
 
 `plan_stages` raises a table's stage to that of every migrated table it **requires** (NOT NULL
 FK), so a stage never needs a later one; link tables land after both sides. The load order is

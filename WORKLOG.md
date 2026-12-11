@@ -22,7 +22,11 @@ right database with no manual step.
 - **fix:** version knowledge for renamed xmlids (`v16_to_v20/xmlids.py`, registry
   `register_xmlid_renames`, used by matching and FK translation); `ir_model_data` moved to
   `SKIP_EXACT` (system). Writing xmlids for migrated records is open (ISSUES §1).
-- **test:** `tests/test_v16_to_v20_xmlids.py`.
+  Map tables does not re-decide tables that already have a type, so a project classified
+  earlier kept `ir_model_data` as config: `effective_type` now lets the system list win over any
+  stored type that would migrate.
+- **test:** `tests/test_v16_to_v20_xmlids.py`,
+  `tests/test_table_types.py::test_system_list_wins_over_a_stored_type`.
 
 ## 2026-12-09 — first real stage 2: two failed tables, and the load order
 

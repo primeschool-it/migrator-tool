@@ -60,7 +60,15 @@ def effective_type(table: str, table_type: Optional[str], skip: bool) -> str:
 
     An unclassified table keeps the old behaviour: skipped means not migrated,
     otherwise it is data - except the foundation trio, which is always first.
+
+    A table on the system list (`system_tables.SKIP_EXACT` / patterns) is never
+    migrated, whatever type the project stored: a type saved before the table joined
+    the list (ir_model_data, 2026-12-11) must not bring it back.
     """
+    from src.services.system_tables import classify as classify_system
+
+    if table_type not in NEVER_MIGRATED and classify_system(table).skip:
+        return "system"
     if skip:
         return table_type if table_type in NEVER_MIGRATED else "excluded"
     if table_type in TYPES and table_type not in NEVER_MIGRATED:

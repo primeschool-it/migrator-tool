@@ -114,3 +114,11 @@ def test_stage_order_ignores_chains_through_other_stages():
     assert stages["account_tax_repartition_line"] == 2
     assert order.index("account_tax") < order.index("account_tax_repartition_line")
     assert order.index("res_company") < order.index("account_tax")
+
+
+def test_system_list_wins_over_a_stored_type():
+    # Project 5 stored ir_model_data as "config" before it joined the system list;
+    # Map tables does not re-decide typed tables, so the list itself must win.
+    assert effective_type("ir_model_data", "config", False) == "system"
+    assert effective_type("ir_ui_view", "data", False) == "system"
+    assert effective_type("ir_attachment", "config", False) == "config"  # kept list
