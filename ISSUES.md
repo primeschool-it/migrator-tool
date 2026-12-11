@@ -47,6 +47,12 @@ table that `model` names (`res.partner` → `res_partner`). Same guard as `FKRem
 touch rows with `x_legacy_id IS NOT NULL`. Parse and rebuild `'model,id'` strings for
 `ir_property`. Extend `verify_refs` to check them.
 
+**xmlids of migrated records (added 2026-12-11).** `ir_model_data` is no longer migrated as a
+table (copied raw, every `res_id` kept the source's record number and xmlids pointed at other
+records). The target keeps its own xmlids; matching reads the source's from the source. Still
+missing: an xmlid for each *migrated* record that had one in the source (`__export__` ids used by
+imports, custom modules' data), written with `res_id` translated - same mechanism as this item.
+
 ## 2. References into tables the target already owns — *mechanism*
 
 The broken `external_report_layout_id` found on 2026-08-03 (WORKLOG) is one instance of a

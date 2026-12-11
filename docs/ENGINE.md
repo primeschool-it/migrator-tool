@@ -111,6 +111,18 @@ Keys with any other id column are only suggested in the run warnings. Narrowest 
 key wins; operator criteria always win. Each run says which key it used. Pinned by
 `tests/test_natural_keys.py`.
 
+## xmlids Odoo renamed (version knowledge, 2026-12-11)
+
+`registry.register_xmlid_renames(src, tgt, fn)`; `_xmlid_matches(..., versions)` tries the exact
+module.name first, then `fn(module, name, company_map)` candidates, used only when exactly one
+exists in the target. Threaded through `_id_translation` and `resolve_pending` so FK translation
+finds renamed parents too. 16->20 (`v16_to_v20/xmlids.py`): Odoo 17 moved chart-of-accounts
+records from `l10n_*.<company>_X` to `account.<target company>_X`; records shared in 16 (tax
+groups, no company) become `account.<company>_X`. On the demo pair: accounts 32/37, taxes 2/2,
+tax group 1/1 (the other 5 accounts have no v20 xmlid: matched by code or inserted). Before this,
+taxes matched only because a raw copy of `ir_model_data` had put the source's xmlid into the
+target with coincidentally equal ids; `ir_model_data` is now a system table.
+
 ## xmlid matching, company-dependent JSON, transformation hooks (2026-12-02)
 
 - **xmlid layer** (`migration_service._xmlid_matches`): after `x_legacy_id` and the saved

@@ -11,6 +11,19 @@ right database with no manual step.
 
 ---
 
+## 2026-12-11 — chart-of-accounts xmlids renamed in Odoo 17; ir_model_data not copied
+
+- **symptom:** after stage 2 the target had two "Tax 15%" tax groups; the migrated taxes pointed
+  at the inserted copy. Taxes themselves "matched by xmlid".
+- **cause:** v16 `l10n_generic_coa.tax_group_15` is v20 `account.1_tax_group_15` - never equal.
+  The taxes matched only by accident: `ir_model_data` (migrated earlier in the stage) had been
+  copied with source record numbers, so the source's xmlid sat in the target on ids that happened
+  to be equal. The same copy pointed `l10n_generic_coa.tax_group_15` at "Tax 0%".
+- **fix:** version knowledge for renamed xmlids (`v16_to_v20/xmlids.py`, registry
+  `register_xmlid_renames`, used by matching and FK translation); `ir_model_data` moved to
+  `SKIP_EXACT` (system). Writing xmlids for migrated records is open (ISSUES §1).
+- **test:** `tests/test_v16_to_v20_xmlids.py`.
+
 ## 2026-12-09 — first real stage 2: two failed tables, and the load order
 
 ### account_tax_repartition_line: "document_type is required and arrived empty"

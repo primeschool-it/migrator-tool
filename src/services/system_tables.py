@@ -36,7 +36,6 @@ KEEP_ALWAYS: Dict[str, str] = {
     "ir_default": "user- and company-level field defaults set in the UI",
     "ir_filters": "saved filters the client created",
     "ir_config_parameter": "system parameters, including client-set ones",
-    "ir_model_data": "XML-id map; external ids of client-created records resolve through it",
     "ir_mail_server": "outgoing mail servers the client configured",
     "ir_cron": "schedules may carry client-tuned intervals - review rather than assume",
     "res_users_settings": "per-user preferences",
@@ -58,6 +57,11 @@ SKIP_EXACT: Dict[str, str] = {
     "ir_rule": "record rules, shipped by the target's modules",
     "rule_group_rel": "record-rule/group links, shipped with the rules",
     "ir_asset": "asset bundle declarations, rebuilt from code",
+    # Copied as a table, every res_id kept the source's record number: xmlids pointed at
+    # other records (tax group "15%" -> "Tax 0%"), and matching then trusted them. The
+    # target keeps its own; matching reads the source's from the source. xmlids of
+    # migrated records (__export__ ones used by imports) are an open item, ISSUES.md §1.
+    "ir_model_data": "XML-id map; the target keeps its own, the source's are read for matching",
     "ir_actions_todo": "one-off configuration steps, meaningless after install",
     "ir_server_object_lines": "server-action field lines, shipped with the actions",
     "rel_server_actions": "server-action links, shipped with the actions",

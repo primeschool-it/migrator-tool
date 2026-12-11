@@ -1,6 +1,6 @@
 """Transformation registry - manages all available transformations."""
 
-from typing import Dict, Optional, Type, List
+from typing import Callable, Dict, Optional, Type, List
 import importlib
 import pkgutil
 
@@ -17,6 +17,16 @@ class TransformationRegistry:
     def __init__(self):
         self._transformations: Dict[str, Dict[str, Type[BaseTransformation]]] = {}
         # Structure: {(source_ver, target_ver): {table_name: TransformationClass}}
+        # {(source_ver, target_ver): fn(module, name, company_map) -> [(module, name)]}
+        # Where the target version renamed records the source shipped (v17 moved
+        # chart-of-accounts xmlids from l10n_* to account.<company>_...).
+        self._xmlid_renames: Dict[tuple, Callable] = {}
+
+    def register_xmlid_renames(self, source_version: str, target_version: str, fn: Callable) -> None:
+        self._xmlid_renames[(source_version, target_version)] = fn
+
+    def get_xmlid_renames(self, source_version, target_version) -> Optional[Callable]:
+        return self._xmlid_renames.get((source_version, target_version))
     
     def register(self, transformation_class: Type[BaseTransformation]) -> None:
         """Register a transformation class."""

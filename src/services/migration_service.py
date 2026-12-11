@@ -96,7 +96,9 @@ def _match_keys(values) -> List[tuple]:
     return [tuple(p) for p in itertools.product(*parts)]
 
 
-async def _xmlid_matches(source_db, target_db, source_table: str, target_table: str) -> Dict[int, int]:
+async def _xmlid_matches(
+    source_db, target_db, source_table: str, target_table: str, versions=None,
+) -> Dict[int, int]:
     """{source id: target id} for rows carrying the same xmlid (module.name) in both.
 
     Records a module ships - the main company, the admin user, currencies, units - have
@@ -127,17 +129,35 @@ async def _xmlid_matches(source_db, target_db, source_table: str, target_table: 
             target_table,
         )
         by_name = {(r["module"], r["name"]): r["res_id"] for r in tgt}
-        return {
+        out = {
             r["res_id"]: by_name[(r["module"], r["name"])]
             for r in src if (r["module"], r["name"]) in by_name
         }
+        # Records the target version renamed (16 -> 20: l10n_*.X -> account.<company>_X),
+        # from the version knowledge. Used only when the exact name is absent and
+        # exactly one candidate exists in the target.
+        renames = None
+        if versions and all(versions):
+            from src.transformations.registry import get_registry
+            renames = get_registry().get_xmlid_renames(*versions)
+        if renames:
+            from src.transformations.lookups import company_map
+            companies = await company_map(source_db, target_db)
+            for r in src:
+                if r["res_id"] in out:
+                    continue
+                hits = {by_name[c] for c in renames(r["module"], r["name"], companies)
+                        if c in by_name}
+                if len(hits) == 1:
+                    out[r["res_id"]] = hits.pop()
+        return out
     except (asyncpg.PostgresError, KeyError):
         # Not an Odoo catalog (no ir_model_data / ir_model): there are no xmlids to
         # match on, which is an answer, not a failure.
         return {}
 
 
-async def _id_translation(source_db, target_db, parent_table: str) -> Dict[int, int]:
+async def _id_translation(source_db, target_db, parent_table: str, versions=None) -> Dict[int, int]:
     """{source id: target id} for `parent_table`: migrated rows (x_legacy_id), then the
     rows the template already had, recognised by xmlid (groups, tags, units...)."""
     mapping: Dict[int, int] = {}
@@ -149,7 +169,7 @@ async def _id_translation(source_db, target_db, parent_table: str) -> Dict[int, 
     except asyncpg.UndefinedColumnError:
         pass  # parent never prepared/migrated: only xmlids can answer
     for src_id, tgt_id in (await _xmlid_matches(
-        source_db, target_db, parent_table, parent_table
+        source_db, target_db, parent_table, parent_table, versions
     )).items():
         mapping.setdefault(src_id, tgt_id)
     return mapping
@@ -201,7 +221,7 @@ async def _fk_columns(target_db, table: str) -> Dict[str, Tuple[str, bool]]:
     return {r["col"]: (r["ref"].strip('"'), bool(r["is_required"])) for r in rows or []}
 
 
-async def resolve_pending(source_db, target_db, table: str, pending: List[Dict[str, Any]]):
+async def resolve_pending(source_db, target_db, table: str, pending: List[Dict[str, Any]], versions=None):
     """Fill FK values written empty because their parent loaded later.
 
     Each pending entry names the migrated row by its x_legacy_id and carries the source
@@ -214,7 +234,7 @@ async def resolve_pending(source_db, target_db, table: str, pending: List[Dict[s
     for p in pending:
         groups.setdefault((p["col"], p["parent"]), []).append(p)
     for (col, parent), items in groups.items():
-        table_map = await _id_translation(source_db, target_db, parent)
+        table_map = await _id_translation(source_db, target_db, parent, versions)
         legacy, new = [], []
         for p in items:
             tgt = table_map.get(p["value"])
@@ -462,7 +482,8 @@ class MigrationService:
             translations = {}
             for tgt_col, parent in link_cols.items():
                 if tgt_col in column_sources:
-                    translations[tgt_col] = await _id_translation(source_db, target_db, parent)
+                    translations[tgt_col] = await _id_translation(
+                        source_db, target_db, parent, (source_version, target_version))
                     stats.link_translated[tgt_col] = parent
             if translations:
                 kept = []
@@ -511,7 +532,8 @@ class MigrationService:
             if fk_cache is not None and parent in fk_cache:
                 fk_maps[parent] = fk_cache[parent]
             else:
-                fk_maps[parent] = await _id_translation(source_db, target_db, parent)
+                fk_maps[parent] = await _id_translation(
+                    source_db, target_db, parent, (source_version, target_version))
                 if fk_cache is not None:
                     fk_cache[parent] = fk_maps[parent]
 
@@ -604,7 +626,8 @@ class MigrationService:
         # that survives different ids and names. Before criteria, after explicit choices.
         if has_id_column:
             for src_id, tgt_id in (await _xmlid_matches(
-                source_db, target_db, source_table, target_table
+                source_db, target_db, source_table, target_table,
+                (source_version, target_version),
             )).items():
                 if src_id not in target_lookup and tgt_id not in target_lookup.values():
                     target_lookup[src_id] = tgt_id
@@ -805,7 +828,8 @@ class MigrationService:
             own = [p for p in stats.pending_fks if p['parent'] == target_table]
             if own:
                 _resolved, unresolved = await resolve_pending(
-                    source_db, target_db, target_table, own
+                    source_db, target_db, target_table, own,
+                    (source_version, target_version),
                 )
                 for col, n in unresolved.items():
                     stats.fk_missing[col] = stats.fk_missing.get(col, 0) + n

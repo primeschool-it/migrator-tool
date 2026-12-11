@@ -302,7 +302,8 @@ async def run_migration(
         for child, items in by_child.items():
             try:
                 resolved, unresolved = await resolve_pending(
-                    source_db, target_db, child, items
+                    source_db, target_db, child, items,
+                    (project.source_version, project.target_version),
                 )
             except Exception as e:  # noqa: BLE001 - reported, the run goes on
                 out.remapped.append({"fk": child, "errors": [str(e)]})
