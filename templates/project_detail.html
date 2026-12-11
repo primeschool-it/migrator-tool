@@ -30,6 +30,12 @@
     <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-8">
         <h2 class="text-lg font-semibold mb-4">Migration</h2>
 
+        <!-- Where am I / what next - from the run log (src/services/progress.py) -->
+        <div id="progress-banner" class="mb-6 hidden">
+            <div id="progress-next" class="p-3 rounded-lg border text-sm font-medium"></div>
+            <div id="progress-steps" class="flex flex-wrap items-center gap-1.5 mt-2 text-xs"></div>
+        </div>
+
         <!-- 1: Target database -->
         <div id="stage-setup" class="mb-6 pb-6 border-b border-slate-200">
             <div class="flex items-start gap-4">
@@ -298,6 +304,43 @@ const TYPE_BADGE = {
 };
 const ON_MATCH_LABEL = {overwrite: 'overwrite', fill_empty: 'fill empty', keep_target: 'keep target'};
 
+function fmtWhen(iso) {
+    try { return new Date(iso).toLocaleString([], {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}); }
+    catch (e) { return iso; }
+}
+
+function lastRunLine(label, r) {
+    if (!r) return '';
+    const colour = r.ok ? 'text-slate-600' : 'text-red-700';
+    const failed = (r.failed || []).map(f => `<li><span class="font-mono">${escapeHtml(f.table)}</span>: ${escapeHtml(f.error)}</li>`).join('');
+    return `<div class="text-xs ${colour} mt-0.5">${label}: ${escapeHtml(fmtWhen(r.at))} - ${escapeHtml(r.summary || '')}</div>`
+        + (failed ? `<ul class="text-xs text-red-700 ml-4 list-disc">${failed}</ul>` : '');
+}
+
+// "Next: ..." and the row of steps, so the page says where the project stands.
+function renderProgress(p) {
+    const box = document.getElementById('progress-banner');
+    if (!p) { box.classList.add('hidden'); return; }
+    const next = document.getElementById('progress-next');
+    const warn = (p.steps || []).some(s => s.state === 'warn');
+    const done = p.next.key === 'done';
+    next.className = 'p-3 rounded-lg border text-sm font-medium ' + (done
+        ? 'bg-green-50 border-green-200 text-green-800'
+        : warn ? 'bg-amber-50 border-amber-200 text-amber-800'
+               : 'bg-indigo-50 border-indigo-200 text-indigo-800');
+    next.textContent = (done ? '' : 'Next: ') + p.next.text;
+    const icon = {done: '✓', next: '→', warn: '!', todo: ''};
+    const style = {
+        done: 'bg-green-100 text-green-800', next: 'bg-indigo-600 text-white',
+        warn: 'bg-amber-500 text-white', todo: 'bg-slate-100 text-slate-500',
+    };
+    document.getElementById('progress-steps').innerHTML = (p.steps || []).map((s, i) =>
+        `${i ? '<span class="text-slate-300">›</span>' : ''}<span class="px-2 py-0.5 rounded-full ${style[s.state]}"
+            title="${escapeHtml(s.last_run ? 'last run ' + fmtWhen(s.last_run.at) + ': ' + (s.last_run.summary || '') : '')}">${icon[s.state]} ${escapeHtml(s.label)}</span>`
+    ).join('');
+    box.classList.remove('hidden');
+}
+
 async function loadStages() {
     const panel = document.getElementById('stages-panel');
     let d;
@@ -307,6 +350,7 @@ async function loadStages() {
         panel.textContent = 'Could not read the stages: ' + e.message;
         return;
     }
+    renderProgress(d.progress);
     if (d.error) {
         panel.innerHTML = `<div class="text-amber-700">${escapeHtml(d.error)} - create the target first (step 1).</div>`;
         return;
@@ -333,6 +377,7 @@ async function loadStages() {
                         <span class="ml-2 text-xs font-normal ${done ? 'text-green-700' : 'text-slate-500'}">
                             ${n ? `${st.loaded}/${n} tables hold migrated rows` : 'no tables'}</span></div>
                     <div class="text-xs text-slate-500 mt-0.5">${escapeHtml(st.description)}</div>
+                    ${lastRunLine('Last run', st.last_run)}${lastRunLine('Last dry run', st.last_dry_run)}
                 </div>
                 <div class="flex gap-2 flex-shrink-0">
                     <button ${n ? '' : 'disabled'} onclick="runStage(${st.stage}, true, this)" class="px-3 py-1.5 bg-white text-slate-700 border border-slate-300 text-sm rounded hover:bg-slate-50 disabled:opacity-50">Dry run</button>
@@ -548,6 +593,7 @@ async function runStage(stage, dryRun, btn) {
         document.getElementById('migrate-error-message').textContent = r.message;
         errBox.classList.remove('hidden');
         notify(`Stage ${stage} failed`, r.message);
+        setTimeout(() => loadProjectStatus(), 300);
         return;
     }
 
@@ -639,11 +685,13 @@ async function runFinalize(dryRun, btn) {
     if (!r.ok) {
         status.className = 'mt-3 text-sm text-red-700';
         status.textContent = r.message;
+        setTimeout(() => loadStages(), 300);
         return;
     }
     const d = r.result || {};
     status.className = 'mt-3 text-sm text-green-700';
     status.textContent = r.message || 'Done';
+    setTimeout(() => loadStages(), 300);
     const fmt = o => Object.entries(o || {}).map(([k, v]) => `${escapeHtml(k)} ${v}`).join(', ');
     let rows = (d.tables || []).filter(t => t.rows).map(t => `<tr class="border-t border-slate-100">
         <td class="py-1 pr-3 font-mono">${escapeHtml(t.table)}</td>
@@ -665,6 +713,16 @@ async function runFinalize(dryRun, btn) {
     box.classList.remove('hidden');
 }
 
+// Notes that only say the tool did its normal work - shown lighter, so the messages
+// that need a look stand out.
+const ROUTINE_NOTES = [
+    "links translated to the target's ids",
+    'matched existing rows on',
+    'recognised by their xmlid',
+    'filled once their table is loaded',
+];
+const isRoutine = msg => ROUTINE_NOTES.some(p => msg.includes(p));
+
 function renderWarnings(warned) {
     // These tables migrated. Something about them was quietly adjusted - usually a
     // column the target does not have - and a run that says only "complete" would
@@ -676,7 +734,9 @@ function renderWarnings(warned) {
         html += `<div class="mt-3">
             <div class="font-mono text-sm text-slate-900">${escapeHtml(w.table)}</div>`;
         (w.warnings || []).forEach(msg => {
-            html += `<div class="text-sm text-slate-700">${escapeHtml(msg)}</div>`;
+            html += isRoutine(msg)
+                ? `<div class="text-xs text-slate-400">${escapeHtml(msg)}</div>`
+                : `<div class="text-sm text-slate-700">${escapeHtml(msg)}</div>`;
         });
         html += `</div>`;
     });

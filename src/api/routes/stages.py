@@ -142,10 +142,20 @@ async def plan(project_id: int, db: AsyncSession = Depends(get_db)):
     from src.services.table_migrator import on_match_for
     from src.services.table_types import NEVER_MIGRATED, STAGES, TYPE_LABELS
 
+    from src.models.workflow import MigrationWorkflow
+    from src.services.progress import progress_state
+
     project = await _project(db, project_id)
     all_maps = (await db.execute(
         select(TableMapping).where(TableMapping.project_id == project_id)
     )).scalars().all()
+    wf = (await db.execute(
+        select(MigrationWorkflow).where(MigrationWorkflow.project_id == project_id)
+    )).scalar_one_or_none()
+    run_log = list((wf.run_log if wf else None) or [])
+    created = bool(wf and wf.db_created_at)
+    mapped = sum(1 for m in all_maps if m.source_table)
+    unclassified = sum(1 for m in all_maps if not m.table_type)
     target = _target(project)
     try:
         await target.connect()
@@ -163,7 +173,9 @@ async def plan(project_id: int, db: AsyncSession = Depends(get_db)):
         except Exception:  # noqa: BLE001 - nothing waiting yet
             waiting = 0
     except Exception as e:  # noqa: BLE001
-        return {"error": f"Cannot read the target: {e}"}
+        return {"error": f"Cannot read the target: {e}",
+                "progress": progress_state(target_created=created, tables_mapped=mapped,
+                                           unclassified=unclassified, stages=[], run_log=[])}
     finally:
         await target.disconnect()
 
@@ -185,10 +197,21 @@ async def plan(project_id: int, db: AsyncSession = Depends(get_db)):
         if kind in NEVER_MIGRATED or not m.source_table:
             key = kind if m.source_table else "no source"
             not_migrated[key] = not_migrated.get(key, 0) + 1
+    progress = progress_state(
+        target_created=created, tables_mapped=mapped, unclassified=unclassified,
+        stages=[{"stage": s["stage"], "tables": len(s["tables"]), "loaded": s["loaded"]}
+                for s in out],
+        run_log=run_log,
+    )
+    by_key = {s["key"]: s for s in progress["steps"]}
+    for s in out:
+        step = by_key.get(f"stage{s['stage']}", {})
+        s["last_run"], s["last_dry_run"] = step.get("last_run"), step.get("last_dry_run")
     return {
+        "progress": progress,
         "stages": out,
         "not_migrated": not_migrated,
-        "unclassified": sum(1 for m in all_maps if not m.table_type),
+        "unclassified": unclassified,
         "links_waiting": waiting,
         "labels": TYPE_LABELS,
     }

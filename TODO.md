@@ -24,6 +24,13 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
   `uom.uom_square_meter` -> `uom.product_uom_square_meter`, `uom.uom_square_foot` ->
   `uom.product_uom_square_foot` (m², ft² were inserted twice); client-made units converted
   (category reference unit -> `relative_uom_id`, `factor`/`uom_type` -> `relative_factor`).
+- [ ] **Dry run that catches database errors**: run the real writes inside a transaction and
+  roll back. Today a dry run only plans, so check constraints / NOT NULL fail only in a real run.
+- [ ] **`account_move.document_tax_mode`** (new in v20, computed in Python, required on
+  invoices by `account_move_check_document_tax_mode_set`): v16->v20 transformation - invoice
+  types get the target company's `account_price_include`, other moves empty (Odoo 20's
+  `_compute_document_tax_mode`).
+- [ ] **Stage 3: the other 3 failed tables** - rerun to see them (lost on restart).
 - [ ] **c2) `res_groups` and `ir_cron`: match, keep the template's values** (on match = keep
   target). They were overwritten with v16 values; Odoo 20 redesigned groups.
 - [ ] **d) Tax-included prices.** v16 `account_tax.price_include` -> v20 `price_include_override`;

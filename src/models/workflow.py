@@ -47,6 +47,10 @@ class MigrationWorkflow(Base):
     completed_tables: Mapped[int] = mapped_column(Integer, default=0)
     
     # Error info
+    # Every stage / Finalize run on the current target, oldest first:
+    # {kind: stage|finalize, stage, dry_run, ok, summary, at}. Cleared when the target is
+    # recreated. Lets the project page say where the operator is and what comes next.
+    run_log: Mapped[Optional[List[Dict[str, Any]]]] = mapped_column(JSON, default=None)
     last_error: Mapped[Optional[str]] = mapped_column(Text, default=None)
     last_error_step: Mapped[Optional[str]] = mapped_column(String(20), default=None)
     

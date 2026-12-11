@@ -181,6 +181,17 @@ async def prepare_database_step(
     )
 
 
+async def _record(service, project_id, kind, stage, dry_run, ok, summary, failed=None):
+    """Keep the run in the project's run log; never let bookkeeping fail a run."""
+    try:
+        await service.record_run(project_id, kind, stage, dry_run, ok, summary, failed)
+    except Exception:  # noqa: BLE001
+        try:
+            await service.db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 @router.post("/projects/{project_id}/start-migration")
 async def start_migration_step(
     project_id: int,
@@ -288,8 +299,13 @@ async def start_migration_step(
                 )
             progress.percent = 100
             progress.set_status("complete", summary)
+            await _record(service, project_id, "stage", stage, dry_run,
+                          not payload["tables_failed"], summary,
+                          [{"table": t.get("table"), "error": (t.get("errors") or [""])[0][:500]}
+                           for t in payload.get("failed") or []])
         except Exception as e:
             progress.set_error(str(e))
+            await _record(service, project_id, "stage", stage, dry_run, False, str(e))
         finally:
             await source_db.disconnect()
             await target_db.disconnect()
@@ -376,15 +392,19 @@ async def finalize_step(
                 out["warning"] = f"stage(s) {', '.join(not_run)} not run yet"
             progress.set_result(out)
             progress.percent = 100
-            progress.set_status(
-                "complete",
+            summary = (
                 ("Dry run: " if dry_run else "")
                 + f"{out['rows_translated']} link(s) translated, {out['rows_removed']} row(s) "
                 + ("would be " if dry_run else "") + "removed"
-                + (f" - {len(out['errors'])} table(s) FAILED" if out["errors"] else ""),
+                + (f" - {len(out['errors'])} table(s) FAILED" if out["errors"] else "")
             )
+            progress.set_status("complete", summary)
+            await _record(WorkflowService(bg_db), project_id, "finalize", None, dry_run,
+                          not out["errors"], summary)
         except Exception as e:
             progress.set_error(str(e))
+            await _record(WorkflowService(bg_db), project_id, "finalize", None, dry_run,
+                          False, str(e))
         finally:
             await source_db.disconnect()
             await target_db.disconnect()

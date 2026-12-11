@@ -11,6 +11,21 @@ right database with no manual step.
 
 ---
 
+## 2026-12-11 — project page says where you are; run log kept; routine notes lighter
+
+- **symptom (user):** "I don't remember where I was and what is next". Run reports lived only in
+  the server's memory, so a restart lost them (stage 3's 4 failed tables were lost that way).
+- **fix:** `MigrationWorkflow.run_log` (every stage / Finalize run: dry or real, ok, summary,
+  failed tables with their first error; cleared by Recreate target); `src/services/progress.py`
+  decides the next step (runs before the log count by migrated rows); the project page shows a
+  "Next: ..." banner, a step row, and per stage "Last run / Last dry run" with failed tables.
+  Run notes that only report normal work ("links translated...", "matched existing rows on...")
+  are shown light grey.
+- **test:** `tests/test_project_progress.py`.
+- **found:** a dry run does not send writes, so database rules (check constraints, NOT NULL)
+  only fail in a real run - stage 3 dry run: 0 failed, real run: 4. Proposed: dry run = real
+  run in a transaction, rolled back (TODO).
+
 ## 2026-12-11 — Finalize: "model + number" links translated (step 4)
 
 - **problem:** `mail_message (model, res_id)`, `ir_attachment`, `mail_followers`, `mail_activity`

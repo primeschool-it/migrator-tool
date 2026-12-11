@@ -26,6 +26,18 @@ class WorkflowService:
             raise ValueError(f"Project {project_id} not found")
         return project
 
+    async def record_run(self, project_id: int, kind: str, stage, dry_run: bool,
+                         ok: bool, summary: str, failed=None) -> None:
+        """Append one stage / Finalize run to the project's run log (see run_log)."""
+        workflow = await self.get_or_create_workflow(project_id)
+        log = list(workflow.run_log or [])
+        log.append({"kind": kind, "stage": stage, "dry_run": dry_run, "ok": ok,
+                    "summary": (summary or "")[:300], "at": datetime.now().isoformat(timespec="seconds"),
+                    # [{table, error}] - the report itself lives only in memory.
+                    "failed": list(failed or [])[:50]})
+        workflow.run_log = log[-200:]
+        await self.db.commit()
+
     async def get_or_create_workflow(self, project_id: int) -> MigrationWorkflow:
         """Get existing workflow or create new one."""
         from sqlalchemy import select
@@ -210,6 +222,7 @@ class WorkflowService:
             workflow.prepared_tables = None
             workflow.migrated_tables = []
             workflow.failed_tables = {}
+            workflow.run_log = []  # runs on the old target say nothing about this one
             workflow.last_error = None
             workflow.last_error_step = None
 
