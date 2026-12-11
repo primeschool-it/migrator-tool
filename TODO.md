@@ -24,6 +24,12 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
   `uom.uom_square_meter` -> `uom.product_uom_square_meter`, `uom.uom_square_foot` ->
   `uom.product_uom_square_foot` (m², ft² were inserted twice); client-made units converted
   (category reference unit -> `relative_uom_id`, `factor`/`uom_type` -> `relative_factor`).
+- [ ] **Renamed model tables are not paired** (v16 `mail_channel` -> v20 `discuss_channel`,
+  `mail_channel_member` -> `discuss_channel_member`...): Map tables pairs by table name, so the
+  channels were never migrated and Finalize removed their 4 messages. Pair through the model
+  renames knowledge (`v16_to_v20/models.py`).
+- [ ] **Validate the first full run in the Odoo 20 UI** (invoices, orders + chatter, contacts,
+  bank accounts, taxes/journals/payment terms).
 - [ ] **c2) `res_groups` and `ir_cron`: match, keep the template's values** (on match = keep
   target). They were overwritten with v16 values; Odoo 20 redesigned groups.
 - [ ] **d) Tax-included prices.** v16 `account_tax.price_include` -> v20 `price_include_override`;

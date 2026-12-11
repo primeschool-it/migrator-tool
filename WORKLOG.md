@@ -11,6 +11,20 @@ right database with no manual step.
 
 ---
 
+## 2026-12-11 — first full run (16 -> 20 demo pair): stages 1-3 + Finalize, no failures
+
+- **checked against the source:** partners 41/41, products 29/29, sale orders 20/20 (lines
+  44/44), invoices 15/15 (lines 39/39), invoice total 153,841.80 and order total 24,880.50 equal,
+  debit - credit 0.00; followers of S00001-S00004 and partner attachments on the same records.
+- **ids:** target sale orders are 47-66 (each rolled-back dry run used up 20 ids) - links by
+  "model + number" would all have been wrong without Finalize (51 followers, 12 activities, 157
+  messages, 313 attachments translated).
+- **Finalize removed 107:** models gone in v20 (`account.account.template` 37 messages,
+  `payment.icon` 60 + `spreadsheet.dashboard` 3 attachments), 2 menu attachments, **4 channel
+  messages** (v16 `mail_channel` not paired with v20 `discuss_channel`: tables with different
+  names are not mapped - TODO), 1 message on a reconcile model not in the target.
+- **not yet validated in the Odoo 20 UI** by the user.
+
 ## 2026-12-11 — stage 3: dry run that hits the database; fields new in v20
 
 - **dry run = real run, rolled back** (`run_migration(rehearsal=True)`, `RollbackRequested`):
