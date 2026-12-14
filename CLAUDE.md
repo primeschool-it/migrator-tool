@@ -313,6 +313,8 @@ when there is something (`services/cycle_report.py`, shared `ROUTINE_NOTES`); pa
 cycle" + text download.
 Inside a table the page shows the phase and rows written (`PhaseClock` in migration_service);
 slow tables (>5 s) say where their time went on the log line.
+A migrated table with no column mapped is skipped (`table_migrator.NO_COLUMNS`) and listed under
+"check" in the cycle log - not failed. Built-in library defaults apply only to columns the target has.
 Full run (`services/full_run.py`, button on the project page): Recreate -> Map tables -> stages
 1-3 + Finalize in ONE transaction, kept only if no table failed; the one-by-one buttons stay.
 Progress banner (`services/progress.py`): Map tables is done only when pressed since the last

@@ -42,7 +42,7 @@ async def run_full(db, project, source_db, target_db, progress=None) -> Dict[str
     numbers = sorted({stages[t] for t in order if t in stages})
     sources = {t: m.source_table for t, m in mappings.items() if m.source_table}
     report: Dict[str, Any] = {"kept": False, "stages": [], "finalize": None,
-                              "failed": [], "warned": []}
+                              "failed": [], "warned": [], "skipped": []}
 
     def note(msg: str, status: str = "complete"):
         if progress:
@@ -62,6 +62,8 @@ async def run_full(db, project, source_db, target_db, progress=None) -> Dict[str
                                          "result": _slim(out)})
                 report["failed"] += [{**f, "stage": n} for f in out.get("failed") or []]
                 report["warned"] += [{**w, "stage": n} for w in out.get("warned") or []]
+                report["skipped"] += [{"table": k.get("table"), "skipped_reason": k.get("skipped_reason"),
+                                       "stage": n} for k in out.get("skipped") or []]
                 failed = failed or bool(out["tables_failed"])
             if failed:
                 note("Finalize skipped - a table failed, nothing will be kept", "error")

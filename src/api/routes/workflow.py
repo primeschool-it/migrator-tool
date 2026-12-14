@@ -482,7 +482,9 @@ async def full_run_step(
                 for s in report["stages"]:
                     await _record(service, project_id, "stage", s["stage"], False, True,
                                   s["summary"], None, stage_problems(
-                                      {**s["result"], "warned": warned_by_stage.get(s["stage"], [])}))
+                                      {**s["result"], "warned": warned_by_stage.get(s["stage"], []),
+                                       "skipped": [k for k in report.get("skipped") or []
+                                                   if k.get("stage") == s["stage"]]}))
                 if fin is not None:
                     await _record(service, project_id, "finalize", None, False, True,
                                   f"{fin['rows_translated']} link(s) translated, "

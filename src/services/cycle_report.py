@@ -16,6 +16,8 @@ A step that went well has no `problems` key at all.
 
 from typing import Any, Dict, List, Optional
 
+from src.services.table_migrator import NO_COLUMNS
+
 # Notes every good run produces - shown light grey on the page, never "a problem".
 # The page reads this list (project_detail.html), so there is one source.
 ROUTINE_NOTES = [
@@ -77,6 +79,10 @@ def stage_problems(d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                           "the target - left empty")
     for c in (d.get("constraints_still_invalid") or [])[:20]:
         unexpected.append(_cut(f"constraint still not satisfied: {c}"))
+    for sk in d.get("skipped") or []:
+        if sk.get("skipped_reason") == NO_COLUMNS:
+            where = f" (stage {sk['stage']})" if sk.get("stage") is not None else ""
+            unexpected.append(f"{sk.get('table')}{where}: {NO_COLUMNS}")
     for r in d.get("remapped") or []:
         for e in r.get("errors") or []:
             unexpected.append(_cut(f"filling links of {r.get('fk')}: {e}"))
@@ -98,7 +104,8 @@ def finalize_problems(out: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 def full_run_problems(report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     merged: Dict[str, Any] = {"failed": report.get("failed") or [],
-                              "warned": report.get("warned") or []}
+                              "warned": report.get("warned") or [],
+                              "skipped": report.get("skipped") or []}
     unexpected: List[str] = []
     for s in report.get("stages") or []:
         p = stage_problems(s.get("result") or {})

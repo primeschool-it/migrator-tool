@@ -16,6 +16,12 @@ from sqlalchemy import select
 from src.models.mapping import ColumnMapping, MigrationLog, TableMapping
 
 
+#: skipped_reason of a migrated table with no column mapped - cycle_report shows it as
+#: something to check (rows may be left behind), unlike system / wizard skips.
+NO_COLUMNS = ("no column mapped to a source column - nothing copied (map its columns and "
+              "run again, or set its type to excluded)")
+
+
 @dataclass
 class TableResult:
     """What happened to one table."""
@@ -170,10 +176,19 @@ async def build_column_mapping(
         if col not in column_sources and col not in defaults
     }
 
-    # Library defaults only fill columns nothing else supplies.
-    for field_name, value in defaults_library.get_table_defaults(mapping.target_table).items():
-        if field_name not in column_sources and field_name not in defaults and field_name not in related:
-            defaults[field_name] = value
+    # Library defaults only fill columns nothing else supplies - and only columns this
+    # target has: they are general knowledge (sale_stock's picking_policy), so a target
+    # without that module simply does not need them. Not a "column left out" warning.
+    library = defaults_library.get_table_defaults(mapping.target_table)
+    if library:
+        try:
+            have = {c["column_name"] for c in await target_db.get_columns(mapping.target_table)}
+        except Exception:  # noqa: BLE001 - unreadable catalog: let migrate_table decide
+            have = set(library)
+        for field_name, value in library.items():
+            if (field_name in have and field_name not in column_sources
+                    and field_name not in defaults and field_name not in related):
+                defaults[field_name] = value
 
     return {
         "column_sources": column_sources,
@@ -227,10 +242,9 @@ async def migrate_mapped_table(
         res.mapped_columns = len(built["column_sources"])
         res.auto_mapped = built["auto_mapped"]
         if not built["column_sources"] and not built["defaults"] and not built.get("related"):
-            res.errors.append(
-                "no column of this table is mapped to a source column - press Map tables, "
-                "or map its columns on the table's page"
-            )
+            # Nothing to copy: not migrated, not a failure (a failure rolls a Full run
+            # back) - but never silent: the log lists it under "check".
+            res.skipped_reason = NO_COLUMNS
             res.elapsed = time.time() - started
             return res
 

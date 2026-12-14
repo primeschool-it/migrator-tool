@@ -1138,6 +1138,12 @@ class MigrationService:
         done = 0
         for cols, group in _by_columns(records).items():
             cols = list(cols)
+            if not cols:
+                # Postgres would answer `INSERT INTO t () VALUES ()` with a bare
+                # `syntax error at or near ")"` - say what is actually wrong.
+                raise ValueError(
+                    f"{len(group)} row(s) of {table} have no column to write - no column is "
+                    "mapped to a source column (press Map tables, or map the columns)")
             cols_str = ', '.join(f'"{c}"' for c in cols)
             placeholders = ', '.join(f'${i+1}' for i in range(len(cols)))
             sql = f'INSERT INTO "{table}" ({cols_str}) VALUES ({placeholders})'

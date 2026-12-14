@@ -20,12 +20,19 @@ right database with no manual step.
   the unflushed pairs were not in that result, so the new tables kept every column
   "skip / no source". Classify typed them link (migrated); the run built an empty column list.
   The next Map tables paired the columns - so it came and went.
-- **fix:** `db.flush()` after pairing tables in auto-map. Backstop in `migrate_mapped_table`:
-  no mapped column, default or related field -> "no column of this table is mapped - press
-  Map tables..." instead of a Postgres syntax error.
+- **fix:** `db.flush()` after pairing tables in auto-map. A migrated table with no mapped
+  column, default or related field is **skipped** (user: "if no column it shouldn't have
+  migrated" - and a failure would roll a Full run back), with `NO_COLUMNS` as reason, listed
+  under "check" in the cycle log (rows may be left behind). `_bulk_insert` refuses an empty
+  column list in plain words (was Postgres' `INSERT INTO t () VALUES ()` -> `syntax error at
+  or near ")"`).
+- **also:** built-in library defaults (picking_policy, horizon_days, customer_rank...) apply
+  only to columns the target has - a target without stock no longer warns "horizon_days is
+  not a column of the target - left out" on every run.
 - **verified:** deleted the two mappings of the project, one Map tables press -> both link
   tables have their 2 columns paired.
-- **test:** `tests/test_no_mapped_columns.py` (the backstop; auto-map needs live databases).
+- **test:** `tests/test_no_mapped_columns.py` (skip + check line, empty insert, library
+  defaults; auto-map itself needs live databases - verified by hand).
 
 ## 2026-12-14 — Big tables: 3x faster inserts, live progress inside a table
 
