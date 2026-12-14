@@ -221,6 +221,10 @@ def create_app() -> FastAPI:
         target_odoo_user: str = Form(""),
         target_odoo_password: str = Form(""),
         odoo_source_path: str = Form(""),
+        filestore_source_kind: str = Form("local"),
+        filestore_source_host: str = Form(""),
+        filestore_source_path: str = Form(""),
+        filestore_target_path: str = Form(""),
         db: AsyncSession = Depends(get_db)
     ):
         """Handle project edit form submission."""
@@ -273,6 +277,11 @@ def create_app() -> FastAPI:
         update_data["target_odoo_db"] = target_odoo_db or None
         update_data["target_odoo_user"] = target_odoo_user or None
         update_data["odoo_source_path"] = odoo_source_path or None
+        update_data["filestore_source_kind"] = "ssh" if filestore_source_kind == "ssh" else "local"
+        update_data["filestore_source_host"] = (filestore_source_host.strip() or None
+                                                if filestore_source_kind == "ssh" else None)
+        update_data["filestore_source_path"] = filestore_source_path.strip() or None
+        update_data["filestore_target_path"] = filestore_target_path.strip() or None
         if target_odoo_password:
             update_data["target_odoo_password"] = target_odoo_password
         

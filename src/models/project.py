@@ -73,6 +73,13 @@ class Project(Base):
     # colon-separated addons paths.
     odoo_source_path: Mapped[Optional[str]] = mapped_column(String(1000), default=None)
 
+    # Attachments' files (see services/filestore.py): the source database's filestore
+    # folder (on this machine, or over SSH) and the target database's, copied by rsync.
+    filestore_source_kind: Mapped[Optional[str]] = mapped_column(String(10), default=None)  # local | ssh
+    filestore_source_host: Mapped[Optional[str]] = mapped_column(String(255), default=None)  # user@host[:port]
+    filestore_source_path: Mapped[Optional[str]] = mapped_column(String(1000), default=None)
+    filestore_target_path: Mapped[Optional[str]] = mapped_column(String(1000), default=None)
+
     # Database preparation status
     is_prepared: Mapped[bool] = mapped_column(Boolean, default=False)
     prepared_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), default=None)

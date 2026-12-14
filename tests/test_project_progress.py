@@ -52,7 +52,9 @@ def test_runs_from_before_the_log_count_by_loaded_rows():
 def test_finalize_then_done():
     log = [run(1, False), run(2, False), run(3, False)]
     assert _state(log)["next"]["key"] == "finalize"
-    assert _state(log + [run(None, False, kind="finalize")])["next"]["key"] == "done"
+    after_fin = log + [run(None, False, kind="finalize")]
+    assert _state(after_fin)["next"]["key"] == "filestore"
+    assert _state(after_fin + [run(None, False, kind="filestore")])["next"]["key"] == "done"
 
 
 # --- Map tables is not "done" when the databases have tables the mappings do not know --

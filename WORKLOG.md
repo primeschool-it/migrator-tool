@@ -11,6 +11,27 @@ right database with no manual step.
 
 ---
 
+## 2026-12-14 — Files step: copy the filestore with rsync
+
+- **request (user):** "how do I migrate the attachments?" - they give the source filestore
+  folder (local or SSH) and the tool copies into the target's; rsync; on a conflict keep the
+  target's (template's) file; no Docker / extra images.
+- **how:** `services/filestore.py`. Project settings (Edit project -> Filestore):
+  `filestore_source_kind` (local | ssh), `filestore_source_host` (user@host[:port], key login),
+  `filestore_source_path`, `filestore_target_path` (local). Copies only the files the target
+  database references (`ir_attachment.store_fname`, a content checksum - same name in every
+  version) and its folder lacks: `rsync -a --ignore-existing --files-from=- --mkpath`, in chunks
+  of 5,000 for progress. Reports files already there, copied, and **not in the source folder**
+  (those attachments will not open - listed under "check" in the cycle log). Runs as the tool's
+  user: a root-only Docker volume is refused with a plain message.
+- **page:** step 5 "Files (filestore)" - Check / Copy files; banner step "Files"; Full run copies
+  last, only when kept (not part of the DB transaction - extra files are harmless).
+- **found on the 12->16 project (by hand, before the step existed):** 81,037 files referenced;
+  80,987 in the v12 filestore (251 of them only in a second copy of it), 19 in the template's
+  folder - which Recreate target does not copy (the user chose source -> target only).
+- **test:** `tests/test_filestore.py` (real rsync on temp folders: only used files, template
+  file wins, re-run copies nothing, check-only, SSH command, bad input).
+
 ## 2026-12-14 — utm_campaign 12 -> 16; defaults by xmlid (`ref:`)
 
 - **symptom:** every run of a 12->16 project stopped on `utm_campaign`: null `user_id`

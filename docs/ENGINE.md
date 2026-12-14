@@ -234,6 +234,16 @@ table over 5 s gets `- 25s: writing 11s, linking 8s` on its log line. A progress
 raises is ignored - progress never stops a migration. Rows are coerced once each before the
 INSERT (`coerce_row` per column made wide tables 24-100x slower to prepare).
 
+## Files - the filestore (2026-12-14)
+
+`services/filestore.py`, step 5 on the project page and the end of a kept Full run. Attachment
+contents are files under `<data_dir>/filestore/<db name>/`, named by content checksum
+(`store_fname`), so migrated rows already name the right file; the target folder only needs
+the files. rsync (`--ignore-existing --files-from=-`) copies what the target database references
+and lacks - never the whole folder, never replacing a file (the template's wins). Source: local
+or SSH (key login, rsync on the remote); target: local. Runs as the tool's user, no Docker.
+Recreate target copies the database, not its folder: files from an earlier cycle stay (harmless).
+
 ## `on_existing` — when the template's row should win
 
 A matching rule may set `on_existing="skip"` so a source row that matches an existing target row

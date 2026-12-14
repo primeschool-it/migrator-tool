@@ -101,6 +101,13 @@ def progress_state(*, target_created: bool, tables_mapped: int, unclassified: in
         "Finalize: the last run had failures - check them and run again."
         if run and not run.get("ok") else None, run, dry)
 
+    # Files: the attachments' contents (filestore), after Finalize.
+    run = _last(run_log, "filestore", None, False)
+    add("filestore", "Files", bool(run and run.get("ok")),
+        "Copy the attachments' files (step 5) - set the filestore folders in Edit project first.",
+        "Files: the last copy had errors - check them and copy again."
+        if run and not run.get("ok") else None, run, _last(run_log, "filestore", None, True))
+
     if nxt is None:
         nxt = {"key": "done", "text": "All steps done - check the result in the target Odoo."}
     return {"steps": steps, "next": nxt}

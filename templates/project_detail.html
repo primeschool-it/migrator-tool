@@ -224,6 +224,37 @@
                 </div>
             </div>
         </div>
+
+        <!-- 5: Files - the attachments' contents (filestore), rsync -->
+        <div id="stage-filestore" class="mt-6">
+            <div class="flex items-start gap-4">
+                <div class="stage-number w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold flex-shrink-0">5</div>
+                <div class="flex-1">
+                    <h3 class="font-semibold text-slate-900">Files (filestore)</h3>
+                    <p class="text-slate-600 text-sm">
+                        Attachment contents live on disk, not in the database. Copies with rsync the
+                        files the target uses and its folder lacks, from the source filestore folder;
+                        a file already there (the template's) is never replaced. Safe to run again.
+                    </p>
+                    {% if project.filestore_source_path and project.filestore_target_path %}
+                    <div class="text-xs text-slate-500 mt-1 font-mono">
+                        {% if project.filestore_source_kind == 'ssh' %}{{ project.filestore_source_host }}:{% endif %}{{ project.filestore_source_path }}
+                        &rarr; {{ project.filestore_target_path }}
+                    </div>
+                    <div class="flex gap-2 mt-3">
+                        <button onclick="runFilestore(true, this)" class="px-3 py-1.5 bg-white text-slate-700 border border-slate-300 text-sm rounded hover:bg-slate-50 disabled:opacity-50">Check</button>
+                        <button onclick="runFilestore(false, this)" class="px-3 py-1.5 bg-green-600 text-white text-sm rounded hover:bg-green-700 disabled:opacity-50">Copy files</button>
+                    </div>
+                    {% else %}
+                    <div class="text-sm text-amber-700 mt-2">
+                        Set the source and target filestore folders first:
+                        <a href="/projects/{{ project.id }}/edit" class="underline">Edit project</a> &rarr; Filestore.
+                    </div>
+                    {% endif %}
+                    <div id="filestore-status" class="hidden mt-3 text-sm"></div>
+                </div>
+            </div>
+        </div>
     </div>
 
     <!-- Database Cards -->
@@ -313,7 +344,7 @@ async function loadProjectStatus() {
 }
 
 const STEP_LABEL = e => ({stage: `Stage ${e.stage}`, finalize: 'Finalize', map: 'Map tables',
-                          full: 'Full run'}[e.kind] || e.kind) + (e.dry_run ? ' (dry run)' : '');
+                          full: 'Full run', filestore: 'Files'}[e.kind] || e.kind) + (e.dry_run ? ' (dry run)' : '');
 
 // Since the last Recreate target. A step that went well is one line; a step with
 // problems opens to them (services/cycle_report.py decides what is a problem).
@@ -671,6 +702,10 @@ async function fullRun(btn) {
             html += `<div>Finalize: ${d.finalize.rows_translated} link(s) translated,
                 ${d.finalize.rows_removed} row(s) removed</div>`;
         }
+        if (d.filestore) {
+            const bad = (d.filestore.errors || []).length || d.filestore.not_in_source;
+            html += `<div class="${bad ? 'text-amber-700' : ''}">${escapeHtml(d.filestore.summary || '')}</div>`;
+        }
         if ((d.warned || []).length) html += renderWarnings(d.warned);
         if ((d.failed || []).length) html += renderFailures(d.failed);
         resEl.innerHTML = html;
@@ -795,6 +830,31 @@ const TONE_CLASS = {
     red:   'bg-red-50 border-red-200',
     slate: 'bg-slate-50 border-slate-200',
 };
+
+async function runFilestore(dryRun, btn) {
+    const buttons = document.querySelectorAll('#stage-filestore button');
+    buttons.forEach(b => b.disabled = true);
+    const original = btn.textContent;
+    btn.textContent = dryRun ? 'Checking...' : 'Copying...';
+    const status = document.getElementById('filestore-status');
+    status.className = 'mt-3 text-sm text-slate-600';
+    status.textContent = 'Starting...';
+    const r = await trackOperation(
+        `/api/workflow/projects/{{ project.id }}/filestore?dry_run=${dryRun}`,
+        {onProgress: (pct, msg) => { status.textContent = `${pct}% ${msg || ''}`; }}
+    );
+    btn.textContent = original;
+    buttons.forEach(b => b.disabled = false);
+    const d = r.result || {};
+    const bad = !r.ok || (d.errors || []).length;
+    status.className = 'mt-3 text-sm ' + (bad ? 'text-red-700' : d.not_in_source ? 'text-amber-700' : 'text-green-700');
+    status.textContent = r.ok ? (d.summary || r.message) : r.message;
+    if (d.not_in_source) {
+        status.innerHTML += `<div class="text-xs mt-1">Not in the source folder (those attachments will not open), e.g.
+            <span class="font-mono">${(d.not_in_source_sample || []).slice(0, 5).map(escapeHtml).join(', ')}</span></div>`;
+    }
+    setTimeout(() => { loadStages(); loadCycleLog(); }, 300);
+}
 
 async function runFinalize(dryRun, btn) {
     if (!dryRun) {

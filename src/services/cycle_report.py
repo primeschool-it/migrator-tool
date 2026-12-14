@@ -116,6 +116,17 @@ def full_run_problems(report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                  unexpected + (fin or {}).get("unexpected", []))
 
 
+def filestore_problems(out: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Files the target uses that the source folder does not have, and copy errors."""
+    unexpected = []
+    if out.get("not_in_source"):
+        sample = ", ".join((out.get("not_in_source_sample") or [])[:5])
+        unexpected.append(f"{out['not_in_source']} file(s) the target uses are not in the source "
+                          f"folder - those attachments will not open (e.g. {sample})")
+    failed = [{"table": "filestore", "error": _cut(e)} for e in out.get("errors") or []]
+    return _pack(failed, [], unexpected)
+
+
 def _pack(failed, warnings, unexpected) -> Optional[Dict[str, Any]]:
     p = {k: v for k, v in (("failed", failed), ("warnings", warnings),
                            ("unexpected", unexpected)) if v}
@@ -125,7 +136,7 @@ def _pack(failed, warnings, unexpected) -> Optional[Dict[str, Any]]:
 def _label(e: Dict[str, Any]) -> str:
     kind = e.get("kind")
     name = {"stage": f"Stage {e.get('stage')}", "finalize": "Finalize", "map": "Map tables",
-            "full": "Full run"}.get(kind, str(kind))
+            "full": "Full run", "filestore": "Filestore"}.get(kind, str(kind))
     return name + (" (dry run - nothing kept)" if e.get("dry_run") else "")
 
 

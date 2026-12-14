@@ -53,8 +53,9 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
 - [ ] **Faster writes with `COPY`** (optional): inserts use `executemany`; `copy_records_to_table`
   measured 9.7 s -> 5.4 s on 225k mail_message rows. Same codecs, so coerced values fit; keep
   the per-table savepoint. Worth it before stage 3 on large client data (account_move_line).
-- [ ] **Document numbering, filestore, post-migration checks** (ISSUES §4, §5, §7): sequences
-  continue from the source, attachment files copied, business checks (balances, open items).
+- [ ] **Document numbering, post-migration checks** (ISSUES §4, §7): sequences continue from the
+  source, business checks (balances, open items). Filestore: done (Files step, 2026-12-14) -
+  run it on the real client with folders the tool can read/write.
 
 ## Check by hand on the real client data
 

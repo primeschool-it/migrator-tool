@@ -164,7 +164,7 @@ standard row, create the target-named PG sequence if it is missing and `setval` 
 `ir_sequence_<legacy_id>` `last_value`. Verify that the next number in the target equals the
 next in the source.
 
-## 5. Filestore is not copied — *mechanism*
+## 5. Filestore is not copied — *mechanism* — DONE 2026-12-14 (Files step, `services/filestore.py`)
 
 `ir_attachment` rows with `store_fname` point to files under
 `<data_dir>/filestore/<dbname>/`, not in the database. Nothing handles `store_fname` or the

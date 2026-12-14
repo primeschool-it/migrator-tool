@@ -1,6 +1,7 @@
 """Migration workflow API routes."""
 
 from typing import Optional, List
+from src.services.cycle_report import filestore_problems
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -430,6 +431,62 @@ async def finalize_step(
     )
 
 
+@router.post("/projects/{project_id}/filestore")
+async def filestore_step(
+    project_id: int,
+    background_tasks: BackgroundTasks,
+    dry_run: bool = False,
+    db: AsyncSession = Depends(get_db)
+):
+    """Copy the attachments' files the target uses, source folder -> target folder (rsync).
+
+    `dry_run`: count only (what is there, what would be copied, what the source lacks).
+    See src/services/filestore.py. Files only - the databases are not touched.
+    """
+    result = await db.execute(select(Project).where(Project.id == project_id))
+    project = result.scalar_one_or_none()
+    if not project:
+        return {"success": False, "error": "Project not found"}
+    target_conn = (
+        f"postgresql://{project.target_user}:{project.target_password}"
+        f"@{project.target_host}:{project.target_port}/{project.target_db}"
+    )
+
+    async def work(progress, bg_db):
+        from src.services.filestore import FilestoreError, sync_filestore
+
+        target_db = DatabaseService(target_conn)
+        try:
+            await target_db.connect()
+        except Exception as e:
+            progress.set_error(f"Cannot connect: {e}")
+            return
+        try:
+            proj = await WorkflowService(bg_db)._get_project(project_id)
+            rep = await sync_filestore(proj, target_db, dry_run=dry_run, progress=progress)
+            out = rep.to_dict()
+            progress.set_result(out)
+            progress.percent = 100
+            progress.set_status("complete", ("Check: " if dry_run else "") + rep.summary())
+            await _record(WorkflowService(bg_db), project_id, "filestore", None, dry_run,
+                          not rep.errors, rep.summary(), None, filestore_problems(out))
+        except FilestoreError as e:
+            progress.set_error(str(e))
+            await _record(WorkflowService(bg_db), project_id, "filestore", None, dry_run,
+                          False, f"Filestore: {e}")
+        except Exception as e:  # noqa: BLE001 - reported, never raised into the page
+            progress.set_error(f"{type(e).__name__}: {e}")
+            await _record(WorkflowService(bg_db), project_id, "filestore", None, dry_run,
+                          False, f"Filestore: {e}")
+        finally:
+            await target_db.disconnect()
+
+    return start_operation(
+        background_tasks, f"filestore-{project_id}", work,
+        start_message="Checking the filestore..." if dry_run else "Copying files...",
+    )
+
+
 @router.post("/projects/{project_id}/full-run")
 async def full_run_step(
     project_id: int,
@@ -494,6 +551,24 @@ async def full_run_step(
                 summary = ("Full run kept: " + "; ".join(s["summary"] for s in report["stages"])
                            + (f"; Finalize: {fin['rows_translated']} link(s) translated"
                               if fin else ""))
+                # Files last, only for a kept run: not part of the database transaction
+                # (a copied file is harmless - Odoo ignores files nothing points at).
+                from src.services.filestore import FilestoreError, configured, sync_filestore
+                if configured(proj):
+                    progress.add_step("Full run - copying the attachments' files", "running")
+                    try:
+                        frep = await sync_filestore(proj, target_db, progress=progress)
+                        fout = frep.to_dict()
+                        report["filestore"] = fout
+                        await _record(service, project_id, "filestore", None, False,
+                                      not frep.errors, frep.summary(), None,
+                                      filestore_problems(fout))
+                        summary += "; " + frep.summary()
+                    except FilestoreError as e:
+                        report["filestore"] = {"errors": [str(e)], "summary": f"Filestore: {e}"}
+                        await _record(service, project_id, "filestore", None, False, False,
+                                      f"Filestore: {e}")
+                        summary += f"; Filestore NOT copied: {e}"
             else:
                 summary = (f"Full run rolled back - {len(report['failed'])} table(s) failed, "
                            "nothing was kept; the target is the clean template copy")

@@ -112,6 +112,12 @@ class ProjectUpdate(BaseModel):
     # Odoo source checkout matching the target version
     odoo_source_path: Optional[str] = Field(default=None)
 
+    # Filestore folders (attachments' files), copied by rsync
+    filestore_source_kind: Optional[str] = Field(default=None)
+    filestore_source_host: Optional[str] = Field(default=None)
+    filestore_source_path: Optional[str] = Field(default=None)
+    filestore_target_path: Optional[str] = Field(default=None)
+
 
 class ProjectResponse(ProjectBase):
     """Project response with all data."""
