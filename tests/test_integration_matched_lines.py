@@ -37,7 +37,7 @@ TARGET = """
 """
 
 
-async def _go(mode, dry_run=False):
+async def _go(mode, dry_run=False, line_match=None):
     c = await _conn()
     for db in (SRC_DB, TGT_DB):
         await c.execute(f'DROP DATABASE IF EXISTS "{db}" WITH (FORCE)')
@@ -57,7 +57,7 @@ async def _go(mode, dry_run=False):
             source_db=src, target_db=tgt, source_table="pay_term_line",
             target_table="pay_term_line",
             column_sources={"value": "value", "payment_id": "payment_id"},
-            defaults={}, id_mapping={}, matching_columns=[], matched_lines=mode,
+            defaults={}, id_mapping={}, matching_columns=line_match or [], matched_lines=mode,
             dry_run=dry_run)
         rows = await tgt.fetch(
             "SELECT t.name, l.value FROM pay_term_line l JOIN pay_term t ON t.id = l.payment_id")
@@ -99,3 +99,11 @@ def test_dry_run_reports_without_deleting():
     stats, lines = _run(_go("replace", dry_run=True))
     assert stats.lines_replaced == {"payment_id": (1, 1)}
     assert lines["30 Days"] == {"tpl-30"}
+
+
+def test_no_doubles_warning_when_the_match_key_covers_the_parent():
+    # mail_followers matches on (res_model, res_id, partner_id): a source line equal to a
+    # template line matches it, so lines added next to the template's cannot be doubles.
+    stats, lines = _run(_go("add", line_match=["payment_id", "value"]))
+    assert lines["30 Days"] == {"tpl-30", "src-30"}
+    assert stats.lines_added_to_template == {}

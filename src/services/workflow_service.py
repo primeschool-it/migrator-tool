@@ -27,14 +27,17 @@ class WorkflowService:
         return project
 
     async def record_run(self, project_id: int, kind: str, stage, dry_run: bool,
-                         ok: bool, summary: str, failed=None) -> None:
-        """Append one stage / Finalize run to the project's run log (see run_log)."""
+                         ok: bool, summary: str, failed=None, problems=None) -> None:
+        """Append one step to the project's run log - the log of this cycle (Recreate
+        target clears it). `problems`: what to look at, only when there is something
+        (services/cycle_report.py)."""
         workflow = await self.get_or_create_workflow(project_id)
         log = list(workflow.run_log or [])
         log.append({"kind": kind, "stage": stage, "dry_run": dry_run, "ok": ok,
                     "summary": (summary or "")[:300], "at": datetime.now().isoformat(timespec="seconds"),
                     # [{table, error}] - the report itself lives only in memory.
-                    "failed": list(failed or [])[:50]})
+                    "failed": list(failed or [])[:50],
+                    **({"problems": problems} if problems else {})})
         workflow.run_log = log[-200:]
         await self.db.commit()
 
@@ -223,6 +226,10 @@ class WorkflowService:
             workflow.migrated_tables = []
             workflow.failed_tables = {}
             workflow.run_log = []  # runs on the old target say nothing about this one
+            # The per-table log too: one cycle only, the old target's rows are gone.
+            from sqlalchemy import delete as _delete
+            from src.models.mapping import MigrationLog
+            await self.db.execute(_delete(MigrationLog).where(MigrationLog.project_id == project_id))
             workflow.last_error = None
             workflow.last_error_step = None
 

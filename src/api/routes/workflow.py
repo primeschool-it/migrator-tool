@@ -181,10 +181,12 @@ async def prepare_database_step(
     )
 
 
-async def _record(service, project_id, kind, stage, dry_run, ok, summary, failed=None):
+async def _record(service, project_id, kind, stage, dry_run, ok, summary, failed=None,
+                  problems=None):
     """Keep the run in the project's run log; never let bookkeeping fail a run."""
     try:
-        await service.record_run(project_id, kind, stage, dry_run, ok, summary, failed)
+        await service.record_run(project_id, kind, stage, dry_run, ok, summary, failed,
+                                 problems)
     except Exception:  # noqa: BLE001
         try:
             await service.db.rollback()
@@ -309,10 +311,12 @@ async def start_migration_step(
                 )
             progress.percent = 100
             progress.set_status("complete", summary)
+            from src.services.cycle_report import stage_problems
             await _record(service, project_id, "stage", stage, dry_run,
                           not payload["tables_failed"], summary,
                           [{"table": t.get("table"), "error": (t.get("errors") or [""])[0][:500]}
-                           for t in payload.get("failed") or []])
+                           for t in payload.get("failed") or []],
+                          stage_problems(payload))
         except Exception as e:
             progress.set_error(str(e))
             await _record(service, project_id, "stage", stage, dry_run, False, str(e))
@@ -409,8 +413,9 @@ async def finalize_step(
                 + (f" - {len(out['errors'])} table(s) FAILED" if out["errors"] else "")
             )
             progress.set_status("complete", summary)
+            from src.services.cycle_report import finalize_problems
             await _record(WorkflowService(bg_db), project_id, "finalize", None, dry_run,
-                          not out["errors"], summary)
+                          not out["errors"], summary, None, finalize_problems(out))
         except Exception as e:
             progress.set_error(str(e))
             await _record(WorkflowService(bg_db), project_id, "finalize", None, dry_run,
@@ -467,15 +472,22 @@ async def full_run_step(
             await service.start_migration(project_id)
             proj = await service._get_project(project_id)
             report = await run_full(bg_db, proj, source_db, target_db, progress=progress)
+            from src.services.cycle_report import (finalize_problems, full_run_problems,
+                                                   stage_problems)
             fin = report.get("finalize")
             if report["kept"]:
+                warned_by_stage = {}
+                for w in report.get("warned") or []:
+                    warned_by_stage.setdefault(w.get("stage"), []).append(w)
                 for s in report["stages"]:
                     await _record(service, project_id, "stage", s["stage"], False, True,
-                                  s["summary"])
+                                  s["summary"], None, stage_problems(
+                                      {**s["result"], "warned": warned_by_stage.get(s["stage"], [])}))
                 if fin is not None:
                     await _record(service, project_id, "finalize", None, False, True,
                                   f"{fin['rows_translated']} link(s) translated, "
-                                  f"{fin['rows_removed']} row(s) removed")
+                                  f"{fin['rows_removed']} row(s) removed", None,
+                                  finalize_problems(fin))
                 await service.complete_migration(project_id)
                 summary = ("Full run kept: " + "; ".join(s["summary"] for s in report["stages"])
                            + (f"; Finalize: {fin['rows_translated']} link(s) translated"
@@ -484,7 +496,7 @@ async def full_run_step(
                 summary = (f"Full run rolled back - {len(report['failed'])} table(s) failed, "
                            "nothing was kept; the target is the clean template copy")
             await _record(service, project_id, "full", None, False, report["kept"], summary,
-                          failed_for_log(report))
+                          failed_for_log(report), full_run_problems(report))
             progress.set_result(report)
             progress.percent = 100
             progress.set_status("complete", summary)

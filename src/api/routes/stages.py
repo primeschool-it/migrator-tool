@@ -232,3 +232,28 @@ async def plan(project_id: int, db: AsyncSession = Depends(get_db)):
         "links_waiting": waiting,
         "labels": TYPE_LABELS,
     }
+
+
+@router.get("/projects/{project_id}/cycle-log")
+async def cycle_log(project_id: int, download: bool = False, db: AsyncSession = Depends(get_db)):
+    """The log of this cycle (since the last Recreate target): one line per step, the
+    details only for steps that had problems. `download=true`: as a text file."""
+    from fastapi.responses import PlainTextResponse
+
+    from src.models.workflow import MigrationWorkflow
+    from src.services.cycle_report import as_text
+
+    project = await _project(db, project_id)
+    wf = (await db.execute(
+        select(MigrationWorkflow).where(MigrationWorkflow.project_id == project_id)
+    )).scalar_one_or_none()
+    entries = list((wf.run_log if wf else None) or [])
+    started = wf.db_created_at.isoformat(timespec="seconds") if wf and wf.db_created_at else None
+    if download:
+        return PlainTextResponse(
+            as_text(project.name, started, entries),
+            headers={"Content-Disposition":
+                     f'attachment; filename="cycle-log-project-{project_id}.txt"'},
+        )
+    return {"started": started, "entries": entries,
+            "with_problems": sum(1 for e in entries if e.get("problems") or not e.get("ok"))}

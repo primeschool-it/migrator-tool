@@ -909,7 +909,10 @@ class MigrationService:
             else:
                 if owned and stats.matched_lines == 'replace':
                     replace_lines.setdefault(owned[0], set()).add(owned[1])
-                elif owned:
+                elif owned and owned[0] not in matching_columns:
+                    # Worth a warning only when a double is possible: if the matching
+                    # key includes the parent column (mail_followers: res_model, res_id,
+                    # partner_id), a source row equal to a template line matched it.
                     _tally(stats.lines_added_to_template, *owned)
                 if has_id_column and keep_source_ids:
                     if isinstance(source_id, int) and source_id > 0 and source_id not in taken_ids:

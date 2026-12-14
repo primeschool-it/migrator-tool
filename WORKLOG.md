@@ -11,6 +11,24 @@ right database with no manual step.
 
 ---
 
+## 2026-12-14 — Log of this cycle: only what needs a look
+
+- **symptom (user):** the run report pasted from the page was ~360 lines ("is all good, or do I
+  need to focus on something?") - almost all routine notes; the full report was also lost on
+  reload/restart, and `migration_logs` kept every cycle since 2 Dec (3,373 rows).
+- **fix:** `services/cycle_report.py`: one shared `ROUTINE_NOTES` list (page + log, extended
+  with the phrasings from that report); each run-log entry keeps `problems` (failed tables with
+  the explanation and fix, real warnings, unexpected: links left empty, constraints not valid,
+  rows Finalize removed) only when there is something; good steps are one line. Project page:
+  "Log of this cycle" (since the last Recreate target) + Download as text
+  (`GET /api/stages/projects/{id}/cycle-log`). Run reports list only tables to check, the rest is
+  counted. Recreate target clears `migration_logs` too. `mail_followers` "lines added next to the
+  template's" no longer warns: when the match key includes the parent column, doubles cannot
+  happen.
+- **on the user's report:** 360 lines -> 16; nothing to fix in the data. 6 column defaults of
+  project 5 hold 'odoo80' (refused or unused - nothing reached the target; to clear).
+- **test:** `tests/test_cycle_report.py`, `tests/test_integration_matched_lines.py`.
+
 ## 2026-12-14 — Full run: all stages + Finalize in one transaction, all-or-nothing
 
 - **asked (user):** keep the one-by-one buttons, and add a full run - "only if it can handle

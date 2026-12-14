@@ -61,7 +61,7 @@ async def run_full(db, project, source_db, target_db, progress=None) -> Dict[str
                 report["stages"].append({"stage": n, "summary": stage_summary(n, out),
                                          "result": _slim(out)})
                 report["failed"] += [{**f, "stage": n} for f in out.get("failed") or []]
-                report["warned"] += out.get("warned") or []
+                report["warned"] += [{**w, "stage": n} for w in out.get("warned") or []]
                 failed = failed or bool(out["tables_failed"])
             if failed:
                 note("Finalize skipped - a table failed, nothing will be kept", "error")

@@ -36,6 +36,16 @@
             <div id="progress-steps" class="flex flex-wrap items-center gap-1.5 mt-2 text-xs"></div>
         </div>
 
+        <!-- Log of this cycle: one line per step, details only where something needs a look -->
+        <details id="cycle-log" class="mb-6 hidden">
+            <summary class="cursor-pointer text-sm text-slate-700">
+                <span id="cycle-log-title">Log of this cycle</span>
+                <a href="/api/stages/projects/{{ project.id }}/cycle-log?download=true"
+                   class="ml-3 text-xs text-indigo-600 hover:underline">Download</a>
+            </summary>
+            <div id="cycle-log-body" class="mt-2 space-y-1 text-xs"></div>
+        </details>
+
         <!-- Full run: the same steps in one go (src/services/full_run.py) -->
         <div id="full-run" class="mb-6 pb-6 border-b border-slate-200">
             <div class="flex items-start justify-between gap-4">
@@ -299,7 +309,45 @@
 document.addEventListener('DOMContentLoaded', loadProjectStatus);
 
 async function loadProjectStatus() {
-    await Promise.all([loadMapCounts(), loadStages()]);
+    await Promise.all([loadMapCounts(), loadStages(), loadCycleLog()]);
+}
+
+const STEP_LABEL = e => ({stage: `Stage ${e.stage}`, finalize: 'Finalize', map: 'Map tables',
+                          full: 'Full run'}[e.kind] || e.kind) + (e.dry_run ? ' (dry run)' : '');
+
+// Since the last Recreate target. A step that went well is one line; a step with
+// problems opens to them (services/cycle_report.py decides what is a problem).
+async function loadCycleLog() {
+    let d;
+    try { d = await (await fetch('/api/stages/projects/{{ project.id }}/cycle-log')).json(); }
+    catch (e) { return; }
+    const box = document.getElementById('cycle-log');
+    const entries = d.entries || [];
+    if (!entries.length) { box.classList.add('hidden'); return; }
+    document.getElementById('cycle-log-title').textContent =
+        `Log of this cycle · ${entries.length} step(s)` +
+        (d.with_problems ? ` · ${d.with_problems} to check` : ' · nothing to check');
+    const item = (cls, text) => `<div class="${cls}">${escapeHtml(text)}</div>`;
+    document.getElementById('cycle-log-body').innerHTML = entries.slice().reverse().map(e => {
+        const p = e.problems || {};
+        const bad = !e.ok, warn = e.ok && e.problems;
+        const icon = bad ? '✗' : warn ? '!' : '✓';
+        const tone = bad ? 'text-red-700' : warn ? 'text-amber-700' : 'text-slate-500';
+        const line = `<span class="${tone}">${icon}</span> <span class="text-slate-400">${escapeHtml(fmtWhen(e.at))}</span>
+            <b class="text-slate-700">${escapeHtml(STEP_LABEL(e))}</b> <span class="text-slate-600">${escapeHtml(e.summary || '')}</span>`;
+        let detail = '';
+        (p.failed || []).forEach(f => {
+            detail += item('text-red-700', `FAILED ${f.table}${f.stage != null ? ` (stage ${f.stage})` : ''}: ${f.title || f.error}`);
+            if (f.fix) detail += item('text-slate-600 pl-4', 'what to do: ' + f.fix);
+        });
+        if (!p.failed && bad) (e.failed || []).forEach(f => detail += item('text-red-700', `FAILED ${f.table}: ${f.error}`));
+        (p.warnings || []).forEach(w => (w.messages || []).forEach(m => detail += item('text-slate-700', `${w.table}: ${m}`)));
+        (p.unexpected || []).forEach(u => detail += item('text-slate-700', 'check: ' + u));
+        return detail
+            ? `<details class="pl-1"><summary class="cursor-pointer">${line}</summary><div class="pl-6 mt-1 space-y-0.5">${detail}</div></details>`
+            : `<div class="pl-1">${line}</div>`;
+    }).join('');
+    box.classList.remove('hidden');
 }
 
 async function loadMapCounts() {
@@ -810,29 +858,26 @@ async function runFinalize(dryRun, btn) {
 
 // Notes that only say the tool did its normal work - shown lighter, so the messages
 // that need a look stand out.
-const ROUTINE_NOTES = [
-    "links translated to the target's ids",
-    'matched existing rows on',
-    'recognised by their xmlid',
-    'filled once their table is loaded',
-    'source ids kept on',
-];
+// Notes every good run produces: one list, kept in src/services/cycle_report.py.
+const ROUTINE_NOTES = {{ routine_notes|tojson }};
 const isRoutine = msg => ROUTINE_NOTES.some(p => msg.includes(p));
 
 function renderWarnings(warned) {
-    // These tables migrated. Something about them was quietly adjusted - usually a
-    // column the target does not have - and a run that says only "complete" would
-    // leave the operator to discover the gap in the data.
+    // Only what needs a look is listed: a table whose notes are all routine (links
+    // translated, ids kept, matched by xmlid...) migrated normally and is just counted.
+    const real = warned.filter(w => (w.warnings || []).some(m => !isRoutine(m)));
+    const normal = warned.length - real.length;
+    if (!real.length) {
+        return `<div class="mt-3 text-xs text-slate-400">${normal} table(s) migrated normally - nothing to check.</div>`;
+    }
     let html = `<div class="mt-4 rounded-lg border ${TONE_CLASS.amber} p-4">
-        <div class="font-medium text-slate-900">Migrated with adjustments
-            <span class="text-slate-500 font-normal">· ${warned.length} table(s)</span></div>`;
-    warned.forEach(w => {
+        <div class="font-medium text-slate-900">To check
+            <span class="text-slate-500 font-normal">· ${real.length} table(s)${normal ? ` · ${normal} more migrated normally` : ''}</span></div>`;
+    real.forEach(w => {
         html += `<div class="mt-3">
             <div class="font-mono text-sm text-slate-900">${escapeHtml(w.table)}</div>`;
-        (w.warnings || []).forEach(msg => {
-            html += isRoutine(msg)
-                ? `<div class="text-xs text-slate-400">${escapeHtml(msg)}</div>`
-                : `<div class="text-sm text-slate-700">${escapeHtml(msg)}</div>`;
+        (w.warnings || []).filter(m => !isRoutine(m)).forEach(msg => {
+            html += `<div class="text-sm text-slate-700">${escapeHtml(msg)}</div>`;
         });
         html += `</div>`;
     });

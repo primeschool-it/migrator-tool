@@ -166,7 +166,9 @@ def create_app() -> FastAPI:
             )
         return templates.TemplateResponse(
             "project_detail.html",
-            {"request": request, "project": project}
+            {"request": request, "project": project,
+             "routine_notes": __import__("src.services.cycle_report",
+                                         fromlist=["ROUTINE_NOTES"]).ROUTINE_NOTES}
         )
     
     @app.get("/projects/{project_id}/edit", response_class=HTMLResponse)
