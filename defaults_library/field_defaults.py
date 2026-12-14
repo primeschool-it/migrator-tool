@@ -176,6 +176,21 @@ DEFAULT_FIELD_DEFAULTS = [
         description="stock: replenishment horizon in days (Odoo's default)"
     ),
     
+    # utm (marketing campaigns): required since Odoo 13/14, absent before. A default
+    # names a record by xmlid (ref:), resolved in each target - never a fixed id.
+    FieldDefault(
+        table_pattern="utm_campaign",
+        field_name="user_id",
+        default_value="ref:base.user_admin",
+        description="Campaign responsible: the administrator (Odoo's default is the creating user)"
+    ),
+    FieldDefault(
+        table_pattern="utm_campaign",
+        field_name="stage_id",
+        default_value="ref:utm.default_utm_stage",
+        description="Campaign stage: 'New', the first stage Odoo ships"
+    ),
+
     # purchase_order
     FieldDefault(
         table_pattern="purchase_order",

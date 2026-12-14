@@ -11,6 +11,25 @@ right database with no manual step.
 
 ---
 
+## 2026-12-14 — utm_campaign 12 -> 16; defaults by xmlid (`ref:`)
+
+- **symptom:** every run of a 12->16 project stopped on `utm_campaign`: null `user_id`
+  (a Full run rolled back whole). v12 campaigns have only `name`; v16 requires `user_id`,
+  `stage_id` and `title` too.
+- **fix:**
+  - Defaults can name a record by xmlid: `ref:base.user_admin` is resolved against each
+    target's own `ir_model_data` (`table_migrator.resolve_ref_defaults`), like Odoo's
+    `env.ref`. That keeps record ids out of the knowledge base (they differ per database). An
+    unresolved ref is reported ("names a record this target does not have") and not written.
+  - Library defaults: `utm_campaign.user_id = ref:base.user_admin` (user's choice: the admin),
+    `stage_id = ref:utm.default_utm_stage` ("New").
+  - `v12_to_v16/utm_campaign.py`: v16 `title` (shown name, translatable) = v12 `name`.
+  - Project 3 had a project default `user_id = 1` (`__system__`, inactive in v16) overriding
+    it. Cleared, as the user asked for the admin.
+- **verified:** utm_campaign alone, real write, rolled back: 4 campaigns, user admin, stage
+  New, title = name.
+- **test:** `tests/test_ref_defaults.py`.
+
 ## 2026-12-14 — Progress banner stuck on Map tables (wizard tables counted as drift)
 
 - **symptom (user):** during a Full run the banner still said "Map tables": "8 source table(s)

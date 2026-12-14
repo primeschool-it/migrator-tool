@@ -245,6 +245,9 @@ the rule exists to prevent.
 
 ## Field defaults — three sources, cheapest first
 
+A default may name a record by xmlid - `ref:base.user_admin` - resolved per target from its
+`ir_model_data` (`resolve_ref_defaults`); never put a record id in a library default.
+
 `POST /api/mappings/tables/{table}/fetch-defaults` (UI: **🎯 Fetch Defaults** on a table's mapping
 page) fills empty `ColumnMapping.default_value` for columns with no source column.
 

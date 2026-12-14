@@ -116,6 +116,32 @@ def matched_lines_for(mapping: TableMapping) -> str:
     return default_matched_lines(mapping.target_table)
 
 
+async def resolve_ref_defaults(target_db, defaults: Dict[str, str]) -> Dict[str, str]:
+    """`ref:module.name` defaults -> that record's id in *this* target (ir_model_data).
+
+    Unresolved ones stay as written: migrate_table's default check reports them
+    ("names a record this target does not have") and leaves them out.
+    """
+    from src.services.pg_coerce import REF_PREFIX
+
+    refs = {c: v[len(REF_PREFIX):] for c, v in defaults.items()
+            if isinstance(v, str) and v.startswith(REF_PREFIX) and "." in v}
+    if not refs:
+        return defaults
+    out = dict(defaults)
+    for col, xmlid in refs.items():
+        module, name = xmlid.split(".", 1)
+        try:
+            res_id = await target_db.fetchval(
+                "SELECT res_id FROM ir_model_data WHERE module = $1 AND name = $2",
+                module, name)
+        except Exception:  # noqa: BLE001 - not an Odoo catalog: stays unresolved
+            res_id = None
+        if res_id is not None:
+            out[col] = str(res_id)
+    return out
+
+
 async def build_column_mapping(
     db, mapping: TableMapping, source_db, target_db
 ) -> Dict[str, Any]:
@@ -189,6 +215,8 @@ async def build_column_mapping(
             if (field_name in have and field_name not in column_sources
                     and field_name not in defaults and field_name not in related):
                 defaults[field_name] = value
+
+    defaults = await resolve_ref_defaults(target_db, defaults)
 
     return {
         "column_sources": column_sources,

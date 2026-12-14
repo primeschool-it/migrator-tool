@@ -78,6 +78,13 @@ def to_jsonb(value: Any) -> Any:
     return json.dumps({DEFAULT_LANG: str(value)})
 
 
+#: A default given as an xmlid - `ref:base.user_admin` - is resolved against each
+#: target's own ir_model_data (table_migrator.resolve_ref_defaults), the way Odoo's
+#: env.ref does: record ids differ per database, xmlids do not. One left unresolved
+#: here is reported by default_problem and not used.
+REF_PREFIX = "ref:"
+
+
 def default_problem(value: Any, pg_type: str):
     """Why `value` cannot be a default for a column of `pg_type`, or None if it can.
 
@@ -87,6 +94,8 @@ def default_problem(value: Any, pg_type: str):
     """
     if value is None or not pg_type:
         return None
+    if isinstance(value, str) and value.startswith(REF_PREFIX):
+        return "names a record (xmlid) this target does not have"
     t = pg_type.lower()
     v = coerce(value, t)
     if t == "boolean" and not isinstance(v, bool) and v is not None:
