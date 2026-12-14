@@ -93,6 +93,12 @@ async def classify(project_id: int, overwrite: bool = False, db: AsyncSession = 
         counts[kind] = counts.get(kind, 0) + 1
         changed += 1
     await db.commit()
+    # Map tables is the last call of the "Map tables" button: logged, so the progress
+    # banner counts it done for this target only (Recreate target clears the log).
+    from src.services.workflow_service import WorkflowService
+    await WorkflowService(db).record_run(
+        project_id, "map", None, False, True,
+        f"{len(mappings)} tables, {changed} newly typed")
     return {"classified": changed, "counts": counts, "total": len(mappings)}
 
 
@@ -143,7 +149,7 @@ async def plan(project_id: int, db: AsyncSession = Depends(get_db)):
     from src.services.table_types import NEVER_MIGRATED, STAGES, TYPE_LABELS
 
     from src.models.workflow import MigrationWorkflow
-    from src.services.progress import progress_state
+    from src.services.progress import mapping_drift, progress_state
 
     project = await _project(db, project_id)
     all_maps = (await db.execute(
@@ -168,6 +174,17 @@ async def plan(project_id: int, db: AsyncSession = Depends(get_db)):
                 ))
             except Exception:  # noqa: BLE001 - no x_legacy_id (link table, or unprepared)
                 loaded[t] = None
+        drift = None
+        try:  # tables Map tables has not seen (module installed since)
+            source = _source(project)
+            await source.connect()
+            try:
+                drift = mapping_drift(await source.get_tables(), await target.get_tables(),
+                                      all_maps)
+            finally:
+                await source.disconnect()
+        except Exception:  # noqa: BLE001 - source unreachable: no drift check, not an error
+            drift = None
         try:
             waiting = await target.fetchval("SELECT count(*) FROM migrator.pending_fk")
         except Exception:  # noqa: BLE001 - nothing waiting yet
@@ -201,7 +218,7 @@ async def plan(project_id: int, db: AsyncSession = Depends(get_db)):
         target_created=created, tables_mapped=mapped, unclassified=unclassified,
         stages=[{"stage": s["stage"], "tables": len(s["tables"]), "loaded": s["loaded"]}
                 for s in out],
-        run_log=run_log,
+        run_log=run_log, drift=drift,
     )
     by_key = {s["key"]: s for s in progress["steps"]}
     for s in out:

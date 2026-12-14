@@ -308,6 +308,9 @@ column. Ordered across all stages, `account_tax` waited on a chain through `res_
 point *forward* (`res_company` -> its journals) are written empty and stored in the target's
 `migrator.pending_fk` table; the run that loads the parent fills them. A stage refuses to run
 (non-dry) when a required parent of an earlier stage has no migrated rows yet.
+Progress banner (`services/progress.py`): Map tables is done only when pressed since the last
+Recreate target (a `map` entry in the run log, which recreate clears) and no table drifted
+(`mapping_drift`: a module installed since). The user wants this strictly sequential.
 `on_match` (per table, else rule-library `on_existing="skip"` -> keep_target, else
 `table_types.DEFAULT_ON_MATCH` (uom_uom, res_groups, ir_cron -> keep_target), else overwrite):
 `overwrite` | `fill_empty` (only columns empty in the target) | `keep_target` (only the

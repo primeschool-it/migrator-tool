@@ -6,7 +6,11 @@ STAGES = [{"stage": 1, "tables": 5, "loaded": 0}, {"stage": 2, "tables": 58, "lo
           {"stage": 3, "tables": 77, "loaded": 0}]
 
 
-def _state(log, stages=STAGES, created=True, mapped=10, unclassified=0):
+MAPPED = {"kind": "map", "stage": None, "dry_run": False, "ok": True, "summary": "", "at": "x"}
+
+
+def _state(log, stages=STAGES, created=True, mapped=10, unclassified=0, map_pressed=True):
+    log = ([MAPPED] if map_pressed else []) + list(log)
     return progress_state(target_created=created, tables_mapped=mapped,
                           unclassified=unclassified, stages=stages, run_log=log)
 
@@ -49,3 +53,44 @@ def test_finalize_then_done():
     log = [run(1, False), run(2, False), run(3, False)]
     assert _state(log)["next"]["key"] == "finalize"
     assert _state(log + [run(None, False, kind="finalize")])["next"]["key"] == "done"
+
+
+# --- Map tables is not "done" when the databases have tables the mappings do not know --
+
+from types import SimpleNamespace as _M
+
+from src.services.progress import mapping_drift
+
+
+def _maps():
+    return [_M(target_table="res_partner", source_table="res_partner"),
+            _M(target_table="stock_picking", source_table=None)]
+
+
+def test_drift_new_target_table():
+    d = mapping_drift(["res_partner"], ["res_partner", "stock_picking", "stock_move"], _maps())
+    assert d == {"new_target": ["stock_move"], "new_source": []}
+
+
+def test_drift_source_table_appeared():
+    d = mapping_drift(["res_partner", "stock_picking"], ["res_partner", "stock_picking"], _maps())
+    assert d == {"new_target": [], "new_source": ["stock_picking"]}
+
+
+def test_no_drift():
+    assert mapping_drift(["res_partner"], ["res_partner", "stock_picking"], _maps()) == {
+        "new_target": [], "new_source": []}
+
+
+def test_map_step_not_done_on_drift():
+    p = progress_state(target_created=True, tables_mapped=10, unclassified=0, stages=[],
+                       run_log=[], drift={"new_target": ["stock_move"], "new_source": []})
+    step = next(s for s in p["steps"] if s["key"] == "map")
+    assert step["state"] == "next"
+    assert p["next"]["key"] == "map" and "Map tables again" in p["next"]["text"]
+
+
+def test_after_recreate_map_tables_comes_next_even_with_old_mappings():
+    # Recreate target clears the run log; the mappings themselves are still there
+    p = _state([], map_pressed=False)
+    assert p["next"]["key"] == "map"

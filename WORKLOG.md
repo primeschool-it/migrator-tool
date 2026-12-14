@@ -11,6 +11,23 @@ right database with no manual step.
 
 ---
 
+## 2026-12-14 — Map tables after every Recreate target; module defaults in the knowledge
+
+- **symptom (user):** after Recreate target (stock now installed in the template) the banner said
+  "Map tables done, next stage 1" - the mappings were from before stock (480 target tables, 0
+  stock tables mapped), so stage runs would have skipped stock silently. Then stage 3 failed:
+  `sale_order.picking_policy` NOT NULL (sale_stock in the target, not in the source).
+- **fix:** (1) sequential workflow (user's choice): Map tables logs a `map` run; Recreate target
+  clears the log, so Map tables is "next" again after every recreate (mappings and choices are
+  kept). (2) `progress.mapping_drift`: target tables with no mapping, or a source table that
+  appeared for a mapping that had none, also keep Map tables "next" with the table names.
+  (3) built-in field defaults (`defaults_library/field_defaults.py`): `sale_order.picking_policy`
+  = direct, `res_company.picking_policy` = direct, `security_lead` = 0, `horizon_days` = 365 -
+  Odoo's own defaults (checked on the fresh v20 template's company). Defaults for columns a
+  target lacks are dropped before the insert, so they are safe for every version pair.
+- **test:** `tests/test_project_progress.py` (drift, map after recreate),
+  `tests/test_module_defaults.py`.
+
 ## 2026-12-14 — units of measure: matched units keep the template; client units converted
 
 - **symptom:** after stage 2 the target's units were wrong without any error: Dozens = 1 Unit,

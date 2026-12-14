@@ -145,6 +145,36 @@ DEFAULT_FIELD_DEFAULTS = [
         default_value="no",
         description="Default invoice status"
     ),
+
+    # Required columns a module adds when the *target* has it and the source has not
+    # (stock + sale installed only in the template -> sale_stock). Odoo's own field
+    # defaults, the same in every version that has the field; checked on a fresh v20
+    # template (company 1: direct / 0 / 365). A default for a column the target does
+    # not have is dropped before the insert, so these are safe for any version pair.
+    FieldDefault(
+        table_pattern="sale_order",
+        field_name="picking_policy",
+        default_value="direct",
+        description="sale_stock: Shipping Policy 'As soon as possible' (Odoo's default)"
+    ),
+    FieldDefault(
+        table_pattern="res_company",
+        field_name="picking_policy",
+        default_value="direct",
+        description="sale_stock: company's default shipping policy (Odoo's default)"
+    ),
+    FieldDefault(
+        table_pattern="res_company",
+        field_name="security_lead",
+        default_value="0",
+        description="sale_stock: sales safety days (Odoo's default)"
+    ),
+    FieldDefault(
+        table_pattern="res_company",
+        field_name="horizon_days",
+        default_value="365",
+        description="stock: replenishment horizon in days (Odoo's default)"
+    ),
     
     # purchase_order
     FieldDefault(

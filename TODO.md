@@ -24,6 +24,17 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
   renames knowledge (`v16_to_v20/models.py`).
 - [ ] **Validate the first full run in the Odoo 20 UI** (invoices, orders + chatter, contacts,
   bank accounts, taxes/journals/payment terms).
+- [ ] **Stock (installed 2026-12-14 in the v20 template; to install in the v16 demo too).**
+  Expected 16 -> 20 changes to confirm in the Odoo source before writing them: product type
+  `'product'` -> `'consu'` + `is_storable` (note: the built-in default `product_template.type =
+  'product'` in field_defaults.py is a 12->16 relic, invalid in v20; harmless while the source has
+  the column), move quantities (`quantity_done` / `qty_done` -> `quantity` + `picked`), stock
+  valuation, warehouse sequences. `sale_order.warehouse_id` stays empty on orders from a source
+  without stock (nullable). Check: stock per product and location equal in source and target.
+- [ ] **Groups only the source has** (proposed, awaiting the user's go): v16 groups Odoo's own
+  modules made and v20 removed were inserted (10 on the demo: Tax display B2B, Access to Private
+  Addresses...). Proposal: insert only client-made groups; skip module-made ones, report them
+  with their user counts.
 - [ ] **Check units, groups, cron on the next fresh run** (built 2026-12-14): Dozens = 12 Units,
   kg = 1000 g, one m² / ft²; groups and scheduled jobs as in the template.
 - [ ] **d) Tax-included prices.** v16 `account_tax.price_include` -> v20 `price_include_override`;
