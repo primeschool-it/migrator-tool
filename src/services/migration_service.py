@@ -2,6 +2,7 @@
 
 from typing import List, Dict, Any, Tuple, Optional
 import itertools
+import time
 
 import asyncpg
 import json
@@ -69,6 +70,45 @@ class MigrationStats:
     lines_kept_template: Dict[str, Tuple[int, int]] = field(default_factory=dict)
     lines_replaced: Dict[str, Tuple[int, int]] = field(default_factory=dict)
     lines_added_to_template: Dict[str, Tuple[int, int]] = field(default_factory=dict)
+    #: phase -> seconds spent (reading the source, matching, writing...), for slow tables
+    timings: Dict[str, float] = field(default_factory=dict)
+
+
+class PhaseClock:
+    """What a table is doing right now, for the page, and how long each part took.
+
+    `on_progress(text)` gets a short line ("writing 40,000 / 226,480 new rows") so a
+    large table does not look stuck; `stats.timings` keeps the seconds per phase.
+    """
+
+    def __init__(self, stats: "MigrationStats", on_progress=None):
+        self.stats, self.on_progress = stats, on_progress
+        self.name, self.started = None, time.monotonic()
+
+    def phase(self, name: str, text: Optional[str] = None):
+        self._close()
+        self.name, self.started = name, time.monotonic()
+        self.say(text or name)
+
+    def say(self, text: str):
+        if self.on_progress:
+            try:
+                self.on_progress(text)
+            except Exception:  # noqa: BLE001 - progress must never stop a migration
+                pass
+
+    def _close(self):
+        if self.name:
+            t = self.stats.timings
+            t[self.name] = round(t.get(self.name, 0.0) + time.monotonic() - self.started, 2)
+
+    def done(self):
+        self._close()
+        self.name = None
+
+
+def _n(x: int) -> str:
+    return f"{x:,}"
 
 
 #: Rows per `executemany` when no project setting says otherwise. Ten thousand is a
@@ -329,6 +369,7 @@ class MigrationService:
         fk_cache: Optional[Dict[str, Dict[int, int]]] = None,
         matched_lines: Optional[str] = None,
         keep_source_ids: bool = True,
+        on_progress=None,
     ) -> MigrationStats:
         """
         Migrate data using dataframe approach.
@@ -353,6 +394,7 @@ class MigrationService:
         old spelling of keep_target.
         """
         stats = MigrationStats()
+        clock = PhaseClock(stats, on_progress)
         defaults = defaults or {}
         if on_match not in ON_MATCH:
             on_match = "overwrite" if update_existing else "keep_target"
@@ -462,6 +504,7 @@ class MigrationService:
         source_has_id_column = len(source_has_id_check) > 0
         
         # 1. Read source records (including fields needed for transformations).
+        clock.phase("reading the source")
         # Columns are qualified with the alias `t` so related joins can sit beside them;
         # a related value is selected under its alias and arrives as an ordinary key.
         rel_selects = related_plan.selects if related_plan else {}
@@ -494,6 +537,7 @@ class MigrationService:
         
         # Apply transformations if available
         if transform:
+            clock.phase("transforming", f"transforming {_n(len(source_df))} rows")
             # Lookups the transformation needs (company map, ...). An exception here
             # stops the table with its message: rows are never transformed on guesses.
             await transform.prefetch(source_db, target_db)
@@ -586,6 +630,7 @@ class MigrationService:
             }
         wait_for = set(deferred_parents or ()) | {target_table}
         fk_maps: Dict[str, Dict[int, int]] = {}
+        clock.phase("translating links", f"translating links of {_n(len(source_df))} rows")
         for col, (parent, _required) in fk_info.items():
             if parent in wait_for or parent in fk_maps:
                 continue
@@ -625,6 +670,7 @@ class MigrationService:
                 return fk[1] if fk[0] == "ok" else None
             return row.get(column_sources.get(tgt_col, tgt_col))
 
+        clock.phase("matching", f"matching {_n(len(source_df))} rows with the target's")
         # 2. Read destination records. Matching columns are read too even when no source
         # column feeds them directly - a transformation's output (code_store) is compared
         # against the target's value, which must therefore be in the row. fill_empty
@@ -943,9 +989,11 @@ class MigrationService:
         if dry_run:
             if transform:
                 stats.transform_notes = await transform.after_migrate(source_db, target_db, True)
+            clock.done()
             return stats
 
         # 4. Drop constraints
+        clock.phase("writing")
         dropped_constraints = await self._drop_constraints(target_db, target_table)
 
         try:
@@ -963,20 +1011,30 @@ class MigrationService:
             if to_insert:
                 kept = [r for r in to_insert if 'id' in r['values']]
                 fresh = [r for r in to_insert if 'id' not in r['values']]
-                await self._bulk_insert(target_db, target_table, kept, batch_size)
+                total = len(to_insert)
+
+                def wrote(n, offset=0):
+                    clock.say(f"writing {_n(offset + n)} / {_n(total)} new rows")
+
+                await self._bulk_insert(target_db, target_table, kept, batch_size, wrote)
                 if kept:
                     await _sync_id_sequence(target_db, target_table)
-                await self._bulk_insert(target_db, target_table, fresh, batch_size)
+                await self._bulk_insert(target_db, target_table, fresh, batch_size,
+                                        lambda n: wrote(n, len(kept)))
                 stats.inserted = len(to_insert)
 
             # 6. Bulk UPDATE
             if to_update:
-                await self._bulk_update(target_db, target_table, to_update, batch_size)
+                clock.phase("updating", f"updating {_n(len(to_update))} matched rows")
+                await self._bulk_update(target_db, target_table, to_update, batch_size,
+                                        lambda n: clock.say(
+                                            f"updating {_n(n)} / {_n(len(to_update))} matched rows"))
                 stats.updated = len(to_update)
 
             # 6b. References to this same table (parent_id...): every row is in now.
             own = [p for p in stats.pending_fks if p['parent'] == target_table]
             if own:
+                clock.phase("linking", f"linking {_n(len(own))} rows to rows of the same table")
                 _resolved, unresolved = await resolve_pending(
                     source_db, target_db, target_table, own,
                     (source_version, target_version),
@@ -998,6 +1056,7 @@ class MigrationService:
             raise
         finally:
             # 8. Recreate constraints
+            clock.phase("restoring constraints")
             stats.constraints_not_valid, stats.constraints_lost = await self._recreate_constraints(
                 target_db, target_table, dropped_constraints
             )
@@ -1005,8 +1064,10 @@ class MigrationService:
         # What the rows cannot carry (link-table rows...). After the writes, so the rows
         # just inserted already have their x_legacy_id.
         if transform:
+            clock.phase("finishing", "finishing (transformation)")
             stats.transform_notes = await transform.after_migrate(source_db, target_db, False)
 
+        clock.done()
         return stats
 
     async def _drop_constraints(self, db, table: str) -> List[Dict]:
@@ -1061,7 +1122,7 @@ class MigrationService:
         return not_valid, lost
     
     async def _bulk_insert(self, db, table: str, records: List[Dict],
-                           batch_size: int = DEFAULT_BATCH_SIZE):
+                           batch_size: int = DEFAULT_BATCH_SIZE, on_batch=None):
         """Insert multiple records."""
         if not records:
             return
@@ -1074,6 +1135,7 @@ class MigrationService:
 
         # Rows can carry different columns (a transformation output present on some
         # rows only), so one statement per column set.
+        done = 0
         for cols, group in _by_columns(records).items():
             cols = list(cols)
             cols_str = ', '.join(f'"{c}"' for c in cols)
@@ -1084,14 +1146,17 @@ class MigrationService:
             # table can take, and the await between chunks hands the event loop back
             # so the UI stays answerable while a large table loads.
             for start in range(0, len(group), batch_size):
-                batch = [
-                    tuple(coerce_row(r['values'], column_types)[c] for c in cols)
-                    for r in group[start:start + batch_size]
-                ]
+                batch = []
+                for r in group[start:start + batch_size]:
+                    row = coerce_row(r['values'], column_types)  # once per row, not per column
+                    batch.append(tuple(row[c] for c in cols))
                 await db.executemany(sql, batch)
+                done += len(batch)
+                if on_batch:
+                    on_batch(done)
     
     async def _bulk_update(self, db, table: str, records: List[Dict],
-                           batch_size: int = DEFAULT_BATCH_SIZE):
+                           batch_size: int = DEFAULT_BATCH_SIZE, on_batch=None):
         """Update multiple records."""
         if not records:
             return
@@ -1116,6 +1181,7 @@ class MigrationService:
             return
 
         # fill_empty and kept FK values make rows update different columns.
+        done = 0
         for cols, group in _by_columns(records).items():
             cols = list(cols)
             if not cols:
@@ -1129,3 +1195,6 @@ class MigrationService:
                     row = coerce_row(record['values'], column_types)
                     batch.append(tuple([row[c] for c in cols] + [record['target_id']]))
                 await db.executemany(sql, batch)
+                done += len(batch)
+                if on_batch:
+                    on_batch(done)

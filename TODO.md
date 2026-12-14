@@ -50,6 +50,9 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
 - [ ] **Stage 3 on real client data.** Demo pair: 0 failed. Not covered by the demo (0 rows):
   `account_payment` (fields that lived on the move in v16, state values), `payment_method_id`
   on payment transactions/tokens (ISSUES §9).
+- [ ] **Faster writes with `COPY`** (optional): inserts use `executemany`; `copy_records_to_table`
+  measured 9.7 s -> 5.4 s on 225k mail_message rows. Same codecs, so coerced values fit; keep
+  the per-table savepoint. Worth it before stage 3 on large client data (account_move_line).
 - [ ] **Document numbering, filestore, post-migration checks** (ISSUES §4, §5, §7): sequences
   continue from the source, attachment files copied, business checks (balances, open items).
 

@@ -40,6 +40,16 @@ class TableResult:
     pending_fks: List[Dict[str, Any]] = field(default_factory=list)
     on_match: str = "overwrite"
     matched_lines: str = "add"
+    #: phase -> seconds (see migration_service.PhaseClock)
+    timings: Dict[str, float] = field(default_factory=dict)
+
+    def slow_note(self, threshold: float = 5.0) -> str:
+        """' - 78s: matching 40s, writing 30s' for a table that took a while, else ''."""
+        if self.elapsed < threshold:
+            return ""
+        parts = sorted(self.timings.items(), key=lambda kv: -kv[1])
+        shown = ", ".join(f"{k} {v:.0f}s" for k, v in parts if v >= 1)[:200]
+        return f" - {self.elapsed:.0f}s" + (f": {shown}" if shown else "")
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -54,6 +64,7 @@ class TableResult:
             "mapped_columns": self.mapped_columns,
             "auto_mapped": self.auto_mapped,
             "elapsed": round(self.elapsed, 2),
+            "timings": self.timings,
             "errors": self.errors[:10],
             "warnings": self.warnings[:10],
             "error_details": self.error_details[:10],
@@ -183,6 +194,7 @@ async def migrate_mapped_table(
     write_log: bool = True,
     deferred_parents: Optional[set] = None,
     fk_cache: Optional[dict] = None,
+    on_progress=None,
 ) -> TableResult:
     """Migrate a single mapped table. Never raises - failures land in the result.
 
@@ -290,7 +302,9 @@ async def migrate_mapped_table(
             source_version=project.source_version,
             target_version=project.target_version,
             batch_size=project.batch_size or DEFAULT_BATCH_SIZE,
+            on_progress=on_progress,
         )
+        res.timings = dict(stats.timings)
 
         res.source_count = stats.source_count
         res.inserted = stats.inserted

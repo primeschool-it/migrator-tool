@@ -252,6 +252,9 @@ async def run_migration(
             write_log=not rehearsal,
             deferred_parents=set(run_tables[i:]) | later_stages,
             fk_cache=fk_cache,
+            # "[11/18] mail_message: writing 120,000 / 226,480 new rows" - a big table
+            # shows what it is doing instead of one frozen line
+            on_progress=lambda text, i=i, table=table: say(f"[{i}/{total}] {table}: {text}"),
         )
         fk_cache.pop(table, None)
         if sp is not None:
@@ -274,6 +277,7 @@ async def run_migration(
                     f"[{i}/{total}] {table}: +{res.inserted} inserted, "
                     f"~{res.updated} updated"
                     + (f" ({res.on_match})" if res.on_match != "overwrite" else "")
+                    + res.slow_note()
                 )
             )
         else:

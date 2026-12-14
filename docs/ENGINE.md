@@ -224,6 +224,16 @@ Finalize is skipped; at the end `RollbackRequested` undoes everything if anythin
 entries for the stages / Finalize are written only after the commit. Id counters are not rolled
 back (rows needing a new id start higher after a rolled-back run).
 
+## Progress and timings inside a table (2026-12-14)
+
+`migrate_table(on_progress=...)` reports through `PhaseClock`: reading the source,
+transforming, translating links, matching, writing N / M new rows (after each batch), updating,
+linking (references to the same table), restoring constraints, finishing. The runner shows it
+as the status line (`[i/n] table: ...`); per-phase seconds land in `TableResult.timings`, and a
+table over 5 s gets `- 25s: writing 11s, linking 8s` on its log line. A progress callback that
+raises is ignored - progress never stops a migration. Rows are coerced once each before the
+INSERT (`coerce_row` per column made wide tables 24-100x slower to prepare).
+
 ## `on_existing` — when the template's row should win
 
 A matching rule may set `on_existing="skip"` so a source row that matches an existing target row

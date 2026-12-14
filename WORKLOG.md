@@ -11,6 +11,24 @@ right database with no manual step.
 
 ---
 
+## 2026-12-14 — Big tables: 3x faster inserts, live progress inside a table
+
+- **symptom (user):** stage 2 of a 12->16 project "seems stuck": the page sat on
+  "[11/18] Loading mail_message" for 78 s (226,480 rows); the stage took 1 min 42 s.
+- **cause:** `_bulk_insert` built each row as `tuple(coerce_row(row)[c] for c in cols)` -
+  the whole row converted once **per column** (24x for mail_message, 60-100x for wide
+  tables), since the v16 jsonb coercion (2026-07-31). Measured on the real rows: converting
+  59 s, the INSERTs themselves 10 s. Updates were not affected. And progress only moved when a
+  table finished, so one big table looked frozen.
+- **fix:** converted once per row. `migration_service.PhaseClock`: `migrate_table` reports its
+  phase to the page (`[11/18] mail_message: writing 120,000 / 226,480 new rows`, matching,
+  linking...) and keeps seconds per phase in `stats.timings` / `TableResult.timings`; a table
+  over 5 s says where its time went on its log line (`- 25s: writing 11s, linking 8s`).
+- **measured (same project, fresh target):** stage 2 1 min 42 s -> 33 s; mail_message 78 s ->
+  25 s (writing 11, linking parent_id of 173k rows 8). `COPY` instead of `executemany` would
+  save ~45% of the writing (bench: 9.7 s -> 5.4 s for 225k rows) - not done yet.
+- **test:** `tests/test_load_speed_progress.py`.
+
 ## 2026-12-14 — Log of this cycle: only what needs a look
 
 - **symptom (user):** the run report pasted from the page was ~360 lines ("is all good, or do I
