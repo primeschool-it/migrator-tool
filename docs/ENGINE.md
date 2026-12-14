@@ -213,6 +213,17 @@ reference units become roots; the v16 `factor` is never copied; `after_migrate` 
 v20 column and is dropped. xmlid renames `uom.uom_square_meter` / `uom_square_foot` ->
 `uom.product_uom_square_*` (`xmlids.RENAMED`) stop m² / ft² being inserted twice.
 
+## Full run - one transaction, all-or-nothing (2026-12-14)
+
+`services/full_run.py`. Single buttons: each stage is its own transaction and commits without
+a failed table. Full run: Recreate target and Map tables first (a database cannot be created
+inside a transaction), then stages 1-3 and Finalize on ONE `target_db.atomic()` transaction,
+`run_migration(..., tx, stage=n)` per stage exactly as the buttons do. Table savepoints keep the
+run going after a failure; from then on `rehearsal=True` (the earlier-stage gate only warns) and
+Finalize is skipped; at the end `RollbackRequested` undoes everything if anything failed. Run-log
+entries for the stages / Finalize are written only after the commit. Id counters are not rolled
+back (rows needing a new id start higher after a rolled-back run).
+
 ## `on_existing` — when the template's row should win
 
 A matching rule may set `on_existing="skip"` so a source row that matches an existing target row

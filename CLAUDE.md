@@ -308,6 +308,8 @@ column. Ordered across all stages, `account_tax` waited on a chain through `res_
 point *forward* (`res_company` -> its journals) are written empty and stored in the target's
 `migrator.pending_fk` table; the run that loads the parent fills them. A stage refuses to run
 (non-dry) when a required parent of an earlier stage has no migrated rows yet.
+Full run (`services/full_run.py`, button on the project page): Recreate -> Map tables -> stages
+1-3 + Finalize in ONE transaction, kept only if no table failed; the one-by-one buttons stay.
 Progress banner (`services/progress.py`): Map tables is done only when pressed since the last
 Recreate target (a `map` entry in the run log, which recreate clears) and no table drifted
 (`mapping_drift`: a module installed since). The user wants this strictly sequential.

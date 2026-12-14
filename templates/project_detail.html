@@ -36,6 +36,28 @@
             <div id="progress-steps" class="flex flex-wrap items-center gap-1.5 mt-2 text-xs"></div>
         </div>
 
+        <!-- Full run: the same steps in one go (src/services/full_run.py) -->
+        <div id="full-run" class="mb-6 pb-6 border-b border-slate-200">
+            <div class="flex items-start justify-between gap-4">
+                <div>
+                    <h3 class="font-semibold text-slate-900">Full run</h3>
+                    <p class="text-slate-600 text-sm">
+                        Recreate target → Map tables → stages 1-3 → Finalize, in one go. The stages
+                        and Finalize are <b>one transaction</b>: kept only if no table failed,
+                        otherwise all rolled back - the target stays the clean template copy, and
+                        you get every problem of every stage at once. The steps below still work
+                        one by one.
+                    </p>
+                </div>
+                <button onclick="fullRun(this)" id="full-run-btn" class="px-3 py-1.5 bg-indigo-600 text-white text-sm rounded hover:bg-indigo-700 whitespace-nowrap">
+                    Full run
+                </button>
+            </div>
+            <div id="full-run-status" class="hidden mt-3 text-sm"></div>
+            <div id="full-run-log" class="hidden mt-3 bg-white border border-slate-200 rounded p-3 font-mono text-xs text-slate-700 max-h-48 overflow-y-auto"></div>
+            <div id="full-run-result" class="hidden mt-3 text-xs text-slate-600"></div>
+        </div>
+
         <!-- 1: Target database -->
         <div id="stage-setup" class="mb-6 pb-6 border-b border-slate-200">
             <div class="flex items-start gap-4">
@@ -425,8 +447,10 @@ async function mapTables() {
         const cls = await call('Deciding table types...', '/api/stages/projects/{{ project.id }}/classify');
         parts.push('types: ' + Object.entries(cls.counts || {}).map(([k, v]) => `${k} ${v}`).join(', '));
         showMapResult(parts.join(' · '), false);
+        return true;
     } catch (e) {
         showMapResult((parts.length ? parts.join(' · ') + ' - then: ' : '') + e.message, true);
+        return false;
     } finally {
         btn.disabled = false;
         btn.textContent = 'Map tables';
@@ -522,6 +546,7 @@ async function createTargetDatabase() {
         errBox.classList.remove('hidden');
         notify('Database creation failed', r.message);
     }
+    return r.ok;
 }
 
 // Desktop notification for steps long enough that the user has tabbed away.
@@ -537,6 +562,76 @@ function notify(title, body) {
             });
         }
     } catch (e) { /* notifications are a bonus, never a failure path */ }
+}
+
+// Recreate target -> Map tables -> one transaction for stages + Finalize. Stops at the
+// first step that fails; the stages + Finalize part is kept whole or not at all.
+async function fullRun(btn) {
+    const ok = await uiConfirm({
+        title: 'Full run?',
+        message: 'This DROPS and recreates the TARGET database, then migrates everything.',
+        detail: 'Recreate target, Map tables, then stages 1-3 and Finalize in one transaction. '
+              + 'If any table fails, the whole migration is rolled back and you get the full '
+              + 'list of problems. Your choices on the Tables page are kept.',
+        confirmLabel: 'Full run',
+        tone: 'warning',
+    });
+    if (!ok) return;
+    const status = document.getElementById('full-run-status');
+    const logEl = document.getElementById('full-run-log');
+    const resEl = document.getElementById('full-run-result');
+    const say = (html, tone) => {
+        status.className = 'mt-3 text-sm p-3 rounded border ' + ({
+            ok: 'bg-green-50 border-green-200 text-green-800',
+            bad: 'bg-red-50 border-red-200 text-red-800',
+        }[tone] || 'bg-indigo-50 border-indigo-200 text-indigo-800');
+        status.innerHTML = html;
+    };
+    const log = (msg, st) => {
+        logEl.classList.remove('hidden');
+        logEl.innerHTML += `<div class="${st === 'error' ? 'text-red-600' : ''}">[${new Date().toLocaleTimeString()}] ${escapeHtml(msg)}</div>`;
+        logEl.scrollTop = logEl.scrollHeight;
+    };
+    logEl.innerHTML = '';
+    resEl.classList.add('hidden');
+    btn.disabled = true;
+    try {
+        say('1/3 Recreating the target...');
+        if (!await createTargetDatabase()) {
+            say('Stopped at Recreate target - see step 1 below.', 'bad');
+            return;
+        }
+        say('2/3 Mapping tables...');
+        if (!await mapTables()) {
+            say('Stopped at Map tables - see step 2 below.', 'bad');
+            return;
+        }
+        say('3/3 Stages 1-3 and Finalize, one transaction...');
+        const r = await trackOperation(`/api/workflow/projects/{{ project.id }}/full-run`, {
+            onLog: log,
+            onProgress: (pct, msg) => say(`3/3 ${escapeHtml(msg || '')} (${pct}%)`),
+        });
+        const d = r.result || {};
+        if (!r.ok) {
+            say('Full run stopped: ' + escapeHtml(r.message) + ' - nothing was kept.', 'bad');
+            notify('Full run stopped', r.message);
+            return;
+        }
+        say(escapeHtml(r.message || ''), d.kept ? 'ok' : 'bad');
+        let html = (d.stages || []).map(s => `<div>${escapeHtml(s.summary)}</div>`).join('');
+        if (d.finalize) {
+            html += `<div>Finalize: ${d.finalize.rows_translated} link(s) translated,
+                ${d.finalize.rows_removed} row(s) removed</div>`;
+        }
+        if ((d.warned || []).length) html += renderWarnings(d.warned);
+        if ((d.failed || []).length) html += renderFailures(d.failed);
+        resEl.innerHTML = html;
+        resEl.classList.remove('hidden');
+        notify(d.kept ? 'Full run complete' : 'Full run rolled back', r.message || '');
+    } finally {
+        btn.disabled = false;
+        setTimeout(() => loadProjectStatus(), 300);
+    }
 }
 
 async function runStage(stage, dryRun, btn) {

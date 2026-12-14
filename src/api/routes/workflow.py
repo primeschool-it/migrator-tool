@@ -425,6 +425,82 @@ async def finalize_step(
     )
 
 
+@router.post("/projects/{project_id}/full-run")
+async def full_run_step(
+    project_id: int,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db)
+):
+    """Stages 1-3 + Finalize in ONE transaction: kept only if no table failed.
+
+    See src/services/full_run.py. The page runs Recreate target and Map tables first.
+    The run log gets the stage / Finalize entries only when the run was kept, so the
+    progress banner never counts a rolled-back run as done; a "full" entry either way.
+    """
+    result = await db.execute(select(Project).where(Project.id == project_id))
+    project = result.scalar_one_or_none()
+    if not project:
+        return {"success": False, "error": "Project not found"}
+
+    source_conn = (
+        f"postgresql://{project.source_user}:{project.source_password}"
+        f"@{project.source_host}:{project.source_port}/{project.source_db}"
+    )
+    target_conn = (
+        f"postgresql://{project.target_user}:{project.target_password}"
+        f"@{project.target_host}:{project.target_port}/{project.target_db}"
+    )
+
+    async def work(progress, bg_db):
+        from src.services.full_run import failed_for_log, run_full
+
+        source_db = DatabaseService(source_conn)
+        target_db = DatabaseService(target_conn)
+        try:
+            await source_db.connect()
+            await target_db.connect()
+        except Exception as e:
+            progress.set_error(f"Cannot connect: {e}")
+            return
+        service = WorkflowService(bg_db)
+        try:
+            await service.start_migration(project_id)
+            proj = await service._get_project(project_id)
+            report = await run_full(bg_db, proj, source_db, target_db, progress=progress)
+            fin = report.get("finalize")
+            if report["kept"]:
+                for s in report["stages"]:
+                    await _record(service, project_id, "stage", s["stage"], False, True,
+                                  s["summary"])
+                if fin is not None:
+                    await _record(service, project_id, "finalize", None, False, True,
+                                  f"{fin['rows_translated']} link(s) translated, "
+                                  f"{fin['rows_removed']} row(s) removed")
+                await service.complete_migration(project_id)
+                summary = ("Full run kept: " + "; ".join(s["summary"] for s in report["stages"])
+                           + (f"; Finalize: {fin['rows_translated']} link(s) translated"
+                              if fin else ""))
+            else:
+                summary = (f"Full run rolled back - {len(report['failed'])} table(s) failed, "
+                           "nothing was kept; the target is the clean template copy")
+            await _record(service, project_id, "full", None, False, report["kept"], summary,
+                          failed_for_log(report))
+            progress.set_result(report)
+            progress.percent = 100
+            progress.set_status("complete", summary)
+        except Exception as e:
+            progress.set_error(f"{e} - nothing was kept")
+            await _record(service, project_id, "full", None, False, False,
+                          f"Full run stopped: {e} - nothing was kept")
+        finally:
+            await source_db.disconnect()
+            await target_db.disconnect()
+
+    return start_operation(
+        background_tasks, f"migrate-{project_id}", work, start_message="Full run...",
+    )
+
+
 @router.post("/projects/{project_id}/complete")
 async def complete_migration_step(
     project_id: int,

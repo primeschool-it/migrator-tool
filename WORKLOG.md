@@ -11,6 +11,22 @@ right database with no manual step.
 
 ---
 
+## 2026-12-14 — Full run: all stages + Finalize in one transaction, all-or-nothing
+
+- **asked (user):** keep the one-by-one buttons, and add a full run - "only if it can handle
+  database transactions".
+- **built:** `services/full_run.run_full` + `POST /api/workflow/projects/{id}/full-run`; the page's
+  **Full run** button chains Recreate target -> Map tables -> that route. Stages 1-3 and Finalize
+  share ONE transaction; each table keeps its savepoint so all problems of all stages come in one
+  pass; after the first failed table the remaining stages run as a rehearsal and Finalize is
+  skipped; any failure -> everything rolled back (target = clean template copy), else committed
+  once. Stage / Finalize entries go into the run log only when kept (banner never counts a
+  rolled-back run); a `full` entry either way with the failed tables.
+- **checked:** the user's one-by-one round with stock in the target: orders 20 (ids 1-20,
+  picking_policy direct), lines 44, totals 24,880.50 / 143,831.77, balance 0.00, Dozens 12, one m².
+- **test:** `tests/test_full_run.py` (commit when clean, rollback on a failed table or a Finalize
+  error, rehearsal after a failure, Finalize skipped). Not yet run end-to-end on the demo pair.
+
 ## 2026-12-14 — Map tables after every Recreate target; module defaults in the knowledge
 
 - **symptom (user):** after Recreate target (stock now installed in the template) the banner said
