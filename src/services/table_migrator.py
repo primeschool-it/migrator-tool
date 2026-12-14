@@ -226,6 +226,13 @@ async def migrate_mapped_table(
 
         res.mapped_columns = len(built["column_sources"])
         res.auto_mapped = built["auto_mapped"]
+        if not built["column_sources"] and not built["defaults"] and not built.get("related"):
+            res.errors.append(
+                "no column of this table is mapped to a source column - press Map tables, "
+                "or map its columns on the table's page"
+            )
+            res.elapsed = time.time() - started
+            return res
 
         # No criteria chosen: recognise the template's rows by the target's own unique
         # key instead of inserting duplicates it will reject. Operator criteria win.

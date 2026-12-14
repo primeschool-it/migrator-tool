@@ -11,6 +11,22 @@ right database with no manual step.
 
 ---
 
+## 2026-12-14 — Map tables: new tables got no columns until pressed twice
+
+- **symptom (user):** stage 1 after Recreate + Map tables: `digest_digest_res_users_rel`,
+  `team_favorite_user_rel` FAILED `syntax error at or near ")"`; a later Full run passed them.
+- **cause:** the tool's session has `autoflush=False`. Auto-map set `source_table` on tables
+  that load-both had just added, then selected "tables with a source table" to pair columns:
+  the unflushed pairs were not in that result, so the new tables kept every column
+  "skip / no source". Classify typed them link (migrated); the run built an empty column list.
+  The next Map tables paired the columns - so it came and went.
+- **fix:** `db.flush()` after pairing tables in auto-map. Backstop in `migrate_mapped_table`:
+  no mapped column, default or related field -> "no column of this table is mapped - press
+  Map tables..." instead of a Postgres syntax error.
+- **verified:** deleted the two mappings of the project, one Map tables press -> both link
+  tables have their 2 columns paired.
+- **test:** `tests/test_no_mapped_columns.py` (the backstop; auto-map needs live databases).
+
 ## 2026-12-14 — Big tables: 3x faster inserts, live progress inside a table
 
 - **symptom (user):** stage 2 of a 12->16 project "seems stuck": the page sat on

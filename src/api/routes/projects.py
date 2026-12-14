@@ -697,6 +697,12 @@ async def auto_map_tables(
             if mapping.target_table in source_table_names:
                 mapping.source_table = mapping.target_table
                 tables_matched += 1
+        # The session does not autoflush: without this, the query below cannot see the
+        # pairs just made, and a table added by this Map tables got its source table but
+        # none of its columns - typed "migrated" by classify, it then failed with
+        # Postgres' `syntax error at or near ")"` (an empty column list) until Map tables
+        # was pressed a second time.
+        await db.flush()
         
         # Now auto-map columns for matched tables
         # Get source columns for each matched source table
