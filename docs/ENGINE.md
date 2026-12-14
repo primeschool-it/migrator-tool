@@ -195,6 +195,24 @@ target with coincidentally equal ids; `ir_model_data` is now a system table.
   `id` rules it had saved into `user_rules.json` (account_account, res_partner) were deleted
   (backup in /tmp, 2026-12-02).
 
+## Units of measure 16 -> 20, and matched rows that keep the target (2026-12-14)
+
+Two kinds of matched row: **overwrite** (the source's values win - partners, journals, taxes)
+or **keep target** (the template's configuration stays, only the `x_legacy_id` stamp is written).
+`table_types.DEFAULT_ON_MATCH` puts `uom_uom`, `res_groups`, `ir_cron` in the second kind by
+default (the operator's choice on the Tables page still wins; the "default" option shows what it
+resolves to, `table_migrator.default_on_match_for`).
+
+Why for units: v16 `factor` = "my count per reference unit" (Dozens 1/12), v20 `factor` = computed
+"root units per me" (Dozens 12) and `relative_factor`/`relative_uom_id` are new; overwriting gave
+Dozens = 1 Unit, kg = 1 g. Units only the source has are converted (`v16_to_v20/uom_uom.py`):
+`relative_uom_id` = the v16 category's reference unit (translated), `relative_factor` = 1/factor,
+reference units become roots; the v16 `factor` is never copied; `after_migrate` computes v20
+`factor` = relative_factor x parent factor and `parent_path` over the whole table, like Odoo
+(no-op on a correct template - checked on the v20 template: 0 rows changed). v16 `rounding` has no
+v20 column and is dropped. xmlid renames `uom.uom_square_meter` / `uom_square_foot` ->
+`uom.product_uom_square_*` (`xmlids.RENAMED`) stop m² / ft² being inserted twice.
+
 ## `on_existing` — when the template's row should win
 
 A matching rule may set `on_existing="skip"` so a source row that matches an existing target row

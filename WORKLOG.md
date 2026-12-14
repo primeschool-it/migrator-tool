@@ -11,6 +11,25 @@ right database with no manual step.
 
 ---
 
+## 2026-12-14 — units of measure: matched units keep the template; client units converted
+
+- **symptom:** after stage 2 the target's units were wrong without any error: Dozens = 1 Unit,
+  kg = 1 g, t = 1 kg, L = 1 ml (relative_factor 1, factor 0.0833 / 1 / 0.001); m² twice.
+- **cause:** matched units were *overwritten*: the v16 `factor` (Dozens 1/12, "my count per
+  reference unit") was written into v20 `factor` (Dozens 12, the opposite), and v20
+  `relative_factor` has no v16 column so it fell to its default 1. m² / ft² xmlids were renamed in
+  v20 so they did not match. The source and the template were both right; the copy was wrong.
+- **fix:** (1) two kinds of match, per table: overwrite, or keep target (only the `x_legacy_id`
+  stamp); `uom_uom`, `res_groups`, `ir_cron` default to keep target (`DEFAULT_ON_MATCH`, user's
+  choice: only these three); the Tables page shows what "default" means per table. (2)
+  `v16_to_v20/uom_uom.py`: units only the source has get `relative_uom_id` = category reference
+  unit, `relative_factor` = 1/factor; v20 `factor` and `parent_path` computed after the load.
+  (3) xmlid renames for m² / ft².
+- **checked:** on the v20 template in a rolled-back transaction: recompute changes 0 template
+  rows; a broken kg is repaired to 1000 x g; "Box of 6" (v16 1/6) -> 6 x Units, factor 6.
+- **test:** `tests/test_v16_to_v20_uom.py`. Seen on the next fresh Recreate target -> Map tables
+  -> stages run (project 5's three tables are on "default").
+
 ## 2026-12-11 — new rows keep their source id when it is free
 
 - **symptom (user):** sale orders 1-20 came out as 47-66 although the table was empty -

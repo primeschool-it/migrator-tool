@@ -18,20 +18,14 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
   translate it. Today they load in stage 2 and hang on the wrong records, or on records that come
   in stage 3. Translate `res_id` through the named model's `x_legacy_id` / xmlid; load after the
   records they point at. (ISSUES §1.)
-- [ ] **Units of measure (`uom_uom`), found 2026-12-11.** Overwriting matched units wrote v16
-  meanings into v20 columns (Dozens = 1 Unit, kg = 1 g in the target). Fix: Odoo's own units keep
-  the template's values (on match = keep target by default); xmlid renames
-  `uom.uom_square_meter` -> `uom.product_uom_square_meter`, `uom.uom_square_foot` ->
-  `uom.product_uom_square_foot` (m², ft² were inserted twice); client-made units converted
-  (category reference unit -> `relative_uom_id`, `factor`/`uom_type` -> `relative_factor`).
 - [ ] **Renamed model tables are not paired** (v16 `mail_channel` -> v20 `discuss_channel`,
   `mail_channel_member` -> `discuss_channel_member`...): Map tables pairs by table name, so the
   channels were never migrated and Finalize removed their 4 messages. Pair through the model
   renames knowledge (`v16_to_v20/models.py`).
 - [ ] **Validate the first full run in the Odoo 20 UI** (invoices, orders + chatter, contacts,
   bank accounts, taxes/journals/payment terms).
-- [ ] **c2) `res_groups` and `ir_cron`: match, keep the template's values** (on match = keep
-  target). They were overwritten with v16 values; Odoo 20 redesigned groups.
+- [ ] **Check units, groups, cron on the next fresh run** (built 2026-12-14): Dozens = 12 Units,
+  kg = 1000 g, one m² / ft²; groups and scheduled jobs as in the template.
 - [ ] **d) Tax-included prices.** v16 `account_tax.price_include` -> v20 `price_include_override`;
   not mapped, so a tax-included tax would silently become tax-excluded.
 - [ ] **e) Per-company values in `ir_property`** (v16) -> v20 JSON columns on the record
@@ -59,6 +53,10 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
   keep template's / replace on the Tables page.
 
 ## Done
+
+- [x] Units of measure: matched units keep the template's values, client-made units converted
+  (`relative_uom_id` / `relative_factor`, `factor` + `parent_path` computed), m² / ft² xmlid
+  renames; `res_groups` / `ir_cron` keep target too (c2) (2026-12-14).
 
 - [x] Dry run = real run rolled back (catches database rules); stage 3 fields new in v20
   (`document_tax_mode` x2, supplierinfo `uom_id`, bank `clearing_label_id`/`country_id`), bank

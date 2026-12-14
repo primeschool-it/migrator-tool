@@ -9,7 +9,7 @@ import asyncio
 
 from src.services.migration_service import _xmlid_matches
 from src.transformations.registry import get_registry
-from src.transformations.v16_to_v20.xmlids import chart_xmlid_candidates
+from src.transformations.v16_to_v20.xmlids import chart_xmlid_candidates, xmlid_candidates
 
 
 def test_company_copy_gets_the_target_company_id():
@@ -32,7 +32,7 @@ def test_unknown_company_gives_no_candidate():
 
 
 def test_registered_for_16_to_20_only():
-    assert get_registry().get_xmlid_renames("16.0", "20.0") is chart_xmlid_candidates
+    assert get_registry().get_xmlid_renames("16.0", "20.0") is xmlid_candidates
     assert get_registry().get_xmlid_renames("12.0", "16.0") is None
 
 

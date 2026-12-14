@@ -69,17 +69,24 @@ def on_match_for(mapping: TableMapping) -> str:
     say "leave it alone" (`on_existing="skip"`) for tables whose target values belong
     to the new version (ir_config_parameter); otherwise the table type's default.
     """
-    from defaults_library.matching_rules import library
     from src.services.migration_service import ON_MATCH
-    from src.services.table_types import default_on_match, effective_type
 
     if mapping.on_match in ON_MATCH:
         return mapping.on_match
+    return default_on_match_for(mapping)
+
+
+def default_on_match_for(mapping: TableMapping) -> str:
+    """What `on_match_for` gives when the operator chose nothing (shown on Tables)."""
+    from defaults_library.matching_rules import library
+    from src.services.table_types import default_on_match, effective_type
+
     rule = library.find_rule(mapping.target_table)
     if rule and rule.on_existing == "skip":
         return "keep_target"
     return default_on_match(
-        effective_type(mapping.target_table, mapping.table_type, mapping.skip)
+        effective_type(mapping.target_table, mapping.table_type, mapping.skip),
+        mapping.target_table,
     )
 
 

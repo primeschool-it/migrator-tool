@@ -61,7 +61,8 @@ commit, push. If a machine-local memory about this project exists, move its cont
   proposed to the user and **awaiting their go**: (a) DONE 2026-12-11 as per-table
   `matched_lines` add / keep_template / replace (WORKLOG); (b) v16->v20 `account_payment_term_line` (`balance` value gone);
   (c) `ir_attachment` / `mail_message` to stage 3 with `res_id` translated, `res_groups` /
-  `ir_cron` keep_target; (d) `price_include` -> `price_include_override`.
+  `ir_cron` keep_target (DONE 2026-12-14 with units: `DEFAULT_ON_MATCH`); (d) `price_include` ->
+  `price_include_override`.
 
 ### What the user does next (and what to expect)
 
@@ -72,7 +73,7 @@ commit, push. If a machine-local memory about this project exists, move its cont
    (failed tables, links left empty, rows not written, constraints still invalid).
 4. Expected trouble, not yet handled: stage 2 `account_payment_term_line` (model changed in
    Odoo 17; it loaded without error on the demo pair - check its values); stage 3 `account_payment` (fields that lived on the move in v16),
-   `uom_uom` redesign, `payment_method_id` on payment transaction/token. See ISSUES.md §9.
+   `payment_method_id` on payment transaction/token. See ISSUES.md §9.
 
 ### Next development steps (in order)
 
@@ -307,7 +308,8 @@ column. Ordered across all stages, `account_tax` waited on a chain through `res_
 point *forward* (`res_company` -> its journals) are written empty and stored in the target's
 `migrator.pending_fk` table; the run that loads the parent fills them. A stage refuses to run
 (non-dry) when a required parent of an earlier stage has no migrated rows yet.
-`on_match` (per table, else rule-library `on_existing="skip"` -> keep_target, else overwrite):
+`on_match` (per table, else rule-library `on_existing="skip"` -> keep_target, else
+`table_types.DEFAULT_ON_MATCH` (uom_uom, res_groups, ir_cron -> keep_target), else overwrite):
 `overwrite` | `fill_empty` (only columns empty in the target) | `keep_target` (only the
 `x_legacy_id` stamp). On project data (16->20 demo): 3 foundation, 39 config, 54 data, 45 link,
 7 lookup, 53 system, 89 wizard, 99 excluded.

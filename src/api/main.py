@@ -447,11 +447,13 @@ def create_app() -> FastAPI:
         except Exception:
             pass
         
+        from src.services.table_migrator import default_on_match_for
         return templates.TemplateResponse(
             "tables.html",
             {"request": request, "project": project, "mappings": mappings, "stats": stats, 
              "migration_progress": migration_progress, "table_row_counts": table_row_counts,
-             "table_type_labels": TYPE_LABELS}
+             "table_type_labels": TYPE_LABELS,
+             "on_match_defaults": {m.target_table: default_on_match_for(m) for m in mappings}}
         )
     
     @app.get("/api/projects/{project_id}/table-counts")

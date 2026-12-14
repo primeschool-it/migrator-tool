@@ -209,7 +209,7 @@
                             <select onchange="setTableSetting('{{ mapping.target_table }}', {on_match: this.value})"
                                     title="A source row that matches a row the target already has"
                                     class="px-1.5 py-0.5 border border-slate-300 rounded bg-white text-slate-700">
-                                <option value="" {% if not mapping.on_match %}selected{% endif %}>on match: default</option>
+                                <option value="" {% if not mapping.on_match %}selected{% endif %}>on match: default ({{ {'overwrite': 'overwrite', 'fill_empty': 'fill empty only', 'keep_target': 'keep target'}[on_match_defaults.get(mapping.target_table, 'overwrite')] }})</option>
                                 <option value="overwrite" {% if mapping.on_match == 'overwrite' %}selected{% endif %}>on match: overwrite</option>
                                 <option value="fill_empty" {% if mapping.on_match == 'fill_empty' %}selected{% endif %}>on match: fill empty only</option>
                                 <option value="keep_target" {% if mapping.on_match == 'keep_target' %}selected{% endif %}>on match: keep target</option>

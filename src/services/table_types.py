@@ -98,7 +98,29 @@ def default_matched_lines(table: str) -> str:
     return DEFAULT_MATCHED_LINES.get(table, "add")
 
 
-def default_on_match(table_type: str) -> str:
+# Matched rows fall in two kinds: the source's values win (overwrite - partners, journals,
+# taxes: the client's data), or the target's configuration stays and the row only gets
+# its x_legacy_id stamp (keep_target). These tables are of the second kind whatever their
+# type: their meaning is defined by the new version, and v16 values written into v20
+# columns of the same name mean something else.
+#   uom_uom    - v16 `factor` is "reference units per me", v20 `factor` the opposite, and
+#                v20 `relative_factor` has no v16 column: overwriting made Dozens = 1 Unit.
+#   res_groups - Odoo 20 redesigned groups (privileges); v16 implied groups and names
+#                would be written over the new set.
+#   ir_cron    - jobs belong to the installed modules' code; v16 intervals, models and
+#                code references are not the new version's.
+# Records only the source has are still inserted (client-made units are converted by the
+# version knowledge: v16_to_v20/uom_uom.py).
+DEFAULT_ON_MATCH = {
+    "uom_uom": "keep_target",
+    "res_groups": "keep_target",
+    "ir_cron": "keep_target",
+}
+
+
+def default_on_match(table_type: str, table: Optional[str] = None) -> str:
+    if table in DEFAULT_ON_MATCH:
+        return DEFAULT_ON_MATCH[table]
     return "keep_target" if table_type == "lookup" else "overwrite"
 
 
