@@ -22,8 +22,11 @@ def mapping_drift(source_tables: Iterable[str], target_tables: Iterable[str],
     known = {m.target_table for m in maps}
     return {
         "new_target": sorted(set(target_tables) - known),
+        # Wizard and system tables are never migrated, so Map tables never pairs them:
+        # a source that has them (crm's lead-to-opportunity pop-ups) is not drift.
         "new_source": sorted(m.target_table for m in maps
-                             if not m.source_table and m.target_table in source),
+                             if not m.source_table and m.target_table in source
+                             and getattr(m, "table_type", None) not in ("wizard", "system")),
     }
 
 

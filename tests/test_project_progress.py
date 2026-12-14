@@ -94,3 +94,14 @@ def test_after_recreate_map_tables_comes_next_even_with_old_mappings():
     # Recreate target clears the run log; the mappings themselves are still there
     p = _state([], map_pressed=False)
     assert p["next"]["key"] == "map"
+
+
+def test_wizard_tables_in_the_source_are_not_drift():
+    """Never paired by Map tables (never migrated) - counting them kept the banner on
+    Map tables forever."""
+    maps = [_M(target_table="crm_lead_lost", source_table=None, table_type="wizard"),
+            _M(target_table="ir_profile", source_table=None, table_type="system"),
+            _M(target_table="crm_tag", source_table=None, table_type="excluded")]
+    d = mapping_drift(["crm_lead_lost", "ir_profile", "crm_tag"],
+                      ["crm_lead_lost", "ir_profile", "crm_tag"], maps)
+    assert d == {"new_target": [], "new_source": ["crm_tag"]}  # excluded: a real change

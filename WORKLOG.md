@@ -11,6 +11,18 @@ right database with no manual step.
 
 ---
 
+## 2026-12-14 — Progress banner stuck on Map tables (wizard tables counted as drift)
+
+- **symptom (user):** during a Full run the banner still said "Map tables": "8 source table(s)
+  appeared since the last Map tables (crm_lead2opportunity_partner...) - a module was installed?"
+- **cause:** `mapping_drift` counted every unpaired mapping whose table exists in the source.
+  Wizard (and system) tables are never paired - Map tables skips them - so a source with
+  crm's pop-up wizards was "drift" forever. Checked project 3: the only 8 such tables are
+  all wizards; nothing real was unpaired.
+- **fix:** wizard / system mappings are not drift; an *excluded* table whose source appeared
+  still is (a module installed in the source).
+- **test:** `test_wizard_tables_in_the_source_are_not_drift`.
+
 ## 2026-12-14 — Map tables: new tables got no columns until pressed twice
 
 - **symptom (user):** stage 1 after Recreate + Map tables: `digest_digest_res_users_rel`,
