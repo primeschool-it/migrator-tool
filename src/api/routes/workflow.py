@@ -431,6 +431,14 @@ async def finalize_step(
     )
 
 
+@router.get("/projects/{project_id}/filestore/running")
+async def filestore_running(project_id: int):
+    """The copy in progress for this project, if any - the page follows it after a reload."""
+    from src.core.progress import running
+    t = running(f"filestore-{project_id}")
+    return {"operation_id": t.operation_id if t else None}
+
+
 @router.post("/projects/{project_id}/filestore")
 async def filestore_step(
     project_id: int,
@@ -452,9 +460,15 @@ async def filestore_step(
         f"@{project.target_host}:{project.target_port}/{project.target_db}"
     )
 
+    from src.core.progress import running
+    if running(f"filestore-{project_id}"):
+        return {"success": False, "error": "A copy is already running for this project - "
+                                           "wait for it or press Stop"}
+
     async def work(progress, bg_db):
         from src.services.filestore import FilestoreError, sync_filestore
 
+        progress.cancellable = True
         target_db = DatabaseService(target_conn)
         try:
             await target_db.connect()
@@ -469,7 +483,8 @@ async def filestore_step(
             progress.percent = 100
             progress.set_status("complete", ("Check: " if dry_run else "") + rep.summary())
             await _record(WorkflowService(bg_db), project_id, "filestore", None, dry_run,
-                          not rep.errors, rep.summary(), None, filestore_problems(out))
+                          not rep.errors and not rep.stopped, rep.summary(), None,
+                          filestore_problems(out))
         except FilestoreError as e:
             progress.set_error(str(e))
             await _record(WorkflowService(bg_db), project_id, "filestore", None, dry_run,

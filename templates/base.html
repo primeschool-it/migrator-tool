@@ -305,11 +305,15 @@
             const pollMs = opts.pollMs || 500;
 
             let data;
-            try {
-                const res = await fetch(startUrl, {method: 'POST'});
-                data = await res.json();
-            } catch (e) {
-                return {ok: false, message: e.message};
+            if (opts.operationId) {  // follow one already running (after a page reload)
+                data = {success: true, operation_id: opts.operationId};
+            } else {
+                try {
+                    const res = await fetch(startUrl, {method: 'POST'});
+                    data = await res.json();
+                } catch (e) {
+                    return {ok: false, message: e.message};
+                }
             }
 
             // Failed before starting (bad config, nothing to do): no operation to poll.
@@ -317,6 +321,7 @@
                 return {ok: false, message: data.error || data.warning || 'Could not start', data};
             }
 
+            if (opts.onStart) opts.onStart(data.operation_id);
             const seen = new Set();
             for (;;) {
                 await new Promise(r => setTimeout(r, pollMs));

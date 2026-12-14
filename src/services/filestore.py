@@ -104,15 +104,22 @@ def configured(project) -> bool:
 
 # --- running commands -----------------------------------------------------------------
 
-async def _run(args: List[str], stdin: Optional[bytes] = None, timeout: float = 3600) -> Tuple[int, str, str]:
+async def _run(args: List[str], stdin: Optional[bytes] = None, timeout: float = 3600,
+               tracker=None) -> Tuple[int, str, str]:
+    """Run a command; `tracker` (a ProgressTracker) can end it - Stop on the page."""
     proc = await asyncio.create_subprocess_exec(
         *args, stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    if tracker is not None and hasattr(tracker, "watch"):
+        tracker.watch(proc)
     try:
         out, err = await asyncio.wait_for(proc.communicate(stdin), timeout)
     except asyncio.TimeoutError:
         proc.kill()
         raise FilestoreError(f"timed out: {' '.join(args[:3])}...")
+    finally:
+        if tracker is not None and hasattr(tracker, "unwatch"):
+            tracker.unwatch(proc)
     return proc.returncode, out.decode(errors="replace"), err.decode(errors="replace")
 
 
@@ -161,6 +168,7 @@ class FilestoreReport:
     not_in_source_sample: List[str] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
     dry_run: bool = False
+    stopped: bool = False      # Stop pressed: files copied so far stay; run again to go on
 
     def summary(self) -> str:
         verb = "would copy" if self.dry_run else "copied"
@@ -169,7 +177,10 @@ class FilestoreReport:
              f"{self.needed:,} referenced")
         if self.not_in_source:
             s += f"; {self.not_in_source:,} not in the source folder"
-        if self.errors:
+        if self.stopped:
+            s += f" - STOPPED by the operator ({self.to_copy - self.copied:,} not copied yet; "\
+                 "Copy files again continues)"
+        elif self.errors:
             s += f" - FAILED: {self.errors[0][:200]}"
         return s
 
@@ -207,12 +218,20 @@ async def sync_filestore(project, target_db, dry_run: bool = False, progress=Non
     if dry_run or not todo:
         return rep
     cmd = rsync_command(src, dst)
+    stop = lambda: bool(getattr(progress, "cancel_requested", False))  # noqa: E731
     for start in range(0, len(todo), CHUNK):
+        if stop():
+            rep.stopped = True
+            break
         chunk = todo[start:start + CHUNK]
         say(f"Copying files: {start:,} / {len(todo):,}")
         if progress:
             progress.percent = 5 + int(90 * start / len(todo))
-        code, out, err = await _run(cmd, stdin=("\n".join(chunk) + "\n").encode())
+        code, out, err = await _run(cmd, stdin=("\n".join(chunk) + "\n").encode(),
+                                    tracker=progress)
+        if stop():
+            rep.stopped = True  # this batch was cut short: rsync kept what it finished
+            break
         if code != 0:
             rep.errors.append(f"rsync exit {code}: {(err or out).strip()[-400:]}")
             break

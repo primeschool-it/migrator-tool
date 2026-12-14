@@ -11,6 +11,18 @@ right database with no manual step.
 
 ---
 
+## 2026-12-14 — Files: Stop button, one copy at a time
+
+- **symptom (user):** "copy is running but no way to interrupt?"
+- **fix:** `ProgressTracker.cancellable / request_cancel()` + `POST /api/operations/{id}/cancel`
+  (generic; only work that checks it can stop - for now the Files copy). Stop terminates the
+  running rsync (SIGTERM: it removes its half-written file) and starts no further batch; files
+  copied stay, "Copy files" again continues (`--ignore-existing`). A second copy for the same
+  project is refused while one runs; after a page reload the page follows the running copy
+  (`GET .../filestore/running`) and shows Stop.
+- **test:** `test_stop_ends_the_copy_and_keeps_what_was_copied`,
+  `test_a_finished_operation_cannot_be_stopped`.
+
 ## 2026-12-14 — Files step: copy the filestore with rsync
 
 - **request (user):** "how do I migrate the attachments?" - they give the source filestore

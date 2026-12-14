@@ -27,6 +27,33 @@ class ProgressTracker:
     result: Optional[dict] = None  # operation-specific payload for the caller
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
+    #: Stop asked by the operator. Only work that checks it (and registers its child
+    #: processes) can stop - `cancellable` says whether this operation does.
+    cancellable: bool = False
+    cancel_requested: bool = False
+    _procs: list = field(default_factory=list, repr=False)
+
+    def request_cancel(self) -> bool:
+        """Ask the work to stop; ends its running child processes (SIGTERM - rsync then
+        removes its half-written file). False if this operation cannot be stopped."""
+        if not self.cancellable or self.status in ("complete", "error"):
+            return False
+        self.cancel_requested = True
+        self.message = "Stopping..."
+        for p in list(self._procs):
+            try:
+                p.terminate()
+            except ProcessLookupError:
+                pass
+        self.updated_at = time.time()
+        return True
+
+    def watch(self, proc) -> None:
+        self._procs.append(proc)
+
+    def unwatch(self, proc) -> None:
+        if proc in self._procs:
+            self._procs.remove(proc)
     
     def add_step(self, message: str, status: str = "pending"):
         """Add a new step."""
@@ -87,6 +114,8 @@ class ProgressTracker:
             "message": self.message,
             "error": self.error,
             "result": self.result,
+            "cancellable": self.cancellable,
+            "cancel_requested": self.cancel_requested,
         }
 
 
@@ -99,6 +128,14 @@ def create_progress(operation_id: str) -> ProgressTracker:
     tracker = ProgressTracker(operation_id=operation_id)
     _progress_store[operation_id] = tracker
     return tracker
+
+
+def running(prefix: str) -> Optional[ProgressTracker]:
+    """A not-finished operation whose id starts with `prefix-` (one copy at a time)."""
+    for op_id, t in _progress_store.items():
+        if op_id.startswith(prefix + "-") and t.status not in ("complete", "error"):
+            return t
+    return None
 
 
 def get_progress(operation_id: str) -> Optional[ProgressTracker]:

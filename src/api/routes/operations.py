@@ -25,3 +25,14 @@ async def get_operation(operation_id: str):
             detail="Unknown operation (it may have expired or the server restarted)",
         )
     return tracker.to_dict()
+
+
+@router.post("/{operation_id}/cancel")
+async def cancel_operation(operation_id: str):
+    """Ask a running operation to stop (only those that support it - see `cancellable`)."""
+    tracker = get_progress(operation_id)
+    if not tracker:
+        raise HTTPException(status_code=404, detail="Unknown operation")
+    if not tracker.request_cancel():
+        return {"success": False, "error": "This operation cannot be stopped (or has finished)"}
+    return {"success": True, "message": "Stopping..."}

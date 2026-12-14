@@ -244,6 +244,7 @@
                     <div class="flex gap-2 mt-3">
                         <button onclick="runFilestore(true, this)" class="px-3 py-1.5 bg-white text-slate-700 border border-slate-300 text-sm rounded hover:bg-slate-50 disabled:opacity-50">Check</button>
                         <button onclick="runFilestore(false, this)" class="px-3 py-1.5 bg-green-600 text-white text-sm rounded hover:bg-green-700 disabled:opacity-50">Copy files</button>
+                        <button id="fs-stop" onclick="stopFilestore(this)" class="hidden px-3 py-1.5 bg-red-600 text-white text-sm rounded hover:bg-red-700 disabled:opacity-50">Stop</button>
                     </div>
                     {% else %}
                     <div class="text-sm text-amber-700 mt-2">
@@ -341,6 +342,11 @@ document.addEventListener('DOMContentLoaded', loadProjectStatus);
 
 async function loadProjectStatus() {
     await Promise.all([loadMapCounts(), loadStages(), loadCycleLog()]);
+    // A copy started before this page was (re)loaded: follow it, with its Stop button.
+    if (document.getElementById('fs-stop') && !fsOperation) {
+        const r = await (await fetch('/api/workflow/projects/{{ project.id }}/filestore/running')).json();
+        if (r.operation_id) runFilestore(false, null, r.operation_id);
+    }
 }
 
 const STEP_LABEL = e => ({stage: `Stage ${e.stage}`, finalize: 'Finalize', map: 'Map tables',
@@ -831,19 +837,34 @@ const TONE_CLASS = {
     slate: 'bg-slate-50 border-slate-200',
 };
 
-async function runFilestore(dryRun, btn) {
-    const buttons = document.querySelectorAll('#stage-filestore button');
+let fsOperation = null;
+
+async function stopFilestore(btn) {
+    if (!fsOperation) return;
+    btn.disabled = true;
+    btn.textContent = 'Stopping...';
+    await fetch(`/api/operations/${fsOperation}/cancel`, {method: 'POST'});
+}
+
+async function runFilestore(dryRun, btn, operationId = null) {
+    const buttons = document.querySelectorAll('#stage-filestore button:not(#fs-stop)');
+    const stop = document.getElementById('fs-stop');
     buttons.forEach(b => b.disabled = true);
-    const original = btn.textContent;
-    btn.textContent = dryRun ? 'Checking...' : 'Copying...';
+    const original = btn ? btn.textContent : '';
+    if (btn) btn.textContent = dryRun ? 'Checking...' : 'Copying...';
     const status = document.getElementById('filestore-status');
     status.className = 'mt-3 text-sm text-slate-600';
-    status.textContent = 'Starting...';
+    status.textContent = operationId ? 'A copy is running...' : 'Starting...';
     const r = await trackOperation(
         `/api/workflow/projects/{{ project.id }}/filestore?dry_run=${dryRun}`,
-        {onProgress: (pct, msg) => { status.textContent = `${pct}% ${msg || ''}`; }}
+        {operationId,
+         onStart: id => { fsOperation = id; stop.disabled = false; stop.textContent = 'Stop';
+                          stop.classList.remove('hidden'); },
+         onProgress: (pct, msg) => { status.textContent = `${pct}% ${msg || ''}`; }}
     );
-    btn.textContent = original;
+    fsOperation = null;
+    stop.classList.add('hidden');
+    if (btn) btn.textContent = original;
     buttons.forEach(b => b.disabled = false);
     const d = r.result || {};
     const bad = !r.ok || (d.errors || []).length;

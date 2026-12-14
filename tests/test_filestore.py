@@ -75,3 +75,33 @@ def test_unset_or_relative_folders_are_refused(tmp_path):
         fs.places(_project("", tmp_path))
     with pytest.raises(fs.FilestoreError):
         fs.places(_project("relative/path", tmp_path))
+
+
+def test_stop_ends_the_copy_and_keeps_what_was_copied(tmp_path, monkeypatch):
+    from src.core.progress import ProgressTracker
+
+    src, dst = tmp_path / "s", tmp_path / "t"
+    names = [f"{i:02d}/{i:02d}file" for i in range(6)]
+    for n in names:
+        _write(src, n, n)
+    monkeypatch.setattr(fs, "CHUNK", 2)
+    tracker = ProgressTracker(operation_id="filestore-1-x", cancellable=True, status="running")
+    real_run = fs._run
+
+    async def run_then_stop(*a, **kw):
+        out = await real_run(*a, **kw)
+        tracker.request_cancel()  # Stop pressed during the first batch
+        return out
+
+    monkeypatch.setattr(fs, "_run", run_then_stop)
+    rep = asyncio.run(fs.sync_filestore(_project(src, dst), TargetDb(names), progress=tracker))
+    assert rep.stopped and "STOPPED" in rep.summary()
+    copied = [n for n in names if (dst / n).exists()]
+    assert len(copied) == 2                      # the first batch, nothing after Stop
+
+
+def test_a_finished_operation_cannot_be_stopped():
+    from src.core.progress import ProgressTracker
+    t = ProgressTracker(operation_id="x", cancellable=True, status="complete")
+    assert t.request_cancel() is False
+    assert ProgressTracker(operation_id="y", status="running").request_cancel() is False  # not cancellable
