@@ -127,7 +127,10 @@ def as_text(project_name: str, started: Optional[str], entries: List[Dict[str, A
     lines = [f"Cycle log - {project_name}", f"Target created: {started or '-'}", ""]
     for e in entries:
         mark = "OK  " if e.get("ok") and not e.get("problems") else ("WARN" if e.get("ok") else "FAIL")
-        lines.append(f"[{e.get('at', '')}] {mark} {_label(e)}: {e.get('summary', '')}")
+        label, summary = _label(e), e.get("summary", "") or ""
+        if summary.startswith(label.split(" (")[0] + ":"):  # "Stage 1: Stage 1: ..."
+            summary = summary.split(":", 1)[1].strip()
+        lines.append(f"[{e.get('at', '')}] {mark} {label}: {summary}")
         p = e.get("problems") or {}
         for f in p.get("failed", []):
             where = f" (stage {f['stage']})" if f.get("stage") is not None else ""
