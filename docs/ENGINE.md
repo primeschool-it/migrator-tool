@@ -245,6 +245,15 @@ and lacks - never the whole folder, never replacing a file (the template's wins)
 or SSH (key login, rsync on the remote); target: local. Runs as the tool's user, no Docker.
 Recreate target copies the database, not its folder: files from an earlier cycle stay (harmless).
 
+## Crons - off until the operator says so (2026-12-15)
+
+`services/crons.py`. Every `ir_cron` row of the target is inactive from Create / Recreate target
+on, and again after each stage and Finalize (a stage inserts the source's jobs active). Before
+switching off, the intended state is kept in the target's `x_migrator_cron_hold` (cron_id,
+active, origin): source's `active` when the cron came from / matched the source (x_legacy_id ->
+source ir_cron.id), the template's otherwise. "Activate crons" (step 6) restores it and moves a
+past `nextcall` to now. The table goes with the target on Recreate.
+
 ## `on_existing` — when the template's row should win
 
 A matching rule may set `on_existing="skip"` so a source row that matches an existing target row

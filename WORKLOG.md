@@ -11,6 +11,20 @@ right database with no manual step.
 
 ---
 
+## 2026-12-15 — Crons: off during the migration, "Activate crons" turns them on
+
+- **ask (user):** crons must come over inactive - they could do things they should not on a
+  half-migrated database; one button activates them, as the source / template had them.
+- **fix:** `services/crons.py`. `hold_crons` remembers each cron's intended state in the target
+  (`x_migrator_cron_hold`: the source's `active` for crons from the source or in both, the
+  template's for template-only ones) and switches every cron off. Called by Create / Recreate
+  target (also the CLI's prepare), at the end of every stage run and of Finalize. Step 6 on the
+  project page: "Activate crons" (`POST /api/workflow/projects/{id}/crons/activate`) restores
+  the remembered state; a past `nextcall` moves to now (no catch-up of missed runs, `doall`).
+  Banner: Crons is the last step. Crons added later by a module install are not touched.
+- **test:** `tests/test_crons.py` (real Postgres: off from create, source wins on a match,
+  restore exact, past run dates moved, idempotent).
+
 ## 2026-12-15 — Files: manual only, Full run no longer copies
 
 - **ask (user):** keep the filestore button to copy manually.

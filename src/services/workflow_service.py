@@ -209,6 +209,9 @@ class WorkflowService:
                 project, superuser=pg_user, superpass=pg_password, progress_tracker=progress,
             )
             await prep.create_legacy_id_columns(percent_start=65, percent_end=88, finish=False)
+            # The template's crons are off from the start; "Activate crons" turns them
+            # back on when the migration is done (services/crons.py).
+            await prep.hold_crons()
 
             msg = "Recording workflow state"
             step(msg, 90)

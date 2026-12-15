@@ -365,6 +365,17 @@ async def run_migration(
             except Exception:  # noqa: BLE001 - bookkeeping must never sink the run
                 pass
 
+    # Crons stay off until "Activate crons" (services/crons.py): a stage may just have
+    # inserted the source's jobs, active.
+    from src.services.crons import hold_crons
+    try:
+        held = await hold_crons(target_db, source_db)
+        if held["switched_off"]:
+            step_done(step(f"Crons: {held['switched_off']} switched off - Activate crons "
+                           "when the migration is done"))
+    except Exception as e:  # noqa: BLE001 - reported, the run itself stands
+        step_done(step(f"Crons: could not switch them off: {e}"), "error")
+
     if rehearsal:
         say("Dry run complete - everything was rolled back, nothing was kept", 100)
     else:

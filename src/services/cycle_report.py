@@ -136,7 +136,8 @@ def _pack(failed, warnings, unexpected) -> Optional[Dict[str, Any]]:
 def _label(e: Dict[str, Any]) -> str:
     kind = e.get("kind")
     name = {"stage": f"Stage {e.get('stage')}", "finalize": "Finalize", "map": "Map tables",
-            "full": "Full run", "filestore": "Filestore"}.get(kind, str(kind))
+            "full": "Full run", "filestore": "Filestore",
+            "crons": "Crons"}.get(kind, str(kind))
     return name + (" (dry run - nothing kept)" if e.get("dry_run") else "")
 
 

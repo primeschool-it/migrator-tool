@@ -479,6 +479,22 @@ class PrepareDatabaseService:
             if conn:
                 await conn.close()
     
+    async def hold_crons(self) -> dict:
+        """Switch every cron of the fresh target off, remembering its state (services/crons.py)."""
+        from src.services.crons import hold_crons
+        conn = await asyncpg.connect(
+            host=self.project.target_host, port=self.project.target_port,
+            database=self.project.target_db, user=self.superuser,
+            password=self.superpass, timeout=30)
+        try:
+            held = await hold_crons(conn)
+        finally:
+            await conn.close()
+        if self.progress:
+            self.progress.add_step(f"Crons: {held['switched_off']} switched off - "
+                                   "Activate crons when the migration is done", "complete")
+        return held
+
     async def create_legacy_id_columns(
         self, percent_start: int = 70, percent_end: int = 100, finish: bool = True
     ) -> None:

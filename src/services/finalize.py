@@ -225,4 +225,10 @@ async def run_finalize(project, source_db, target_db, dry_run: bool = False,
         out["rows_removed"] += (sum(rep["removed_model_gone"].values())
                                 + sum(rep["removed_record_missing"].values()))
         out["tables"].append(rep)
+    if not dry_run:  # crons stay off until "Activate crons" - see services/crons.py
+        from src.services.crons import hold_crons
+        try:
+            out["crons"] = await hold_crons(target_db, source_db)
+        except Exception as e:  # noqa: BLE001
+            out["errors"].append(f"ir_cron: could not switch the crons off: {e}")
     return out

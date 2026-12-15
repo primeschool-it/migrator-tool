@@ -256,6 +256,27 @@
                 </div>
             </div>
         </div>
+
+        <!-- 6: Crons - off during the migration, on when the operator says so -->
+        <div id="stage-crons" class="mt-6">
+            <div class="flex items-start gap-4">
+                <div class="stage-number w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold flex-shrink-0">6</div>
+                <div class="flex-1">
+                    <h3 class="font-semibold text-slate-900">Crons (scheduled actions)</h3>
+                    <p class="text-slate-600 text-sm">
+                        Every cron in the target is switched off from Create / Recreate target on, so no
+                        job runs on half-migrated data. Activate crons turns each one back on as the
+                        source had it (the template's state for crons only the template has); one that
+                        was off there stays off.
+                    </p>
+                    <div id="crons-state" class="text-xs text-slate-500 mt-1"></div>
+                    <div class="flex gap-2 mt-3">
+                        <button onclick="activateCrons(this)" class="px-3 py-1.5 bg-green-600 text-white text-sm rounded hover:bg-green-700 disabled:opacity-50">Activate crons</button>
+                    </div>
+                    <div id="crons-status" class="hidden mt-3 text-sm"></div>
+                </div>
+            </div>
+        </div>
     </div>
 
     <!-- Database Cards -->
@@ -339,6 +360,7 @@
 <script>
 // Load status on page load
 document.addEventListener('DOMContentLoaded', loadProjectStatus);
+document.addEventListener('DOMContentLoaded', loadCrons);
 
 async function loadProjectStatus() {
     await Promise.all([loadMapCounts(), loadStages(), loadCycleLog()]);
@@ -350,7 +372,7 @@ async function loadProjectStatus() {
 }
 
 const STEP_LABEL = e => ({stage: `Stage ${e.stage}`, finalize: 'Finalize', map: 'Map tables',
-                          full: 'Full run', filestore: 'Files'}[e.kind] || e.kind) + (e.dry_run ? ' (dry run)' : '');
+                          full: 'Full run', filestore: 'Files', crons: 'Crons'}[e.kind] || e.kind) + (e.dry_run ? ' (dry run)' : '');
 
 // Since the last Recreate target. A step that went well is one line; a step with
 // problems opens to them (services/cycle_report.py decides what is a problem).
@@ -871,6 +893,39 @@ async function runFilestore(dryRun, btn, operationId = null) {
             <span class="font-mono">${(d.not_in_source_sample || []).slice(0, 5).map(escapeHtml).join(', ')}</span></div>`;
     }
     setTimeout(() => { loadStages(); loadCycleLog(); }, 300);
+}
+
+async function loadCrons() {
+    const el = document.getElementById('crons-state');
+    try {
+        const r = await (await fetch('/api/workflow/projects/{{ project.id }}/crons')).json();
+        el.textContent = !r.success ? '' : (r.held
+            ? `${r.held} cron(s) held; ${r.to_activate} to turn on; ${r.active_now} active now`
+            : `${r.active_now} active now - none held (target created before this feature)`);
+    } catch (e) { el.textContent = ''; }
+}
+
+async function activateCrons(btn) {
+    const ok = await uiConfirm({
+        title: 'Activate crons?',
+        message: 'Scheduled jobs will start running on the TARGET.',
+        detail: 'Each cron gets the on/off state the source had (the template\'s for crons only '
+              + 'the template has). Do this when the migration is done and checked. A next run '
+              + 'date in the past is moved to now, so each job runs once, not every missed run.',
+        confirmLabel: 'Activate',
+        tone: 'warning',
+    });
+    if (!ok) return;
+    btn.disabled = true;
+    const status = document.getElementById('crons-status');
+    status.className = 'mt-3 text-sm text-slate-600';
+    status.textContent = 'Activating...';
+    const r = await (await fetch('/api/workflow/projects/{{ project.id }}/crons/activate',
+                                 {method: 'POST'})).json();
+    btn.disabled = false;
+    status.className = 'mt-3 text-sm ' + (r.success ? 'text-green-700' : 'text-red-700');
+    status.textContent = r.success ? r.summary : r.error;
+    loadCrons(); loadCycleLog();
 }
 
 async function runFinalize(dryRun, btn) {

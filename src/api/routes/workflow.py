@@ -502,6 +502,51 @@ async def filestore_step(
     )
 
 
+async def _target_db(db, project_id):
+    result = await db.execute(select(Project).where(Project.id == project_id))
+    project = result.scalar_one_or_none()
+    if not project:
+        return None
+    return DatabaseService(
+        f"postgresql://{project.target_user}:{project.target_password}"
+        f"@{project.target_host}:{project.target_port}/{project.target_db}")
+
+
+@router.get("/projects/{project_id}/crons")
+async def crons_state(project_id: int, db: AsyncSession = Depends(get_db)):
+    """How many crons are held off, and how many Activate crons would turn on."""
+    from src.services.crons import cron_status
+    target_db = await _target_db(db, project_id)
+    if target_db is None:
+        return {"success": False, "error": "Project not found"}
+    try:
+        await target_db.connect()
+        return {"success": True, **await cron_status(target_db)}
+    except Exception as e:  # noqa: BLE001
+        return {"success": False, "error": str(e)}
+    finally:
+        await target_db.disconnect()
+
+
+@router.post("/projects/{project_id}/crons/activate")
+async def crons_activate(project_id: int, db: AsyncSession = Depends(get_db)):
+    """Turn the crons back on as the source / template had them (services/crons.py)."""
+    from src.services.crons import activate_crons, summary
+    target_db = await _target_db(db, project_id)
+    if target_db is None:
+        return {"success": False, "error": "Project not found"}
+    try:
+        await target_db.connect()
+        out = await activate_crons(target_db)
+        text = summary("activate", out)
+        await _record(WorkflowService(db), project_id, "crons", None, False, True, text)
+        return {"success": True, **out, "summary": text}
+    except Exception as e:  # noqa: BLE001
+        return {"success": False, "error": str(e)}
+    finally:
+        await target_db.disconnect()
+
+
 @router.post("/projects/{project_id}/full-run")
 async def full_run_step(
     project_id: int,

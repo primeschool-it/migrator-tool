@@ -54,7 +54,9 @@ def test_finalize_then_done():
     assert _state(log)["next"]["key"] == "finalize"
     after_fin = log + [run(None, False, kind="finalize")]
     assert _state(after_fin)["next"]["key"] == "filestore"
-    assert _state(after_fin + [run(None, False, kind="filestore")])["next"]["key"] == "done"
+    after_files = after_fin + [run(None, False, kind="filestore")]
+    assert _state(after_files)["next"]["key"] == "crons"
+    assert _state(after_files + [run(None, False, kind="crons")])["next"]["key"] == "done"
 
 
 # --- Map tables is not "done" when the databases have tables the mappings do not know --

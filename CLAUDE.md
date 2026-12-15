@@ -317,6 +317,8 @@ A migrated table with no column mapped is skipped (`table_migrator.NO_COLUMNS`) 
 "check" in the cycle log - not failed. Built-in library defaults apply only to columns the target has.
 Files step (`services/filestore.py`): rsync of the attachments' files the target uses, source
 folder (local/SSH) -> target folder; manual only (Copy files button), Full run never copies. Edit project -> Filestore.
+Crons (`services/crons.py`): all off from Create target / every stage / Finalize, intended state in
+the target's `x_migrator_cron_hold`; step 6 "Activate crons" restores it (source wins, else template).
 Full run (`services/full_run.py`, button on the project page): Recreate -> Map tables -> stages
 1-3 + Finalize in ONE transaction, kept only if no table failed; the one-by-one buttons stay.
 Progress banner (`services/progress.py`): Map tables is done only when pressed since the last

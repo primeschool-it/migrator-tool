@@ -44,6 +44,7 @@ async def prepare_database(
             await prep.recreate_from_template()
             await prep.setup_foreign_key_cascade()
             await prep.create_legacy_id_columns()
+            await prep.hold_crons()  # the template's crons are off from the start
             
             progress.set_status("complete", "Database prepared successfully")
             

@@ -139,6 +139,7 @@ def prepare(
                 
                 progress.update(task, description="Creating legacy columns...")
                 await prep.create_legacy_id_columns()
+                await prep.hold_crons()  # crons off until "Activate crons"
             
             console.print(f"[green]✓[/green] Database prepared for {project.target_db}")
     

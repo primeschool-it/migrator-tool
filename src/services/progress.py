@@ -108,6 +108,12 @@ def progress_state(*, target_created: bool, tables_mapped: int, unclassified: in
         "Files: the last copy had errors - check them and copy again."
         if run and not run.get("ok") else None, run, _last(run_log, "filestore", None, True))
 
+    # Crons: off during the migration, turned on by the operator (step 6) - last.
+    run = _last(run_log, "crons", None, False)
+    add("crons", "Crons", bool(run and run.get("ok")),
+        "Activate crons (step 6) when the migration is checked - they are off until then.",
+        None, run, None)
+
     if nxt is None:
         nxt = {"key": "done", "text": "All steps done - check the result in the target Odoo."}
     return {"steps": steps, "next": nxt}
