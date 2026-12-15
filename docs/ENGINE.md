@@ -236,7 +236,8 @@ INSERT (`coerce_row` per column made wide tables 24-100x slower to prepare).
 
 ## Files - the filestore (2026-12-14)
 
-`services/filestore.py`, step 5 on the project page and the end of a kept Full run. Attachment
+`services/filestore.py`, step 5 on the project page - manual only (the button; Full run does
+not copy files, by choice: the operator decides when). Attachment
 contents are files under `<data_dir>/filestore/<db name>/`, named by content checksum
 (`store_fname`), so migrated rows already name the right file; the target folder only needs
 the files. rsync (`--ignore-existing --files-from=-`) copies what the target database references

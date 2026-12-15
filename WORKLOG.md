@@ -11,6 +11,14 @@ right database with no manual step.
 
 ---
 
+## 2026-12-15 — Files: manual only, Full run no longer copies
+
+- **ask (user):** keep the filestore button to copy manually.
+- **fix:** the Full run hook that ran `sync_filestore` after a kept run is removed; files are
+  copied only by step 5's Check / Copy files buttons. The banner's "Files" step still shows
+  until a copy has run.
+- **test:** `tests/test_filestore.py::test_full_run_does_not_copy_files`.
+
 ## 2026-12-14 — Files: Stop button, one copy at a time
 
 - **symptom (user):** "copy is running but no way to interrupt?"

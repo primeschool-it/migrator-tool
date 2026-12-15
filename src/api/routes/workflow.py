@@ -566,24 +566,6 @@ async def full_run_step(
                 summary = ("Full run kept: " + "; ".join(s["summary"] for s in report["stages"])
                            + (f"; Finalize: {fin['rows_translated']} link(s) translated"
                               if fin else ""))
-                # Files last, only for a kept run: not part of the database transaction
-                # (a copied file is harmless - Odoo ignores files nothing points at).
-                from src.services.filestore import FilestoreError, configured, sync_filestore
-                if configured(proj):
-                    progress.add_step("Full run - copying the attachments' files", "running")
-                    try:
-                        frep = await sync_filestore(proj, target_db, progress=progress)
-                        fout = frep.to_dict()
-                        report["filestore"] = fout
-                        await _record(service, project_id, "filestore", None, False,
-                                      not frep.errors, frep.summary(), None,
-                                      filestore_problems(fout))
-                        summary += "; " + frep.summary()
-                    except FilestoreError as e:
-                        report["filestore"] = {"errors": [str(e)], "summary": f"Filestore: {e}"}
-                        await _record(service, project_id, "filestore", None, False, False,
-                                      f"Filestore: {e}")
-                        summary += f"; Filestore NOT copied: {e}"
             else:
                 summary = (f"Full run rolled back - {len(report['failed'])} table(s) failed, "
                            "nothing was kept; the target is the clean template copy")

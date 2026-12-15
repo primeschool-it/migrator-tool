@@ -105,3 +105,12 @@ def test_a_finished_operation_cannot_be_stopped():
     t = ProgressTracker(operation_id="x", cancellable=True, status="complete")
     assert t.request_cancel() is False
     assert ProgressTracker(operation_id="y", status="running").request_cancel() is False  # not cancellable
+
+
+def test_full_run_does_not_copy_files():
+    """Files are copied by the button only (user's choice): Full run never calls the copy."""
+    import inspect
+    from src.api.routes import workflow
+    src = inspect.getsource(workflow)
+    assert src.count("sync_filestore(") == 1  # the Files step's own endpoint
+    assert "configured(proj)" not in src
