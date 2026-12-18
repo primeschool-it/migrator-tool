@@ -7,10 +7,13 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
 
 ## Open
 
-- [ ] **Version steps - knowledge, layer 2 (facts extractor).** Read the rename lists
-  (model/table/field/column/xmlid renames) of OpenUpgrade's per-module pre-migration scripts
-  as data, per step, into draft `src/knowledge/v<N>_to_v<N+1>/<module>.py` files. Branches
-  14.0+ keep scripts under `openupgrade_scripts/scripts/<module>/<version>/`.
+- [x] **Version steps - knowledge, layer 2 (facts extractor)** (2026-12-18):
+  `scripts/knowledge_from_openupgrade.py`, 10 -> 16 generated (~1,400 renames).
+- [ ] **Port OpenUpgrade procedures that matter for real data.** Each step report counts the
+  ones not ported for the installed modules (brindsoft: ~530 over 10 -> 16, many about data it
+  does not have). Order by what the client's data uses: payments 13->14, analytic 15->16,
+  mail 14->15, project, sale.
+- [ ] **Own analysis (diff of empty vN / vN+1 databases)** - knowledge where OpenUpgrade has none.
 - [x] **12 -> 13: invoices merged into account_move** (2026-12-18, draft knowledge,
   `src/knowledge/v12_to_v13/account.py`). Open in it: v10 layout categories -> section lines;
   ir_property 'account.invoice,ID' values; draft invoice lines have no debit/credit.

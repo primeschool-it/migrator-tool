@@ -61,6 +61,9 @@ class Knowledge:
     procedure: Optional[Callable[..., Awaitable[None]]] = None
     checks: List[Check] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)                # known gaps, decisions
+    # names of OpenUpgrade functions this (hand-written) knowledge covers - subtracted
+    # from the generated files' "not ported" lists (services/version_steps.py: gaps)
+    ports: List[str] = field(default_factory=list)
 
 
 def major(version: str) -> int:

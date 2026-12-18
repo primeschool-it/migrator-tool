@@ -274,6 +274,14 @@ Knowledge per version **pair** (`transformations/v12_to_v16`, `v16_to_v20`) does
   all went through switches `source_db`/`source_version` to the staging copy, keeping
   `original_source_db`/`original_source_version`. A failed rerun switches back to the
   original. The client's source is only read. Then Create target, Map tables, stages as usual.
+- **Generated facts:** `scripts/knowledge_from_openupgrade.py <openupgrade dir> <N>` writes
+  `v<N-1>_to_v<N>/<module>__openupgrade.py` for every module OpenUpgrade has a script for:
+  the literal lists given to rename_models/tables/fields/columns/xmlids, read as data
+  (ast), never code. Renames to `old_*` / `*legacy*` are OpenUpgrade setting data aside for
+  its own procedure - left out. Every other function of the script is listed in `notes` as
+  "not ported"; a hand-written `<module>.py` that ports one says so in `ports`, and each step
+  report counts what is still not ported for the installed modules (`gaps`). Clones live in
+  /mnt/disk2/work/openupgrade/<branch> (sparse: migration scripts + apriori only).
 - **Model rename** rewrites every text column named model/res_model/relation/src_model/
   model_name/res_model_name, translations (`model,field`), and the model's/fields' xmlids.
 

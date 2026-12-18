@@ -11,6 +11,19 @@ right database with no manual step.
 
 ---
 
+## 2026-12-18 — Facts for every step 10 -> 16 generated from OpenUpgrade
+
+- **ask (user):** 14 -> 15 had nothing; do it.
+- **fix:** `scripts/knowledge_from_openupgrade.py` reads the rename lists of every OpenUpgrade
+  migration script as data and writes `<module>__openupgrade.py` per step; base.py (module
+  renames/merges) for 13->16 from apriori too. Notes list the script functions not ported;
+  `Knowledge.ports` marks what hand-written files cover; step reports count the rest.
+- **found on the way:** OpenUpgrade renames tables to `old_*` to set them aside for its own
+  SQL (account_invoice_payment_rel) - applied alone it undid our invoice merge's remap: such
+  renames are left out.
+- **real data (scratch copy of brindsoft 10 -> 16):** all steps pass their checks with ~1,400
+  facts applied; 529 procedures listed as not ported for its installed modules.
+
 ## 2026-12-18 — 12 -> 13 invoice merge, 13 -> 14 renames, 15 -> 16 display_type
 
 - **why:** an Odoo 10/12 source keeps invoices in account_invoice*; from 13 an invoice is its

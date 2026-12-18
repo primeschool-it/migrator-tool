@@ -40,6 +40,7 @@ KNOWLEDGE = Knowledge(
     status="draft",
     source="OpenUpgrade 16.0 account/16.0.1.2 pre-migration (spec only; SQL ours)",
     procedure=fill_display_type,
+    ports=["_account_move_fast_fill_display_type"],
     notes=[
         "lines Odoo had grouped (exclude_from_invoice_tab, not tax / payment term) become "
         "'product' as in OpenUpgrade: an invoice can then show them next to its own lines",

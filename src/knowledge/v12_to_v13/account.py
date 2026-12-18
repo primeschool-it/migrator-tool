@@ -335,6 +335,11 @@ KNOWLEDGE = Knowledge(
     status="draft",
     source="OpenUpgrade 13.0 account/13.0.1.1 (spec only; SQL ours)",
     procedure=merge_invoices,
+    ports=["add_helper_invoice_move_rel", "create_account_invoice_amount_tax_company_signed",
+           "create_account_move_new_columns", "fill_account_move_line", "migration_invoice_moves",
+           "fill_account_move_reversed_entry_id", "fill_account_move_type",
+           "_recompute_move_entries_totals", "fill_account_move_line_move_name",
+           "_empty_move_partner_field", "fill_account_move_commercial_partner_id"],
     checks=[
         Check("invoices per type: count / total",
               _per_type("account_invoice", "amount_total"),

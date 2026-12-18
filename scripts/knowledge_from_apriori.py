@@ -50,7 +50,8 @@ KNOWLEDGE = Knowledge(
 
 def main(branch_dir: str, major: int) -> None:
     branch = pathlib.Path(branch_dir)
-    found = list(branch.glob("**/openupgrade_records/lib/apriori.py"))
+    found = (list(branch.glob("openupgrade_scripts/apriori.py"))
+             or list(branch.glob("**/openupgrade_records/lib/apriori.py")))
     if not found:
         sys.exit(f"no apriori.py under {branch}")
     data = read_dicts(found[0])

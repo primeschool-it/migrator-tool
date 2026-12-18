@@ -35,6 +35,7 @@ class StepReport:
     applied: List[str] = field(default_factory=list)     # modules whose knowledge ran
     skipped: List[str] = field(default_factory=list)     # knowledge for modules not installed
     unknown: int = 0          # installed modules with no knowledge for this step
+    not_ported: Dict[str, List[str]] = field(default_factory=dict)  # OpenUpgrade procedures
     checks: List[str] = field(default_factory=list)
     drafts: List[str] = field(default_factory=list)      # applied knowledge not yet verified
     error: Optional[str] = None
@@ -47,12 +48,33 @@ class StepReport:
             s += f" ({len(self.drafts)} draft)"
         if not self.applied:
             s = f"{self.step}: no knowledge yet"
+        n = sum(len(v) for v in self.not_ported.values())
+        if n:
+            s += f"; {n} OpenUpgrade procedure(s) not ported yet"
         if self.unknown:
             s += f"; {self.unknown} installed module(s) with no knowledge for this step"
         return s
 
     def to_dict(self) -> Dict[str, Any]:
         return {**self.__dict__, "summary": self.summary()}
+
+
+def gaps(knowledge: List[Knowledge], installed: set) -> Dict[str, List[str]]:
+    """{module: [OpenUpgrade procedures not ported yet]} for the installed modules of a
+    step - read from the generated files' notes, minus what hand-written files `ports`."""
+    import re
+    ported = {f for k in knowledge for f in k.ports}
+    out: Dict[str, List[str]] = {}
+    for k in knowledge:
+        if k.module != "base" and k.module not in installed:
+            continue
+        for n in k.notes:
+            m = re.search(r"not ported - (.*)", n)
+            if m and " uses " not in n:
+                todo = [f.strip() for f in m.group(1).split(",") if f.strip() not in ported]
+                if todo:
+                    out.setdefault(k.module, []).extend(todo)
+    return out
 
 
 def staging_name(project) -> str:
@@ -292,6 +314,7 @@ async def run_step(db, step: Pair, knowledge: List[Knowledge]) -> StepReport:
     todo = [k for k in knowledge if k.module == "base" or k.module in installed]
     rep.skipped = [k.module for k in knowledge if k not in todo]
     rep.unknown = len(installed - {k.module for k in knowledge})
+    rep.not_ported = gaps(knowledge, installed)
 
     checks = ALWAYS + [c for k in todo for c in k.checks]
     before = [await _measure(db, c.before_sql) for c in checks]
