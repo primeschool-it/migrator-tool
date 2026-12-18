@@ -15,6 +15,45 @@ from src.services.version_steps import add_columns, columns
 PLAN = "Default"
 
 
+async def fill_analytic_distribution(db, table: str, m2m_rel: str = None,
+                                     m2m_column: str = None,
+                                     account_column: str = "analytic_account_id") -> None:
+    """16.0 analytic.mixin: a line's analytic is one json {"<account id>": percent}.
+
+    From its analytic account (100) and its analytic tags that carry a distribution
+    (account_analytic_distribution: tag -> account, percentage); the same account from
+    both adds up. Lines already holding a distribution are left alone. Spec: openupgradelib
+    openupgrade_160.fill_analytic_distribution and the sale/purchase/hr_expense callers."""
+    have = await columns(db, table)
+    if not have:
+        return
+    await add_columns(db, table, [("analytic_distribution", "jsonb")])
+    parts = []
+    if account_column in have:
+        parts.append(f'SELECT t.id AS line_id, t."{account_column}" AS account_id, '
+                     f'100.0::float AS pct FROM "{table}" t WHERE t."{account_column}" IS NOT NULL')
+    rel = await columns(db, m2m_rel) if m2m_rel else set()
+    if (m2m_column in rel and await columns(db, "account_analytic_distribution")
+            and "active_analytic_distribution" in await columns(db, "account_analytic_tag")):
+        parts.append(f"""
+            SELECT r."{m2m_column}", d.account_id, d.percentage::float
+            FROM "{m2m_rel}" r
+            JOIN account_analytic_tag tag ON tag.id = r.account_analytic_tag_id
+            JOIN account_analytic_distribution d ON d.tag_id = tag.id
+            WHERE tag.active_analytic_distribution""")
+    if not parts:
+        return
+    await db.execute(f"""
+        WITH per_account AS (
+            SELECT line_id, account_id, sum(pct) AS pct
+            FROM ({" UNION ALL ".join(parts)}) x GROUP BY line_id, account_id),
+        per_line AS (
+            SELECT line_id, jsonb_object_agg(account_id::text, pct) AS dist
+            FROM per_account GROUP BY line_id)
+        UPDATE "{table}" t SET analytic_distribution = p.dist
+        FROM per_line p WHERE p.line_id = t.id AND t.analytic_distribution IS NULL""")
+
+
 async def plan_for_every_account(db) -> None:
     if not await columns(db, "account_analytic_account"):
         return

@@ -27,7 +27,8 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
 - [x] **15 -> 16: move line `display_type`** product/tax/payment_term (2026-12-18, draft).
 - [x] **15 -> 16: `account_type`** replaces user_type_id (+ include_initial_balance,
   internal_group) - 2026-12-18, draft; custom types by kind/group, not all off_balance.
-- [ ] **15 -> 16: analytic_distribution** (json) replaces analytic_account_id / tags.
+- [x] **15 -> 16: analytic_distribution** (json) from analytic account + tag distributions
+  (2026-12-18): move lines, reconcile model lines, sale / purchase lines, expenses.
 - [x] **Required v16 columns empty after Upgrade source** (2026-12-18): cron server action
   10->11, project name 11->12, sequence_code 12->13, payments 13->14, channel followers
   14->15, analytic plan + campaign title 15->16. A real 10 -> 16 db: Full run kept, Odoo 16

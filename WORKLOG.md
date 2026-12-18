@@ -11,6 +11,17 @@ right database with no manual step.
 
 ---
 
+## 2026-12-18 — 15 -> 16: analytic_distribution
+
+- **Symptom:** 160 journal items of a real v10 db had an analytic account; in v16 they had
+  none (v16 keeps it as json `analytic_distribution`).
+- **Fix:** `v15_to_v16/analytic.py fill_analytic_distribution` (account 100% + tags with an
+  active distribution, summed per account), called for account_move_line and
+  account_reconcile_model_line (account.py), sale_order_line, purchase_order_line,
+  hr_expense (new sale.py / purchase.py / hr_expense.py).
+- **Test:** test_analytic_distribution. Trial on a throwaway copy of the v10 db: every step
+  passes, 161 of 491 lines carry {"<account>": 100} - all that had an analytic account.
+
 ## 2026-12-18 — A real 10 -> 16 database runs end to end (Upgrade source -> Full run kept)
 
 Driven on a real v10 db until the Full run was kept and Odoo 16 itself agreed with v10.

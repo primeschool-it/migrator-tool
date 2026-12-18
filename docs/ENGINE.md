@@ -305,7 +305,9 @@ Knowledge per version **pair** (`transformations/v12_to_v16`, `v16_to_v20`) does
   entries; line currency; reconcile amounts per currency; is_reconciled/is_matched);
   14->15 mail (channel followers removed); 15->16 account (`account_type` - xmlid, else
   kind, else group - include_initial_balance, internal_group; `display_type`), analytic
-  (plan 'Default' for accounts without one), utm (title).
+  (plan 'Default' for accounts without one; `fill_analytic_distribution` - json from the
+  analytic account + tag distributions, used by account / sale / purchase / hr_expense),
+  utm (title).
 - **Model rename** rewrites every text column named model/res_model/relation/src_model/
   model_name/res_model_name, translations (`model,field`), and the model's/fields' xmlids.
 

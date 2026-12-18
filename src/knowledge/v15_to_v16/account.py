@@ -116,10 +116,17 @@ async def fill_display_type(db) -> None:
 
 
 async def upgrade_account(db) -> None:
+    from src.knowledge.v15_to_v16.analytic import fill_analytic_distribution
     # account_type first: display_type reads the old type, which stays in place.
     await fill_account_type(db, "account_account")
     await fill_account_type(db, "account_account_template")
     await fill_display_type(db)
+    await fill_analytic_distribution(db, "account_move_line",
+                                     "account_analytic_tag_account_move_line_rel",
+                                     "account_move_line_id")
+    await fill_analytic_distribution(db, "account_reconcile_model_line",
+                                     "account_reconcile_model_analytic_tag_rel",
+                                     "account_reconcile_model_line_id")
 
 
 KNOWLEDGE = Knowledge(
@@ -128,13 +135,12 @@ KNOWLEDGE = Knowledge(
     source="OpenUpgrade 16.0 account/16.0.1.2 pre-migration (spec only; SQL ours)",
     procedure=upgrade_account,
     ports=["_fill_account_account_type", "_fill_account_account_include_initial_balance",
-           "_account_move_fast_fill_display_type"],
+           "_account_move_fast_fill_display_type", "fill_analytic_distribution"],
     checks=[
         none_left("accounts without account_type", "account_account", "account_type IS NULL"),
     ],
     notes=[
         "lines Odoo had grouped (exclude_from_invoice_tab, not tax / payment term) become "
         "'product' as in OpenUpgrade: an invoice can then show them next to its own lines",
-        "v16 analytic_distribution (json) replaces analytic_account_id / tags - not done yet",
     ],
 )
