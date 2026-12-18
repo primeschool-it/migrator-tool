@@ -9,7 +9,11 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
 
 - [x] **Version steps - knowledge, layer 2 (facts extractor)** (2026-12-18):
   `scripts/knowledge_from_openupgrade.py`, 10 -> 16 generated (~1,400 renames).
-- [ ] **Port OpenUpgrade procedures that matter for real data.** Each step report counts the
+- [ ] **Recompute step in the target (Odoo itself):** after the copy, recompute the stored
+  computed fields of the migrated models with the target version's Odoo (odoo1x0_dev
+  container) - covers the ~half of OpenUpgrade's procedures that are only fast "fill"s.
+- [ ] **Port OpenUpgrade procedures that matter for real data.** Step reports now list them
+  (`relevance`: needed / skipped / unknown). Each step report counts the
   ones not ported for the installed modules (brindsoft: ~530 over 10 -> 16, many about data it
   does not have). Order by what the client's data uses: payments 13->14, analytic 15->16,
   mail 14->15, project, sale.

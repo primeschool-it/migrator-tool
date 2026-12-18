@@ -11,6 +11,17 @@ right database with no manual step.
 
 ---
 
+## 2026-12-18 — Which unported procedures matter for this client's data
+
+- **ask (user):** are we stuck with the knowledge? -> build a filter.
+- **fix:** `services/knowledge_relevance.py`, run inside each step (read-only, before any
+  change): tables each unported OpenUpgrade function drives, counted in the staging copy;
+  tables the project never copies (system/wizard/lookup) ignored. Step reports carry
+  `relevance` {needed, skipped, unknown}.
+- **result (brindsoft 10 -> 16):** 529 -> 274 needed (first try counted JOINs too: 319); of
+  those ~126 only fill stored computed fields -> plan one Odoo recompute step instead.
+- **test:** `tests/test_knowledge_relevance.py`.
+
 ## 2026-12-18 — Facts for every step 10 -> 16 generated from OpenUpgrade
 
 - **ask (user):** 14 -> 15 had nothing; do it.

@@ -282,6 +282,15 @@ Knowledge per version **pair** (`transformations/v12_to_v16`, `v16_to_v20`) does
   "not ported"; a hand-written `<module>.py` that ports one says so in `ports`, and each step
   report counts what is still not ported for the installed modules (`gaps`). Clones live in
   /mnt/disk2/work/openupgrade/<branch> (sparse: migration scripts + apriori only).
+- **What matters for this client** (`services/knowledge_relevance.py`): during each step,
+  before it changes anything, every OpenUpgrade function still not ported is read from the
+  clone; the tables it *drives* (after FROM / UPDATE, and model names - not JOINs, which are
+  lookups) are counted in the staging copy. needed = some driving table holds client rows;
+  skipped = all empty / Odoo furniture / never copied by the project (Map tables typed them
+  system/wizard/lookup - NOT "excluded": account_invoice is excluded yet feeds the merge);
+  unknown = no table readable. In the step report (`relevance`). Brindsoft 10 -> 16: 529 not
+  ported -> 274 needed, ~half of them only fill stored computed fields (to be covered by one
+  Odoo recompute step in the target rather than ported one by one).
 - **Model rename** rewrites every text column named model/res_model/relation/src_model/
   model_name/res_model_name, translations (`model,field`), and the model's/fields' xmlids.
 

@@ -36,6 +36,8 @@ class StepReport:
     skipped: List[str] = field(default_factory=list)     # knowledge for modules not installed
     unknown: int = 0          # installed modules with no knowledge for this step
     not_ported: Dict[str, List[str]] = field(default_factory=dict)  # OpenUpgrade procedures
+    # of those, which touch tables holding this client's rows (services/knowledge_relevance)
+    relevance: Dict[str, Any] = field(default_factory=dict)
     checks: List[str] = field(default_factory=list)
     drafts: List[str] = field(default_factory=list)      # applied knowledge not yet verified
     error: Optional[str] = None
@@ -51,6 +53,10 @@ class StepReport:
         n = sum(len(v) for v in self.not_ported.values())
         if n:
             s += f"; {n} OpenUpgrade procedure(s) not ported yet"
+            if self.relevance:
+                need = sum(len(v) for v in self.relevance.get("needed", {}).values())
+                s += (f" - {need} touch this data, {len(self.relevance.get('unknown', []))} "
+                      "to check by hand")
         if self.unknown:
             s += f"; {self.unknown} installed module(s) with no knowledge for this step"
         return s
@@ -301,7 +307,8 @@ async def _measure(db, sql: str):
 
 # --- running ----------------------------------------------------------------------------
 
-async def run_step(db, step: Pair, knowledge: List[Knowledge]) -> StepReport:
+async def run_step(db, step: Pair, knowledge: List[Knowledge],
+                   not_copied: Optional[set] = None) -> StepReport:
     """Apply one step through `db` (a transaction - the caller commits or rolls back)."""
     rep = StepReport(step=f"{step[0]} -> {step[1]}")
     for k in knowledge:  # base first: module renames decide what is installed
@@ -315,6 +322,13 @@ async def run_step(db, step: Pair, knowledge: List[Knowledge]) -> StepReport:
     rep.skipped = [k.module for k in knowledge if k not in todo]
     rep.unknown = len(installed - {k.module for k in knowledge})
     rep.not_ported = gaps(knowledge, installed)
+    if rep.not_ported:
+        try:  # read-only, before the step changes anything: the data has this version's shape
+            from src.services.knowledge_relevance import relevance
+            rep.relevance = await relevance(db, knowledge, installed, step[1],
+                                            not_copied=not_copied)
+        except Exception as e:  # noqa: BLE001 - a report, never a reason to stop
+            rep.relevance = {"error": str(e)[:300]}
 
     checks = ALWAYS + [c for k in todo for c in k.checks]
     before = [await _measure(db, c.before_sql) for c in checks]
@@ -337,7 +351,8 @@ async def run_step(db, step: Pair, knowledge: List[Knowledge]) -> StepReport:
 
 
 async def upgrade(db, target_version: str, say: Optional[Callable[[str], None]] = None,
-                  knowledge: Callable[[Pair], List[Knowledge]] = knowledge_for) -> List[StepReport]:
+                  knowledge: Callable[[Pair], List[Knowledge]] = knowledge_for,
+                  not_copied: Optional[set] = None) -> List[StepReport]:
     """Apply every step from the data's version to `target_version`, each in its own
     transaction. `db` is a DatabaseService on the STAGING database. Stops at a failing
     step (undone); the steps before it stay applied and are not repeated next time."""
@@ -350,7 +365,7 @@ async def upgrade(db, target_version: str, say: Optional[Callable[[str], None]] 
             say(f"Version step {step[0]} -> {step[1]}...")
         try:
             async with db.atomic() as tx:
-                rep = await run_step(tx, step, knowledge(step))
+                rep = await run_step(tx, step, knowledge(step), not_copied)
         except Exception as e:  # noqa: BLE001 - the step is rolled back; say why and stop
             rep = StepReport(step=f"{step[0]} -> {step[1]}", error=str(e)[:500])
             reports.append(rep)
@@ -362,6 +377,20 @@ async def upgrade(db, target_version: str, say: Optional[Callable[[str], None]] 
 
 
 # --- the project step: "Upgrade source" -------------------------------------------------
+
+async def not_copied_tables(project) -> set:
+    """Tables Map tables typed system / wizard / lookup for this project (both names)."""
+    from sqlalchemy import select
+
+    from src.db.session import AsyncSessionLocal
+    from src.models.mapping import TableMapping
+    async with AsyncSessionLocal() as s:
+        rows = (await s.execute(
+            select(TableMapping.source_table, TableMapping.target_table)
+            .where(TableMapping.project_id == project.id,
+                   TableMapping.table_type.in_(("system", "wizard", "lookup"))))).all()
+    return {t for r in rows for t in r if t}
+
 
 async def upgrade_source(project, say=None) -> Dict[str, Any]:
     """Copy the client's source to the staging db (again, from the original, every time),
@@ -402,7 +431,8 @@ async def upgrade_source(project, say=None) -> Dict[str, Any]:
         f"@{project.source_host}:{project.source_port}/{staging}")
     await db.connect()
     try:
-        reports = await upgrade(db, project.target_version, say=say)
+        reports = await upgrade(db, project.target_version, say=say,
+                                not_copied=await not_copied_tables(project))
         reached = await data_version(db)
     finally:
         await db.disconnect()
