@@ -11,6 +11,22 @@ right database with no manual step.
 
 ---
 
+## 2026-12-18 — 12 -> 13 invoice merge, 13 -> 14 renames, 15 -> 16 display_type
+
+- **why:** an Odoo 10/12 source keeps invoices in account_invoice*; from 13 an invoice is its
+  account_move. Without this, brindsoft's 147 invoices would not reach v16.
+- **fix:** `src/knowledge/v12_to_v13/account.py` (our SQL, OpenUpgrade 13.0 as spec; reads only
+  columns the db has - v10 lacks several v12 ones), `v13_to_v14/account.py` (renames from
+  OpenUpgrade 14.0), `v15_to_v16/account.py` (display_type). Runner: merged modules' id
+  references (ir_model_constraint...) move to the module they merged into; `merge_records`
+  moves "model + number" references; `add_columns`, `columns` helpers.
+- **real data (scratch copy of brindsoft, 10 -> 16):** every step passes its checks; 147
+  invoices, totals and open amounts per type, 252 invoice lines, journal debit/credit
+  unchanged; every invoice's lines add up to its untaxed amount; 46 payment links, 516
+  messages moved. First trial found: identical invoice lines all matched one move line ->
+  now paired one to one in order (strict with description, strict, loose).
+- **test:** `tests/test_invoice_merge.py`.
+
 ## 2026-12-18 — Version steps: the source upgraded one version at a time (framework)
 
 - **ask (user):** migrate a real Odoo 10 database to 16; knowledge applied step by step

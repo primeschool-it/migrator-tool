@@ -113,6 +113,21 @@ async def rename_module(db, old: str, new: str, merge: bool = False) -> None:
         await db.execute("DELETE FROM ir_module_module_dependency WHERE module_id IN "
                          "(SELECT id FROM ir_module_module WHERE name = $1)", old)
         if exists:
+            # rows pointing at the old module by id (constraints, relations...) move to
+            # the module it merged into before the old one goes
+            refs = await db.fetch(
+                "SELECT c.conrelid::regclass::text AS tbl, a.attname AS col "
+                "FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid "
+                " AND a.attnum = c.conkey[1] "
+                "WHERE c.contype = 'f' AND c.confrelid = 'ir_module_module'::regclass")
+            for r in refs:
+                if r["tbl"] == "ir_module_module_dependency":
+                    continue  # the old module's own dependencies were dropped above
+                await db.execute(
+                    f'UPDATE {r["tbl"]} SET "{r["col"]}" = '
+                    "(SELECT id FROM ir_module_module WHERE name = $2) "
+                    f'WHERE "{r["col"]}" = (SELECT id FROM ir_module_module WHERE name = $1)',
+                    old, new)
             await db.execute("DELETE FROM ir_module_module WHERE name = $1", old)
         else:  # merged into a module this database did not have: it is installed now
             await db.execute("UPDATE ir_module_module SET name = $2 WHERE name = $1", old, new)
@@ -175,6 +190,43 @@ async def rename_xmlid(db, old: str, new: str) -> None:
         return  # already there (run again, or the target name exists): keep it
     await db.execute("UPDATE ir_model_data SET module = $3, name = $4 "
                      "WHERE module = $1 AND name = $2", om, on, nm, nn)
+
+
+async def columns(db, table: str) -> set:
+    return {r["column_name"] for r in await db.fetch(
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' "
+        "AND table_name = $1", table)}
+
+
+async def add_columns(db, table: str, cols) -> None:
+    """[(name, sql type)] - added when missing (a procedure's new v<N+1> columns)."""
+    have = await columns(db, table)
+    for name, typ in cols:
+        if name not in have:
+            await db.execute(f'ALTER TABLE "{table}" ADD COLUMN "{name}" {typ}')
+
+
+async def merge_records(db, old_model: str, new_model: str, id_map_sql: str) -> None:
+    """Records of `old_model` became records of `new_model` (an invoice is now its move).
+
+    `id_map_sql` selects (old_id, new_id). Every "model + number" reference follows:
+    attachments, messages, followers, activities, xmlids... (any table with a model-name
+    column and an integer res_id)."""
+    await db.execute("DROP TABLE IF EXISTS x_migrator_id_map")
+    await db.execute(f"CREATE TEMP TABLE x_migrator_id_map AS {id_map_sql}")
+    refs = await db.fetch(
+        "SELECT m.table_name, m.column_name FROM information_schema.columns m "
+        "JOIN information_schema.columns r ON r.table_name = m.table_name "
+        " AND r.table_schema = m.table_schema AND r.column_name = 'res_id' "
+        " AND r.data_type IN ('integer', 'bigint') "
+        "WHERE m.table_schema = 'public' AND m.column_name = ANY($1::text[]) "
+        "AND m.data_type IN ('character varying', 'text')", list(MODEL_NAME_COLUMNS))
+    for r in refs:
+        t, c = r["table_name"], r["column_name"]
+        await db.execute(
+            f'UPDATE "{t}" x SET "{c}" = $2, res_id = m.new_id FROM x_migrator_id_map m '
+            f'WHERE x."{c}" = $1 AND x.res_id = m.old_id', old_model, new_model)
+    await db.execute("DROP TABLE x_migrator_id_map")
 
 
 async def map_values(db, table: str, column: str, values: Dict[str, str]) -> None:

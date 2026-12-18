@@ -11,14 +11,14 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
   (model/table/field/column/xmlid renames) of OpenUpgrade's per-module pre-migration scripts
   as data, per step, into draft `src/knowledge/v<N>_to_v<N+1>/<module>.py` files. Branches
   14.0+ keep scripts under `openupgrade_scripts/scripts/<module>/<version>/`.
-- [ ] **12 -> 13: invoices merged into account_move** (OpenUpgrade 13.0 account
-  post-migration `migration_invoice_moves` as spec): invoice fields onto their move, invoice
-  lines matched to move lines (strict, then relaxed), draft/cancelled invoices get a move, taxes,
-  analytic tags, invoice<->payment links. Checks: invoice count by type/state, totals.
+- [x] **12 -> 13: invoices merged into account_move** (2026-12-18, draft knowledge,
+  `src/knowledge/v12_to_v13/account.py`). Open in it: v10 layout categories -> section lines;
+  ir_property 'account.invoice,ID' values; draft invoice lines have no debit/credit.
 - [ ] **13 -> 14: payments become journal entries**, `type` -> `move_type`,
   `invoice_payment_state` -> `payment_state` (OpenUpgrade 14.0 account).
-- [ ] **15 -> 16: move line `display_type`** product/tax/payment_term (no
-  `exclude_from_invoice_tab`).
+- [x] **15 -> 16: move line `display_type`** product/tax/payment_term (2026-12-18, draft).
+- [ ] **15 -> 16: analytic_distribution** (json) replaces analytic_account_id / tags;
+  **account_type** replaces user_type_id.
 - [ ] **base_automation 10 -> 11:** each rule needs its delegated ir.actions.server.
 
 - [ ] **b) Payment term lines, 16 -> 20 conversion** (`account_payment_term_line`). v16 `value =
