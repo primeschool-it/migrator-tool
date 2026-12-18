@@ -322,6 +322,8 @@ the target's `x_migrator_cron_hold`; step 6 "Activate crons" restores it (source
 Version steps (`src/knowledge/v<N>_to_v<N+1>/`, `services/version_steps.py`, ENGINE "Version steps"):
 step 0 "Upgrade source" = staging copy `migrator_staging_p<id>` brought up one version at a time,
 then the project reads it. Knowledge per step+module, OpenUpgrade as spec only (AGPL) - our SQL.
+Ported by hand so far: ENGINE "Hand-written ports". A real 10 -> 16 db still needs (TODO.md):
+13->14 payments move_id, analytic plan_id/distribution, project name, cron server action.
 Defaults: Map tables fills them; Odoo itself answers first via `odoo shell` in container
 odoo<major>0_dev (services/odoo_shell.py) - XML-RPC is blocked per model by OCA rpc_helper here.
 Odoo source clones per branch: /mnt/disk2/work/odoo/<version>; OpenUpgrade: /mnt/disk2/work/openupgrade.

@@ -14,7 +14,7 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
   container) - covers the ~half of OpenUpgrade's procedures that are only fast "fill"s.
 - [ ] **Port OpenUpgrade procedures that matter for real data.** Step reports now list them
   (`relevance`: needed / skipped / unknown). Each step report counts the
-  ones not ported for the installed modules (brindsoft: ~530 over 10 -> 16, many about data it
+  ones not ported for the installed modules (a real 10 -> 16 db: ~530 over 10 -> 16, many about data it
   does not have). Order by what the client's data uses: payments 13->14, analytic 15->16,
   mail 14->15, project, sale.
 - [ ] **Own analysis (diff of empty vN / vN+1 databases)** - knowledge where OpenUpgrade has none.
@@ -24,8 +24,14 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
 - [ ] **13 -> 14: payments become journal entries**, `type` -> `move_type`,
   `invoice_payment_state` -> `payment_state` (OpenUpgrade 14.0 account).
 - [x] **15 -> 16: move line `display_type`** product/tax/payment_term (2026-12-18, draft).
+- [x] **15 -> 16: `account_type`** replaces user_type_id (+ include_initial_balance,
+  internal_group) - 2026-12-18, draft; custom types by kind/group, not all off_balance.
 - [ ] **15 -> 16: analytic_distribution** (json) replaces analytic_account_id / tags;
-  **account_type** replaces user_type_id.
+  analytic `plan_id` (required).
+- [ ] **Required v16 columns still empty after Upgrade source** (seen on a 10 -> 16 project):
+  account_payment.move_id (13 -> 14), project_project.name (v10: on the analytic account),
+  ir_cron.ir_actions_server_id (10 -> 11), stock_picking_type.sequence_code,
+  utm_campaign.title, account_analytic_account.plan_id.
 - [ ] **base_automation 10 -> 11:** each rule needs its delegated ir.actions.server.
 
 - [ ] **b) Payment term lines, 16 -> 20 conversion** (`account_payment_term_line`). v16 `value =

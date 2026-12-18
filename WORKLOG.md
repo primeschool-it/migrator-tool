@@ -11,6 +11,21 @@ right database with no manual step.
 
 ---
 
+## 2026-12-18 — 15 -> 16: account_type from the old account types
+
+- **Symptom:** after Upgrade source 10 -> 16, Map tables still had `account_account.account_type`
+  (required in v16) with no value on 543 accounts - stage 2 would fail on NOT NULL.
+- **Cause:** v16 dropped `account_account_type`; the kind lives on the account. Our 15 -> 16
+  account knowledge did not fill it (only listed as "not ported").
+- **Fix:** `v15_to_v16/account.py fill_account_type` (account + template tables): by the old
+  type's xmlid (OpenUpgrade's table as spec), else by the type's `type` (receivable / payable /
+  liquidity), else its `internal_group`, else off_balance - whichever columns the data has
+  (data from v10 has no internal_group). Also include_initial_balance (old type) and
+  internal_group (from account_type). Check: no account without account_type.
+- **Test:** `tests/test_account_type_v16.py` (Odoo types, custom types, templates, v10-shaped
+  type table). Trial on a throwaway copy of a real v10 db: all steps 10 -> 16 pass, every
+  account typed as its old type said.
+
 ## 2026-12-18 — Defaults filled at Map tables, answered by Odoo itself
 
 - **symptom (user, project 6 stage 1):** res_company: null value in column
@@ -32,7 +47,7 @@ right database with no manual step.
   change): tables each unported OpenUpgrade function drives, counted in the staging copy;
   tables the project never copies (system/wizard/lookup) ignored. Step reports carry
   `relevance` {needed, skipped, unknown}.
-- **result (brindsoft 10 -> 16):** 529 -> 274 needed (first try counted JOINs too: 319); of
+- **result (a real 10 -> 16 db):** 529 -> 274 needed (first try counted JOINs too: 319); of
   those ~126 only fill stored computed fields -> plan one Odoo recompute step instead.
 - **test:** `tests/test_knowledge_relevance.py`.
 
@@ -46,19 +61,19 @@ right database with no manual step.
 - **found on the way:** OpenUpgrade renames tables to `old_*` to set them aside for its own
   SQL (account_invoice_payment_rel) - applied alone it undid our invoice merge's remap: such
   renames are left out.
-- **real data (scratch copy of brindsoft 10 -> 16):** all steps pass their checks with ~1,400
+- **real data (scratch copy of a real v10 db, 10 -> 16):** all steps pass their checks with ~1,400
   facts applied; 529 procedures listed as not ported for its installed modules.
 
 ## 2026-12-18 — 12 -> 13 invoice merge, 13 -> 14 renames, 15 -> 16 display_type
 
 - **why:** an Odoo 10/12 source keeps invoices in account_invoice*; from 13 an invoice is its
-  account_move. Without this, brindsoft's 147 invoices would not reach v16.
+  account_move. Without this, the 147 invoices of the real v10 db would not reach v16.
 - **fix:** `src/knowledge/v12_to_v13/account.py` (our SQL, OpenUpgrade 13.0 as spec; reads only
   columns the db has - v10 lacks several v12 ones), `v13_to_v14/account.py` (renames from
   OpenUpgrade 14.0), `v15_to_v16/account.py` (display_type). Runner: merged modules' id
   references (ir_model_constraint...) move to the module they merged into; `merge_records`
   moves "model + number" references; `add_columns`, `columns` helpers.
-- **real data (scratch copy of brindsoft, 10 -> 16):** every step passes its checks; 147
+- **real data (scratch copy of a real v10 db, 10 -> 16):** every step passes its checks; 147
   invoices, totals and open amounts per type, 252 invoice lines, journal debit/credit
   unchanged; every invoice's lines add up to its untaxed amount; 46 payment links, 516
   messages moved. First trial found: identical invoice lines all matched one move line ->

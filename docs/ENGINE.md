@@ -288,9 +288,14 @@ Knowledge per version **pair** (`transformations/v12_to_v16`, `v16_to_v20`) does
   lookups) are counted in the staging copy. needed = some driving table holds client rows;
   skipped = all empty / Odoo furniture / never copied by the project (Map tables typed them
   system/wizard/lookup - NOT "excluded": account_invoice is excluded yet feeds the merge);
-  unknown = no table readable. In the step report (`relevance`). Brindsoft 10 -> 16: 529 not
+  unknown = no table readable. In the step report (`relevance`). A real 10 -> 16 db: 529 not
   ported -> 274 needed, ~half of them only fill stored computed fields (to be covered by one
   Odoo recompute step in the target rather than ported one by one).
+- **Hand-written ports so far:** 10->11 base_automation; 11->12 product, stock, auth_signup;
+  12->13 account (invoices merged into their moves); 13->14 account (field renames);
+  15->16 account (`account_type` from the old type records - xmlid, else the type's kind,
+  else its group, reading only the columns the data has: v10 data has no internal_group -
+  plus include_initial_balance / internal_group; move line `display_type`).
 - **Model rename** rewrites every text column named model/res_model/relation/src_model/
   model_name/res_model_name, translations (`model,field`), and the model's/fields' xmlids.
 
@@ -327,7 +332,7 @@ Source reading (`source_defaults.py`) now also knows Odoo's everyday callables (
 company -> `ref:base.main_company`, user -> `ref:base.user_admin`, today/now -> `=today`/`=now`
 resolved at load, `x or 'UTC'` -> the literal) and reads the target version's clone in
 /mnt/disk2/work/odoo/<version> when the project's own path is not readable here.
-Brindsoft (project 6): 46 required columns without a value -> 9, all version knowledge.
+A real 10 -> 16 project: 46 required columns without a value -> 9, all version knowledge.
 
 
 A default may name a record by xmlid - `ref:base.user_admin` - resolved per target from its
