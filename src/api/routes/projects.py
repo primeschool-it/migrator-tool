@@ -12,6 +12,14 @@ from src.schemas.project import ProjectCreate, ProjectUpdate, ProjectResponse, P
 from src.services.database import ProjectDatabaseService
 from src.core.config import get_settings
 
+_PLAIN_COLUMN = __import__("re").compile(r"^[a-z_][a-z0-9_]*$")
+
+
+def stale_source_column(source_column, source_names) -> bool:
+    """A plain column name the source table no longer has (not an expression/path)."""
+    return bool(source_column) and bool(_PLAIN_COLUMN.match(source_column)) \
+        and source_column not in source_names
+
 router = APIRouter()
 settings = get_settings()
 
@@ -715,7 +723,8 @@ async def auto_map_tables(
         matched_mappings = result.scalars().all()
         
         columns_mapped = 0
-        
+        columns_dropped = 0
+
         for mapping in matched_mappings:
             if mapping.skip:
                 continue
@@ -738,6 +747,13 @@ async def auto_map_tables(
                     if col_map.target_column in source_names:
                         col_map.source_column = col_map.target_column
                         col_map.skip = False
+                    elif stale_source_column(col_map.source_column, source_names):
+                        # The source no longer has it (Upgrade source renamed it, or the
+                        # project now reads another database): reading it would fail the
+                        # whole table. A default the operator gave stays.
+                        col_map.source_column = None
+                        col_map.skip = not col_map.default_value
+                        columns_dropped += 1
                     # else: keep as-is (skip=True, no source)
                 
                 columns_mapped += 1
@@ -776,6 +792,7 @@ async def auto_map_tables(
             "tables_matched": tables_matched,
             "columns_mapped": columns_mapped,
             "rules_applied": rules_applied,
+            "stale_source_columns_dropped": columns_dropped,
         }
         
     except Exception as e:

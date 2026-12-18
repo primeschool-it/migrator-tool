@@ -1498,12 +1498,21 @@ async def fetch_defaults_for_project(
                 select(ColumnMapping).where(ColumnMapping.table_mapping_id == mapping.id)
             )
             cols = result.scalars().all()
+            for col in cols:
+                # 'False' was once stored for a selection's default=False (= no value);
+                # on anything but a boolean it is text that breaks checks. Cleared.
+                if col.default_value == "False" and (col.data_type or "") != "boolean":
+                    col.default_value = None
             if defaults:
                 applied_here = 0
                 for col in cols:
+                    # A mapped column gets one too when the target requires it: the engine
+                    # uses a default only where the source value is empty, and an old
+                    # version often left a now-required column empty (v10 project stages
+                    # without legend_blocked, resources without calendar_id).
                     if (col.target_column in defaults
                             and not col.default_value
-                            and not col.source_column):
+                            and (not col.source_column or col.target_column in required)):
                         col.default_value = str(defaults[col.target_column])
                         applied_here += 1
                 if applied_here:

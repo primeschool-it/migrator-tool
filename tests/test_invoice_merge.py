@@ -25,6 +25,9 @@ V12 = """
     CREATE TABLE ir_attachment (id serial PRIMARY KEY, res_model text, res_id int);
     CREATE TABLE mail_message (id serial PRIMARY KEY, model text, res_id int, body text);
     CREATE TABLE res_company (id serial PRIMARY KEY, currency_id int);
+    -- as v10 stores it: rounding only, decimal_places is computed
+    CREATE TABLE res_currency (id serial PRIMARY KEY, rounding numeric);
+    INSERT INTO res_currency VALUES (1, 0.01);
     CREATE TABLE account_move (id serial PRIMARY KEY, name varchar NOT NULL, state varchar NOT NULL,
         journal_id int NOT NULL, date date NOT NULL, company_id int, partner_id int, ref varchar,
         narration text, currency_id int, create_uid int, create_date timestamp,
@@ -168,8 +171,13 @@ def test_draft_bill_gets_a_move_with_vendor_signs(r):
     assert m["amount_total"] == 30 and m["amount_total_signed"] == -30   # v13: vendor negative
     assert m["ref"] == "BILL-9"
     line = next(l for l in r["lines"] if l["x_migrator_invoice_line_id"] == 21)
-    assert line["move_id"] == m["id"] and line["debit"] == 0 and line["credit"] == 0
+    # a bill's own line is a debit; the payable line balances it (Odoo 13+ refuses an
+    # unbalanced entry, even a draft)
+    assert line["move_id"] == m["id"] and line["debit"] == 30 and line["credit"] == 0
     assert line["quantity"] == 3 and line["price_subtotal"] == 30
+    rest = [l for l in r["lines"] if l["move_id"] == m["id"] and l is not line]
+    assert [(l["account_id"], l["debit"], l["credit"], l["partner_id"]) for l in rest] == \
+        [(401, 0, 30, 8)]
 
 
 def test_plain_entry_is_entry_without_partner(r):

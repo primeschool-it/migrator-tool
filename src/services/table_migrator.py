@@ -288,6 +288,8 @@ async def migrate_mapped_table(
         # See src/services/natural_keys.py for which keys are safe to use.
         matching_columns = list(mapping.matching_columns or [])
         natural_note = None
+        null_equal = set()
+        null_only = set()
         # Version knowledge may say how this table's rows are recognised (v20
         # account_account: code per company in code_store). Operator criteria win.
         if not matching_columns:
@@ -325,16 +327,28 @@ async def migrate_mapped_table(
             )
             if chosen:
                 matching_columns = chosen[1]
+                from src.services.natural_keys import null_equal_columns
+                null_equal = await null_equal_columns(target_db, mapping.target_table,
+                                                      chosen[0])
                 natural_note = (
                     f"matched existing rows on {', '.join(chosen[1])} - the target's "
                     f"unique key {chosen[0]} (no criteria were set)"
                 )
             elif suggestions:
+                # A key with record ids the load cannot translate: used only for rows
+                # whose such ids are EMPTY (the same in both databases) - ir_filters'
+                # module filters (action_id, user_id empty) are recognised, a user's own
+                # filter with an action is never compared across numberings.
+                from src.services.natural_keys import null_equal_columns
                 name, cols = suggestions[0]
+                matching_columns = cols
+                null_equal = await null_equal_columns(target_db, mapping.target_table, name)
+                null_only = set(cols) & (
+                    await fk_columns(target_db, mapping.target_table) - translated)
                 natural_note = (
-                    f"no criteria set; the target's unique key {name} ({', '.join(cols)}) "
-                    "includes record ids, so it was not used automatically - set criteria "
-                    "if source rows duplicate the template's"
+                    f"matched existing rows on {', '.join(cols)} - the target's unique key "
+                    f"{name}, only where {', '.join(sorted(null_only))} is empty (record ids "
+                    "not translated here; no criteria were set)"
                 )
 
         stats = await MigrationService().migrate_table(
@@ -359,6 +373,8 @@ async def migrate_mapped_table(
             target_version=project.target_version,
             batch_size=project.batch_size or DEFAULT_BATCH_SIZE,
             on_progress=on_progress,
+            null_equal_columns=null_equal,
+            null_only_columns=null_only,
         )
         res.timings = dict(stats.timings)
 

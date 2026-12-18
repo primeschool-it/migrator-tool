@@ -288,9 +288,12 @@ ALWAYS: List[Check] = [
     Check("partners", "SELECT count(*) FROM res_partner"),
     Check("attachments", "SELECT count(*) FROM ir_attachment"),
     Check("messages", "SELECT count(*) FROM mail_message"),
+    # The books: items of POSTED entries. A draft or cancelled invoice gets amounts when
+    # it becomes an entry (12 -> 13) without touching the books.
     Check("journal items: debit, credit",
-          "SELECT round(coalesce(sum(debit), 0), 2)::text || ' / ' || "
-          "round(coalesce(sum(credit), 0), 2)::text FROM account_move_line"),
+          "SELECT round(coalesce(sum(l.debit), 0), 2)::text || ' / ' || "
+          "round(coalesce(sum(l.credit), 0), 2)::text FROM account_move_line l "
+          "JOIN account_move m ON m.id = l.move_id WHERE m.state = 'posted'"),
 ]
 
 
@@ -332,8 +335,12 @@ async def run_step(db, step: Pair, knowledge: List[Knowledge],
 
     checks = ALWAYS + [c for k in todo for c in k.checks]
     before = [await _measure(db, c.before_sql) for c in checks]
+    # Every rename of the step first, then the procedures - as OpenUpgrade's pre-migration
+    # renames come before its procedures. Per file, a hand-written <module>.py (sorted
+    # before <module>__openupgrade.py) ran before its own module's renames.
     for k in todo:
         await apply_facts(db, k)
+    for k in todo:
         if k.procedure is not None:
             await k.procedure(db)
         rep.applied.append(k.module)

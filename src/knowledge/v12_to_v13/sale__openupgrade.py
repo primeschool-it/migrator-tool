@@ -14,7 +14,6 @@ KNOWLEDGE = Knowledge(
     rename_models=[
     ],
     rename_tables=[
-        ('sale_order_line_invoice_rel', 'ou_sale_order_line_invoice_rel'),
     ],
     rename_fields=[
         ('product.attribute', 'type', 'display_type'),
@@ -28,6 +27,7 @@ KNOWLEDGE = Knowledge(
         ('sale.access_account_invoice_salesman', 'sale.access_account_move_salesman'),
     ],
     notes=[
+        "13.0.1.1/pre-migration.py: rename_tables ('sale_order_line_invoice_rel', 'ou_sale_order_line_invoice_rel') sets data aside for an OpenUpgrade procedure - not applied",
         '13.0.1.1/pre-migration.py: not ported - nullify_invoiced_target_when_not_used',
         '13.0.1.1/pre-migration.py: uses add_fields, copy_columns - not ported',
         '13.0.1.1/post-migration.py: not ported - update_account_move_team_partner_ids, update_account_move_utm_fields, update_sale_order_line_invoice_rel, update_product_attribute_custom_value, check_optional_products, fill_order_signed_date, fill_confirmation_date, check_sale_auto_done',

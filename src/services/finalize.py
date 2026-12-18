@@ -225,6 +225,11 @@ async def run_finalize(project, source_db, target_db, dry_run: bool = False,
         out["rows_removed"] += (sum(rep["removed_model_gone"].values())
                                 + sum(rep["removed_record_missing"].values()))
         out["tables"].append(rep)
+    from src.services.in_use import unarchive_in_use
+    try:
+        out["unarchived"] = await unarchive_in_use(target_db, dry_run)
+    except Exception as e:  # noqa: BLE001 - reported, Finalize carries on
+        out["errors"].append(f"unarchiving records in use: {e}")
     if not dry_run:  # crons stay off until "Activate crons" - see services/crons.py
         from src.services.crons import hold_crons
         try:

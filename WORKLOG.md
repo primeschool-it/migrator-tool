@@ -11,6 +11,53 @@ right database with no manual step.
 
 ---
 
+## 2026-12-18 — A real 10 -> 16 database runs end to end (Upgrade source -> Full run kept)
+
+Driven on a real v10 db until the Full run was kept and Odoo 16 itself agreed with v10.
+Each symptom below came from a run; each fix is in the tool, with a test.
+
+- **Required v16 columns empty** (stage 2/3 NOT NULL): ported from OpenUpgrade as spec -
+  cron -> server action (10->11 `base_crons.py`), project name/partner/company from its
+  analytic account (11->12), picking type sequence_code from the sequence prefix (12->13),
+  payments: move_id both ways, transfers, entries for moveless payments, statement lines
+  (v10 link on the entry), line currency + amount_currency, partial reconcile amounts per
+  currency, is_reconciled/is_matched (13->14), channel followers removed (14->15),
+  analytic plan 'Default' + campaign title (15->16). Tests: test_payments_v14,
+  test_required_fills.
+- **A step ran a module's procedure before its own renames** (`analytic.py` sorts before
+  `analytic__openupgrade.py`): a step now applies every rename first, then the procedures.
+- **Checks failed on databases without the table** (0 vs error): `none_left()` helper.
+- **`ou_sale_order_line_invoice_rel`**: OpenUpgrade sets the table aside under `ou_`; the
+  generator now treats `ou_` as set-aside (regenerated 12->13 sale).
+- **Stale column mapping** (`currency_id` mapped from when the project read the v10 db;
+  13->14 renamed it): auto-map drops a source column the source no longer has
+  (`stale_source_column`). Test: test_stale_source_column.
+- **Required column mapped from the source but empty there** (v10 legend_blocked,
+  resource calendar_id): Map tables now gives required mapped columns a default too - the
+  engine uses it only where the source value is empty.
+- **`display_type = 'False'`** (selection `default=False` read from source as text) broke
+  sale_order_line's check: False is no value except on a Boolean; stored 'False' on
+  non-boolean columns is cleared at Map tables. Test in test_source_defaults.
+- **ir_filters duplicate** (Odoo renamed the filter's xmlid in 13.0): unique keys may now be
+  expression indexes using COALESCE(col, const) / lower(col); COALESCE'd columns match empty
+  = empty (also across a plain index on the same columns); a key holding record ids the
+  load cannot translate is used only for rows where those ids are empty. Tests in
+  test_natural_keys.
+- **Finalize: permission denied on x_migrator_cron_hold** (made by the superuser at Create
+  target): the hold table now belongs to the owner of ir_cron. Test in test_crons.
+- **Odoo 16 crashed recomputing** (partial reconcile without amount_currency; draft invoice
+  without receivable line - unbalanced; tax lines of drafts without company currency):
+  13->14 fills the reconcile amounts; 12->13 builds draft/cancelled invoices' amounts and
+  their receivable/payable line in SQL (decimals from `rounding` when `decimal_places` is
+  not stored, as in v10). The books check now counts posted entries only.
+- **Archived currencies in use** (the client's USD/INR archived in the template):
+  Finalize unarchives rows of non-migrated tables that migrated rows point to
+  (`services/in_use.py`, never ir_* or migrated tables). Test: test_in_use.
+- **Result:** Full run kept; 147 invoices, 45 payments, 487 journal items, debit = credit
+  = v10's; in Odoo 16 (odoo shell, read-only): payment states 96 open / 26 paid / 19+1
+  bills / 1 draft / 4 cancelled as in v10, recomputed totals = stored, no unbalanced entry,
+  payment flags = Odoo's own compute, every model reads.
+
 ## 2026-12-18 — 15 -> 16: account_type from the old account types
 
 - **Symptom:** after Upgrade source 10 -> 16, Map tables still had `account_account.account_type`

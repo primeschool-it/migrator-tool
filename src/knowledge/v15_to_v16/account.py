@@ -17,7 +17,7 @@ Ours reads the account kind through account_account_type (v16's account_type doe
 exist yet at this step).
 """
 
-from src.knowledge import Check, Knowledge
+from src.knowledge import Knowledge, none_left
 from src.services.version_steps import add_columns, columns
 
 INVOICES = "('out_invoice', 'out_refund', 'in_invoice', 'in_refund', 'out_receipt', 'in_receipt')"
@@ -130,9 +130,7 @@ KNOWLEDGE = Knowledge(
     ports=["_fill_account_account_type", "_fill_account_account_include_initial_balance",
            "_account_move_fast_fill_display_type"],
     checks=[
-        Check("accounts without account_type",
-              "SELECT 0",
-              "SELECT count(*) FROM account_account WHERE account_type IS NULL"),
+        none_left("accounts without account_type", "account_account", "account_type IS NULL"),
     ],
     notes=[
         "lines Odoo had grouped (exclude_from_invoice_tab, not tax / payment term) become "

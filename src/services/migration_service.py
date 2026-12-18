@@ -118,8 +118,15 @@ def _n(x: int) -> str:
 DEFAULT_BATCH_SIZE = 10_000
 
 
-def _match_keys(values) -> List[tuple]:
-    """Comparable keys for one row's matching values; empty if any value is missing.
+NULL_KEY = "\x00null"
+
+
+def _match_keys(values, null_equal=(), null_only=()) -> List[tuple]:
+    """Comparable keys for one row's matching values; empty if any value is missing -
+    except at positions in `null_equal` (the key wraps that column in COALESCE, so two
+    empty values ARE the same key there: ir_filters' user_id / action_id).
+    At positions in `null_only` (a record id the load cannot translate) only an EMPTY
+    value can match - an empty id is the same in both databases, a filled one is not.
 
     Scalars compare as text, as before. A JSON *object* - a company-dependent column
     such as v18+ account_account.code_store = {"1": "101000", "2": "1010"} - is compared
@@ -128,8 +135,13 @@ def _match_keys(values) -> List[tuple]:
     other companies. Several JSON columns yield every combination.
     """
     parts = []
-    for v in values:
+    for i, v in enumerate(values):
+        if i in null_only and v is not None:
+            return []
         if v is None:
+            if i in null_equal or i in null_only:
+                parts.append([NULL_KEY])
+                continue
             return []
         obj = v
         if isinstance(v, str) and v[:1] == "{":
@@ -370,6 +382,8 @@ class MigrationService:
         matched_lines: Optional[str] = None,
         keep_source_ids: bool = True,
         on_progress=None,
+        null_equal_columns: Optional[set] = None,
+        null_only_columns: Optional[set] = None,
     ) -> MigrationStats:
         """
         Migrate data using dataframe approach.
@@ -745,14 +759,18 @@ class MigrationService:
         
         # Build reverse mapping: target_col -> source_col
         target_to_source = column_sources
-        
+        null_pos = {i for i, c in enumerate(matching_columns or [])
+                    if c in (null_equal_columns or ())}
+        only_pos = {i for i, c in enumerate(matching_columns or [])
+                    if c in (null_only_columns or ())}
+
         if matching_columns:
             # Build lookup from target records
             for row in target_rows:
                 try:
                     # One key per variant (JSON objects compare entry by entry);
                     # none when a match column is empty.
-                    for normalized_key in _match_keys([row.get(col) for col in matching_columns]):
+                    for normalized_key in _match_keys([row.get(col) for col in matching_columns], null_pos, only_pos):
                         # For tables with id, store the id. For M2M without id, store True to indicate existence
                         if has_id_column:
                             match_lookup[normalized_key] = row['id']
@@ -777,7 +795,7 @@ class MigrationService:
                     # Source values by target column; FKs already as target ids.
                     source_match_key = [_value(row, c) for c in matching_columns]
                     
-                    for normalized_key in _match_keys(source_match_key):
+                    for normalized_key in _match_keys(source_match_key, null_pos, only_pos):
                         target_id = match_lookup.get(normalized_key)
                         if target_id:
                             target_lookup[source_id] = target_id
@@ -856,7 +874,7 @@ class MigrationService:
             if not target_id and matching_columns and match_lookup:
                 try:
                     match_key = [_value(row, c) for c in matching_columns]
-                    hit = next((k for k in _match_keys(match_key) if k in match_lookup), None)
+                    hit = next((k for k in _match_keys(match_key, null_pos, only_pos) if k in match_lookup), None)
                 except Exception:  # noqa: BLE001 - an unmatchable row is simply new
                     hit = None
                 if hit is not None:

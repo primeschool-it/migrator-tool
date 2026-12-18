@@ -73,3 +73,28 @@ def test_payment_method_lines_match_on_journal_and_method():
     rule = next(r for r in DEFAULT_MATCHING_RULES
                 if r.matches_table("account_payment_method_line"))
     assert rule.columns == ["journal_id", "payment_method_id"]
+
+
+def test_expression_index_with_coalesce_and_lower_is_a_key():
+    """ir_filters: (model_id, COALESCE(user_id, -1), COALESCE(action_id, -1), lower(name))."""
+    from src.services.natural_keys import coalesced_columns, index_columns
+    d = ("CREATE UNIQUE INDEX ir_filters_name_model_uid_unique_action_index ON public.ir_filters "
+         "USING btree (model_id, COALESCE(user_id, '-1'::integer), "
+         "COALESCE(action_id, '-1'::integer), lower((name)::text))")
+    assert index_columns(d) == ["model_id", "user_id", "action_id", "name"]
+    assert coalesced_columns(d) == {"user_id", "action_id"}
+    assert index_columns("CREATE UNIQUE INDEX x ON public.t USING btree (md5(body))") is None
+
+
+def test_empty_values_match_only_where_the_key_coalesces():
+    from src.services.migration_service import _match_keys
+    assert _match_keys(["m", None, "n"]) == []
+    assert _match_keys(["m", None, "n"], {1}) == _match_keys(["m", None, "n"], {1}) != []
+
+
+def test_untranslated_id_matches_only_when_empty():
+    from src.services.migration_service import _match_keys
+    # action_id (position 2) is a record id the load cannot translate
+    assert _match_keys(["account.invoice.report", None, None, "By Salespersons"],
+                       {1, 2}, {2}) != []
+    assert _match_keys(["project.task", 1, 143, "Stage"], {1, 2}, {2}) == []

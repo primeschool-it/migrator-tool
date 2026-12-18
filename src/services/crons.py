@@ -32,6 +32,14 @@ async def hold_crons(target_db, source_db=None) -> Dict[str, Any]:
     await target_db.execute(
         f"CREATE TABLE IF NOT EXISTS {HOLD} (cron_id integer PRIMARY KEY, "
         "active boolean NOT NULL, origin text NOT NULL)")
+    # Create target makes it as the superuser; the stages and Finalize write to it as the
+    # project's database user. It belongs to whoever owns ir_cron, as Odoo's tables do.
+    owner = await target_db.fetchval(
+        "SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = 'ir_cron'")
+    mine = await target_db.fetchval(
+        "SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = $1", HOLD)
+    if owner and mine and owner != mine:
+        await target_db.execute(f'ALTER TABLE {HOLD} OWNER TO "{owner}"')
     has_legacy = bool(await target_db.fetchval(
         "SELECT count(*) FROM information_schema.columns WHERE table_name = 'ir_cron' "
         "AND column_name = 'x_legacy_id'"))

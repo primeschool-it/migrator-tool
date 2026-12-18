@@ -93,3 +93,33 @@ def test_activate_restores_exactly_and_moves_past_runs(result):
     assert result["past"] == 0                        # no catch-up of missed runs
     assert result["future_kept"].year == 2999
     assert result["activate_again"]["activated"] == 0
+
+
+def test_hold_table_belongs_to_the_owner_of_ir_cron():
+    """Create target holds the crons as the superuser; stages and Finalize write to the
+    hold table as the project's user - it must be theirs (permission denied otherwise)."""
+    from src.services.crons import HOLD, hold_crons
+    db_name, role = "migrator_it_cron_owner", "migrator_it_cron_owner_role"
+
+    async def scenario():
+        c = await _conn()
+        await c.execute(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)')
+        await c.execute(f'DROP ROLE IF EXISTS "{role}"')
+        await c.execute(f'CREATE ROLE "{role}"')
+        await c.execute(f'CREATE DATABASE "{db_name}"')
+        await c.close()
+        s = await _conn(db_name)
+        try:
+            await s.execute("CREATE TABLE ir_cron (id serial PRIMARY KEY, active boolean)")
+            await s.execute(f'ALTER TABLE ir_cron OWNER TO "{role}"')
+            await hold_crons(s)
+            return await s.fetchval(
+                "SELECT tableowner FROM pg_tables WHERE tablename = $1", HOLD)
+        finally:
+            await s.close()
+            c = await _conn()
+            await c.execute(f'DROP DATABASE IF EXISTS "{db_name}" WITH (FORCE)')
+            await c.execute(f'DROP ROLE IF EXISTS "{role}"')
+            await c.close()
+
+    assert _run(scenario()) == role

@@ -20,18 +20,23 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
 - [ ] **Own analysis (diff of empty vN / vN+1 databases)** - knowledge where OpenUpgrade has none.
 - [x] **12 -> 13: invoices merged into account_move** (2026-12-18, draft knowledge,
   `src/knowledge/v12_to_v13/account.py`). Open in it: v10 layout categories -> section lines;
-  ir_property 'account.invoice,ID' values; draft invoice lines have no debit/credit.
-- [ ] **13 -> 14: payments become journal entries**, `type` -> `move_type`,
-  `invoice_payment_state` -> `payment_state` (OpenUpgrade 14.0 account).
+  ir_property 'account.invoice,ID' values. Draft/cancelled invoices balanced (2026-12-18).
+- [x] **13 -> 14: payments become journal entries** (2026-12-18): move_id both ways,
+  transfers split, entries for payments without one, statement lines, line currency,
+  reconciliation amounts per currency, is_reconciled / is_matched.
 - [x] **15 -> 16: move line `display_type`** product/tax/payment_term (2026-12-18, draft).
 - [x] **15 -> 16: `account_type`** replaces user_type_id (+ include_initial_balance,
   internal_group) - 2026-12-18, draft; custom types by kind/group, not all off_balance.
-- [ ] **15 -> 16: analytic_distribution** (json) replaces analytic_account_id / tags;
-  analytic `plan_id` (required).
-- [ ] **Required v16 columns still empty after Upgrade source** (seen on a 10 -> 16 project):
-  account_payment.move_id (13 -> 14), project_project.name (v10: on the analytic account),
-  ir_cron.ir_actions_server_id (10 -> 11), stock_picking_type.sequence_code,
-  utm_campaign.title, account_analytic_account.plan_id.
+- [ ] **15 -> 16: analytic_distribution** (json) replaces analytic_account_id / tags.
+- [x] **Required v16 columns empty after Upgrade source** (2026-12-18): cron server action
+  10->11, project name 11->12, sequence_code 12->13, payments 13->14, channel followers
+  14->15, analytic plan + campaign title 15->16. A real 10 -> 16 db: Full run kept, Odoo 16
+  agrees with v10 on every invoice/payment state and amount.
+- [ ] **Bank statement lines without an entry** (13 -> 14, OpenUpgrade
+  fill_statement_lines_with_no_move): not ported - the 10 -> 16 db had no statement lines.
+- [ ] **Odoo check as a tool step**: what was run by hand on 2026-12-18 (odoo shell in the
+  target: recompute invoice totals / payment flags vs stored, balanced entries, read every
+  model) belongs after Finalize as a report.
 - [ ] **base_automation 10 -> 11:** each rule needs its delegated ir.actions.server.
 
 - [ ] **b) Payment term lines, 16 -> 20 conversion** (`account_payment_term_line`). v16 `value =

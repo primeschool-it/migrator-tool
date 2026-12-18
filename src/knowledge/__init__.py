@@ -42,6 +42,14 @@ class Check:
     after_sql: Optional[str] = None
 
 
+def none_left(label: str, table: str, condition: str) -> Check:
+    """A check that after the step no row of `table` matches `condition` (a required
+    column the step fills). Before: 0 when the table exists, nothing when it does not -
+    so a database without the table passes instead of comparing 0 with an error."""
+    return Check(label, f"SELECT 0 WHERE to_regclass('public.{table}') IS NOT NULL",
+                 f"SELECT count(*) FROM {table} WHERE {condition}")
+
+
 @dataclass
 class Knowledge:
     module: str

@@ -238,7 +238,8 @@ async def merge_invoices(db) -> None:
     # taxes of draft / cancelled invoices: lines with no amount, like their other lines
     await db.execute("""
         INSERT INTO account_move_line (move_id, company_id, journal_id, account_id, date,
-            date_maturity, exclude_from_invoice_tab, sequence, name, quantity, price_unit, currency_id,
+            date_maturity, exclude_from_invoice_tab, sequence, name, quantity, price_unit,
+            company_currency_id, currency_id,
             tax_line_id, analytic_account_id, partner_id, x_migrator_invoice_tax_id,
             parent_state, move_name, debit, credit, balance,
             create_uid, create_date, write_uid, write_date)
@@ -246,14 +247,23 @@ async def merge_invoices(db) -> None:
             coalesce(ai.date, ai.date_invoice, am.date),
             coalesce(ai.date_due, ai.date, ai.date_invoice, am.date), TRUE, ait.sequence,
             coalesce(ait.name, '/'), 1,
-            ait.amount, ait.currency_id, ait.tax_id, ait.account_analytic_id,
+            ait.amount, rc.currency_id,
+            CASE WHEN rc.currency_id <> ai.currency_id THEN ai.currency_id END,
+            ait.tax_id, ait.account_analytic_id,
             ai.commercial_partner_id, ait.id, am.state, am.name, 0, 0, 0,
             ait.create_uid, ait.create_date, ait.write_uid, ait.write_date
         FROM account_invoice_tax ait
         JOIN account_invoice ai ON ai.id = ait.invoice_id AND ai.state IN ('draft', 'cancel')
         JOIN account_move am ON am.x_migrator_invoice_id = ai.id
+        LEFT JOIN res_company rc ON rc.id = ai.company_id
         WHERE NOT EXISTS (SELECT 1 FROM account_move_line o
                           WHERE o.x_migrator_invoice_tax_id = ait.id)""")
+
+    # 3b. draft / cancelled invoices: their lines carry the amounts (Odoo 13+ recomputes
+    #     a draft's lines from quantity x price and refuses an unbalanced entry), and the
+    #     receivable / payable line balances them - what OpenUpgrade's
+    #     compute_balance_for_draft_invoice_lines asks the ORM for, in SQL.
+    await balance_draft_invoices(db, ai)
 
     # 4. links
     if await table_exists(db, "account_invoice_line_tax") and \
@@ -324,6 +334,83 @@ async def merge_invoices(db) -> None:
         FROM account_move am WHERE am.id = aml.move_id""")
 
 
+async def balance_draft_invoices(db, ai: set) -> None:
+    aml = await columns(db, "account_move_line")
+    has_cur = "amount_currency" in aml
+    # sign of the invoice's own lines: debit on a bill / customer refund, credit otherwise;
+    # rate = company currency per invoice currency (1 when they are the same).
+    rate = ("coalesce(abs(ai.amount_total_company_signed) / "
+            "nullif(abs(ai.amount_total_signed), 0), 1)"
+            if {"amount_total_company_signed", "amount_total_signed"} <= ai else "1")
+    # the company currency's decimals: stored as decimal_places in newer data, derived
+    # from rounding (0.01 -> 2) in older; 2 when neither is there.
+    places, cur_join = "2", ""
+    cur = await columns(db, "res_currency")
+    if "decimal_places" in cur:
+        places = "coalesce(cur.decimal_places, 2)"
+    elif "rounding" in cur:
+        places = ("coalesce(greatest(0, ceil(-log(nullif(cur.rounding, 0))))::int, 2)")
+    if places != "2":
+        cur_join = "LEFT JOIN res_currency cur ON cur.id = rc.currency_id"
+    drafts = f"""
+        SELECT am.id AS move_id, ai.id AS invoice_id,
+               CASE WHEN ai.type IN ('in_invoice', 'out_refund') THEN 1 ELSE -1 END AS sign,
+               {rate} AS rate, {places} AS places,
+               rc.currency_id AS company_currency
+        FROM account_invoice ai
+        JOIN account_move am ON am.x_migrator_invoice_id = ai.id
+        LEFT JOIN res_company rc ON rc.id = ai.company_id
+        {cur_join}
+        WHERE ai.state IN ('draft', 'cancel')"""
+    # product lines (price_subtotal) and tax lines (price_unit = the tax amount)
+    await db.execute(f"""
+        WITH d AS ({drafts}), v AS (
+            SELECT aml.id, d.sign * coalesce(CASE WHEN aml.x_migrator_invoice_tax_id IS NOT NULL
+                       THEN aml.price_unit ELSE aml.price_subtotal END, 0) AS amt,
+                   d.rate, d.places
+            FROM account_move_line aml JOIN d ON d.move_id = aml.move_id
+            WHERE coalesce(aml.debit, 0) = 0 AND coalesce(aml.credit, 0) = 0
+              AND (aml.x_migrator_invoice_line_id IS NOT NULL
+                   OR aml.x_migrator_invoice_tax_id IS NOT NULL))
+        UPDATE account_move_line aml SET
+            balance = round(v.amt * v.rate, v.places),
+            debit = greatest(round(v.amt * v.rate, v.places), 0),
+            credit = greatest(-round(v.amt * v.rate, v.places), 0)
+            {", amount_currency = CASE WHEN aml.currency_id IS NOT NULL THEN v.amt ELSE 0 END"
+             if has_cur else ""}
+        FROM v WHERE v.id = aml.id""")
+    # the receivable / payable line: the rest, on the invoice's account and due date
+    await db.execute(f"""
+        WITH d AS ({drafts})
+        INSERT INTO account_move_line (move_id, company_id, journal_id, account_id, date,
+            date_maturity, exclude_from_invoice_tab, sequence, name, quantity,
+            company_currency_id, currency_id, partner_id, parent_state, move_name,
+            debit, credit, balance, {"amount_currency, " if has_cur else ""}price_unit,
+            price_subtotal, price_total, create_uid, create_date, write_uid, write_date)
+        SELECT am.id, ai.company_id, am.journal_id, ai.account_id, am.date,
+            coalesce(ai.date_due, ai.date_invoice, am.date), TRUE, 9999, '', 1,
+            d.company_currency, CASE WHEN d.company_currency <> ai.currency_id
+                                     THEN ai.currency_id END,
+            ai.commercial_partner_id, am.state, am.name,
+            greatest(-t.bal, 0), greatest(t.bal, 0), -t.bal,
+            {"CASE WHEN d.company_currency <> ai.currency_id THEN -t.cur ELSE 0 END,"
+             if has_cur else ""}
+            -t.cur, -t.cur, -t.cur,
+            ai.create_uid, ai.create_date, ai.write_uid, ai.write_date
+        FROM d
+        JOIN account_invoice ai ON ai.id = d.invoice_id
+        JOIN account_move am ON am.id = d.move_id
+        JOIN LATERAL (SELECT sum(l.balance) AS bal,
+                             sum({"CASE WHEN l.currency_id IS NOT NULL THEN l.amount_currency ELSE l.balance END"
+                                  if has_cur else "l.balance"}) AS cur
+                      FROM account_move_line l WHERE l.move_id = am.id) t ON true
+        WHERE t.bal IS NOT NULL AND t.bal <> 0 AND ai.account_id IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM account_move_line o WHERE o.move_id = am.id
+                          AND o.account_id = ai.account_id AND o.exclude_from_invoice_tab
+                          AND o.x_migrator_invoice_line_id IS NULL
+                          AND o.x_migrator_invoice_tax_id IS NULL)""")
+
+
 def _per_type(table: str, amount: str, where: str = "") -> str:
     return (f"SELECT string_agg(t || ' ' || n || ' / ' || round(s, 2), '; ' ORDER BY t) FROM "
             f"(SELECT type AS t, count(*) AS n, coalesce(sum({amount}), 0) AS s "
@@ -335,7 +422,7 @@ KNOWLEDGE = Knowledge(
     status="draft",
     source="OpenUpgrade 13.0 account/13.0.1.1 (spec only; SQL ours)",
     procedure=merge_invoices,
-    ports=["add_helper_invoice_move_rel", "create_account_invoice_amount_tax_company_signed",
+    ports=["compute_balance_for_draft_invoice_lines", "add_helper_invoice_move_rel", "create_account_invoice_amount_tax_company_signed",
            "create_account_move_new_columns", "fill_account_move_line", "migration_invoice_moves",
            "fill_account_move_reversed_entry_id", "fill_account_move_type",
            "_recompute_move_entries_totals", "fill_account_move_line_move_name",
@@ -352,8 +439,8 @@ KNOWLEDGE = Knowledge(
               "SELECT count(*) FROM account_move_line WHERE x_migrator_invoice_line_id IS NOT NULL"),
     ],
     notes=[
-        "draft / cancelled invoices: their lines have no debit/credit (as OpenUpgrade before "
-        "Odoo recomputes them) - Odoo 16 recomputes when the invoice is edited",
+        "draft / cancelled invoices: line amounts and the receivable/payable line are built "
+        "in SQL (balance_draft_invoices) so the entry balances as Odoo 13+ requires",
         "v10 layout categories (sections on invoices) are not turned into section lines yet",
         "account.invoice references in ir_property ('account.invoice,ID') are not rewritten",
     ],

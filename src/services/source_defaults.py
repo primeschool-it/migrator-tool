@@ -120,6 +120,11 @@ def _field_defaults(node: ast.ClassDef) -> Dict[str, object]:
                 value = known_callable(keyword.value)
             if value is None:
                 continue  # any other callable - needs a live ORM
+            if value is False and call.func.attr != "Boolean":
+                # Odoo's "no value" for a selection / char / many2one: NULL, not the
+                # text 'False' (a selection line with display_type 'False' broke
+                # sale_order_line's check constraint).
+                continue
             for target in statement.targets:
                 if isinstance(target, ast.Name):
                     defaults[target.id] = value

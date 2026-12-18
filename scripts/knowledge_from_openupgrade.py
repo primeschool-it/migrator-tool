@@ -70,7 +70,7 @@ def _items(node, names):
 # A rename to one of these is OpenUpgrade setting data aside for its own procedure to
 # rebuild (account_invoice_payment_rel -> old_...), not a change of the data's shape:
 # applied alone it would only hide the table. Left out, and said in the notes.
-SET_ASIDE = ("old_", "openupgrade_legacy", "ou_legacy")
+SET_ASIDE = ("old_", "ou_", "openupgrade_legacy")
 
 
 def _set_aside(name) -> bool:

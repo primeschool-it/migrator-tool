@@ -110,3 +110,18 @@ def test_paths_split_on_commas_and_colons():
     assert split_paths("/a, /b:/c") == ["/a", "/b", "/c"]
     assert split_paths(None) == []
     assert split_paths("") == []
+
+
+def test_default_false_is_no_value_except_on_a_boolean(tmp_path):
+    # display_type = Selection(default=False) stored as the text 'False' broke
+    # sale_order_line's check constraint (display_type IS NULL or ...).
+    write(tmp_path, "sale_order_line.py", """
+        from odoo import fields, models
+
+        class SaleOrderLine(models.Model):
+            _name = 'sale.order.line'
+
+            display_type = fields.Selection([('line_section', 'Section')], default=False)
+            is_downpayment = fields.Boolean(default=False)
+    """)
+    assert find_model_defaults([str(tmp_path)], "sale.order.line") == {"is_downpayment": False}

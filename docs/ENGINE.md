@@ -107,9 +107,13 @@ Odoo's `many2one` fields, because a source id and a target id are different numb
 `(code, company_id)` could match the wrong row by coincidence. Since 2026-12-09 an FK column the
 load translates before matching (single-column FK, parent already in the target) counts as safe:
 `res_users_settings` has only `UNIQUE (user_id)` and the template already holds admin's row.
-Keys with any other id column are only suggested in the run warnings. Narrowest safe
-key wins; operator criteria always win. Each run says which key it used. Pinned by
-`tests/test_natural_keys.py`.
+Keys with any other id column are used only for rows where those ids are EMPTY
+(`null_only`: an empty id is the same in both numberings - ir_filters' module filters have
+no action_id). Since 2026-12-18 an expression index counts when each element is a column,
+`COALESCE(col, const)` or `lower(col)`; a COALESCE'd column matches empty = empty
+(`null_equal`, taken from any unique index on the same columns - ir_filters has a plain
+constraint and the COALESCE index side by side). Narrowest safe key wins; operator criteria
+always win. Each run says which key it used. Pinned by `tests/test_natural_keys.py`.
 
 ## Ids of new rows (2026-12-11)
 
@@ -291,13 +295,27 @@ Knowledge per version **pair** (`transformations/v12_to_v16`, `v16_to_v20`) does
   unknown = no table readable. In the step report (`relevance`). A real 10 -> 16 db: 529 not
   ported -> 274 needed, ~half of them only fill stored computed fields (to be covered by one
   Odoo recompute step in the target rather than ported one by one).
-- **Hand-written ports so far:** 10->11 base_automation; 11->12 product, stock, auth_signup;
-  12->13 account (invoices merged into their moves); 13->14 account (field renames);
-  15->16 account (`account_type` from the old type records - xmlid, else the type's kind,
-  else its group, reading only the columns the data has: v10 data has no internal_group -
-  plus include_initial_balance / internal_group; move line `display_type`).
+- **Order inside a step:** every file's renames first, then every procedure (as
+  OpenUpgrade's pre-migration renames precede its procedures). Checks for "nothing left
+  without X" use `none_left()`: neutral when the table does not exist.
+- **Hand-written ports so far:** 10->11 base_automation, base (crons -> server actions);
+  11->12 product, stock, auth_signup, project (own name/partner/company); 12->13 account
+  (invoices merged into their moves; drafts/cancelled get amounts + receivable/payable
+  line), stock (sequence_code); 13->14 account (renames; payments and statement lines are
+  entries; line currency; reconcile amounts per currency; is_reconciled/is_matched);
+  14->15 mail (channel followers removed); 15->16 account (`account_type` - xmlid, else
+  kind, else group - include_initial_balance, internal_group; `display_type`), analytic
+  (plan 'Default' for accounts without one), utm (title).
 - **Model rename** rewrites every text column named model/res_model/relation/src_model/
   model_name/res_model_name, translations (`model,field`), and the model's/fields' xmlids.
+
+## Records in use are active (Finalize, 2026-12-18)
+
+`services/in_use.py`: tables not migrated (lookup/system - currencies, routes...) keep the
+template's `active`. A row such a table holds that a migrated row points to (single-column
+FK) and that is archived is made active - the client's USD invoices need USD usable. Never
+an ir_* table, never a migrated one (its `active` came from the source). Reported as
+`unarchived` in the Finalize result.
 
 ## Crons - off until the operator says so (2026-12-15)
 
