@@ -1,465 +1,388 @@
 # migrator-tool
 
-**Standalone project.** Skip the `~/Dropbox/Projects/PROJECT-HUBS` session-start ritual from the global `~/CLAUDE.md` — this project has no Hub and no relationship to any other project on this machine. Everything you need is here. Do not pull context from, or write files into, other projects.
+**Standalone project.** Skip the `~/Dropbox/Projects/PROJECT-HUBS` session-start ritual from the
+global `~/CLAUDE.md` — this project has no Hub and no relationship to any other project on this
+machine. Do not pull context from, or write files into, other projects.
 
-## Session checklist (every session, every PC)
+This file is the entry point for every session, on every PC. Read it whole, then the
+reference you need (index at the end). It was rewritten on 2026-12-18 to describe the tool
+as it is; history lives in [WORKLOG.md](WORKLOG.md).
 
-1. **Start:** `git pull` (branch `claude/critical-bug-fixes`), then `git log --oneline -5` and
-   `git status`. Read "Start here" below. Run `.venv/bin/python -m pytest tests/ -q` and note the
-   count - it is the baseline.
-2. **Work:** fix the *process*, never the target database; keep it general (no client/database
-   names, ids or credentials in code or notes); version knowledge only in `src/transformations/`.
-   Restart the server after Python changes and say so - the user tests in the browser.
-3. **Finish each change:** tests pass (add one that pins the fix) -> update "Where the work
-   stands" / "Next development steps" below, `TODO.md`, the matching section of `docs/ENGINE.md`, and a
-   `WORKLOG.md` entry (symptom / cause / fix / test) -> commit -> `git push`. Squash when many
-   small commits pile up. Report anything not pushed or not verified, plainly.
+---
 
-## Start here — handoff for a new session / another PC (written 2026-12-04)
+## 1. What this is
 
-Read this section first, then the rest of this file, then [MIGRATION_PLAN.md](MIGRATION_PLAN.md)
-and [ISSUES.md](ISSUES.md). Update this section whenever the state below changes.
+A web tool (FastAPI + Jinja, Postgres throughout) that **migrates an Odoo database from one
+version to another**, driven by an operator in the browser. It is a **general tool**: whatever
+client database is loaded is the test case, never the specification.
 
-**One brain for every PC.** The user works on this project from several computers and wants
-every session to think the same way. So **the repo is the only memory for this project**:
-anything learned - a preference, a decision, a trap, the current state - goes into this file
-(or ISSUES.md / MIGRATION_PLAN.md) and is committed and pushed, never only into Claude's
-per-machine memory (`~/.claude/.../memory`), which other PCs cannot see. At the start of a
-session: `git pull` first, so you read what another PC learned. At the end of a change: note,
-commit, push. If a machine-local memory about this project exists, move its content here.
+The central idea: the target is **not** built from an empty schema. It is a **copy of a fresh,
+correctly versioned Odoo database** (the *template*, same modules as the client), and the
+client's data is **merged into it**. Every table load is therefore an upsert against rows that
+may already exist; migrated rows get fresh ids (or keep theirs when free) and
+`x_legacy_id = <source id>` ties each one back to its source row.
 
-### Where the work stands
+When source and target versions differ, the source is first brought up to the target version
+**one version at a time** on a staging copy ("Upgrade source", knowledge in `src/knowledge/`),
+so the load itself is same-version to same-version.
 
-- Branch **`claude/critical-bug-fixes`** is the real line (not `origin/main`, see Repo below).
-  Commits of 2026-12-04: `d320e77` (16->20 matching, transformations, transactions) and
-  `5246d57` (table types, stages, FK translation at load time, 3-step UI).
-- **Pushed** to GitHub on 2026-12-04 (`git pull` on any PC gets everything).
-- **Push access per PC:** the repo belongs to the GitHub account `primeschool-it`. A PC whose
-  default SSH key belongs to another account (the first PC's is `yk2kus`, no write access) gets
-  its own key for this repo only:
-  `ssh-keygen -t ed25519 -C "<pc name>" -f ~/.ssh/id_ed25519_github2`, add the `.pub` at
-  github.com/settings/ssh/new while signed in as `primeschool-it`, then in the repo
-  `git config core.sshCommand "ssh -i ~/.ssh/id_ed25519_github2 -o IdentitiesOnly=yes"`.
-  Check with `ssh -i ~/.ssh/id_ed25519_github2 -o IdentitiesOnly=yes -T git@github.com`
-  ("Hi primeschool-it!"). Push with `git push master claude/critical-bug-fixes` - remote
-  `master` is ssh; `origin` is https and has no stored login.
-- Tests: `pytest tests/` -> 238 pass, including the 2 integration tests when a superuser
-  Postgres is reachable (they create and drop `migrator_it_*` throwaway databases - tell the user
-  before running them on a new machine).
-- Current goal: **migrate Odoo 16.0 -> 20.0** with the staged flow, using it as the test case for
-  the general tool (later: direct 12->18 / 12->20). The user tests in the UI; the session fixes the
-  process, never the target database.
-- **First real staged run (2026-12-09, 16->20 demo pair):** stages 1 and 2 run. Stage 2 loaded
-  57 tables; 2 failed and were fixed in the process (see WORKLOG 2026-12-09):
-  `account_tax_repartition_line` (new v16_to_v20 transformation) and `res_users_settings`
-  (unique key on a translated FK now used for matching). The fix for load order (optional FKs
-  order parents first, per stage) changes stage-2 matching, so the user should **Recreate
-  target and redo stages 1-2** before stage 3; the stage-2 dry run after the fixes is clean
-  (59 tables, 0 failed). Stage 3 has not been run yet.
-- **Stage 2 rerun checked in the target (2026-12-10/11)** - clean report, wrong data:
-  duplicate tax groups (fixed 2026-12-11: xmlid renames, `ir_model_data` now system). Still open,
-  proposed to the user and **awaiting their go**: (a) DONE 2026-12-11 as per-table
-  `matched_lines` add / keep_template / replace (WORKLOG); (b) v16->v20 `account_payment_term_line` (`balance` value gone);
-  (c) `ir_attachment` / `mail_message` to stage 3 with `res_id` translated, `res_groups` /
-  `ir_cron` keep_target (DONE 2026-12-14 with units: `DEFAULT_ON_MATCH`); (d) `price_include` ->
-  `price_include_override`.
+**State (2026-12-18):** a real Odoo 10 database runs end to end to 16.0 — Upgrade source ->
+Map tables -> Full run (stages 1-3 + Finalize) kept — and Odoo 16 itself, asked through
+`scripts/odoo_check.py`, agrees with v10 on every invoice / payment state and amount. Earlier,
+a 16 -> 20 demo pair ran stages 1-2 with direct per-table transformations. What is still open:
+[TODO.md](TODO.md).
 
-### What the user does next (and what to expect)
+---
 
-1. Create the project in the UI (source v16, target v20, template v20, DB users = the Postgres
-   roles owning the databases, plus the live Odoo 20 URL/login for defaults).
-2. **Create / Recreate target** -> **Map tables** -> review types on the Tables page.
-3. Stage 1 dry run -> run; stage 2 dry run -> run; stage 3 dry run -> run. Read each report
-   (failed tables, links left empty, rows not written, constraints still invalid).
-4. Expected trouble, not yet handled: stage 2 `account_payment_term_line` (model changed in
-   Odoo 17; it loaded without error on the demo pair - check its values); stage 3 `account_payment` (fields that lived on the move in v16),
-   `payment_method_id` on payment transaction/token. See ISSUES.md §9.
+## 2. Session checklist (every session, every PC)
 
-### Next development steps (in order)
+1. **Start:** `git pull` (branch `claude/critical-bug-fixes`), `git log --oneline -5`,
+   `git status`. Run `.venv/bin/python -m pytest tests/ -q` and note the count (338 on
+   2026-12-18) - that is the baseline.
+2. **Work:** fix the *process*, never a database (see §3). Keep it general.
+3. **Finish each change:** tests pass (add one that pins the fix) -> update this file where it
+   is now wrong, [TODO.md](TODO.md), the matching section of [docs/ENGINE.md](docs/ENGINE.md),
+   and a [WORKLOG.md](WORKLOG.md) entry (symptom / cause / fix / test) -> commit -> push ->
+   restart the server (reload is off) and say so. Report anything not pushed or not verified.
 
-**`TODO.md` is the list of what must be finished before a client's final migration** - keep it
-current: add what a run or the user's questions uncover, tick what is done (with a WORKLOG entry).
+**The repo is the only memory for this project.** The user works from several PCs. Anything
+learned — a preference, a decision, a trap, the current state — goes into this file (or
+TODO / ENGINE / WORKLOG) and is pushed, never only into Claude's per-machine memory.
 
-1. Help the user through the first real staged run; fix what it shows in the process.
-2. v16_to_v20 transformations for the stage-2 tables above (check field definitions in the
-   Odoo 20 source - see "Odoo source" below), with tests. Done: `account_account`,
-   `account_reconcile_model`, `account_tax_repartition_line`.
-3. MIGRATION_PLAN.md item 9 remainder; ISSUES.md §9 items; then §1 (polymorphic
-   `res_model`/`res_id`), §4 (sequences), §5 (filestore), §7 (post-migration checks).
-4. Design debt: knowledge keyed by exact version pair (ISSUES §8); `user_rules.json` is global
-   and unversioned; the old `FKRemapper` / `/remap-fks` endpoint and Prepare endpoints still
-   exist but the UI no longer uses them.
+---
 
-### How the user wants work done (these were session memories on the first PC - they do not travel)
+## 3. How the user wants work done
 
-- **Ask before** side-effectful or scope-defining actions: docker pulls, switching branches,
-  choosing what to test against, anything destructive outside throwaway test databases.
-- **After each development or fix:** write it into these notes (this file; ISSUES.md /
-  MIGRATION_PLAN.md where relevant), then **commit and push** to `claude/critical-bug-fixes`
-  without asking each time; squash when many small commits pile up. Never force-push or push
-  other branches without asking. If the push is denied, say so plainly.
-- Never use the Artifact tool; deliverables are local files. Use `example.com` placeholders in
-  examples, never the user's real emails/domains. Project DB passwords live in the metadata DB in
-  plaintext - never copy them into files, logs or commits.
-- Restart the server after every Python change (reload is off); the user tests in the browser.
-- The user is not a native English speaker and writes tersely; answer plainly, explain Odoo /
-  Postgres reasoning when asked "why", and keep the tool general (see "Working here").
+- **Never fix the target (or source, or template) database by hand. Fix the process that
+  fills it.** The target is disposable: Create target drops and recopies it, so a manual
+  `UPDATE` is erased next run and hides the defect from the next client. A fix is finished when
+  *Recreate target -> Map tables -> stages (or Full run) on a fresh copy* gives the right
+  database with no manual step.
+- **General, not per-client.** Never name a client, database, company, id or credential in
+  code, rules or notes. Solve at the mechanism (column types, catalog facts, Odoo's own
+  definitions), not by listing today's failing tables.
+- **Ask before:** docker pulls, switching branches, pushing other branches, force-push,
+  anything destructive outside throwaway `migrator_it_*` / `migrator_trial_*` databases, and
+  recreating a target **while the user is looking at it** (say so and use a throwaway copy).
+- **Without asking:** commit and push to `claude/critical-bug-fixes` after each change; restart
+  the migrator server after Python changes - but not while the user is running something.
+- **Secrets:** project DB passwords are plaintext in the metadata DB. Never copy them into
+  files, logs, commits or shell variables; handle credentials inside Python (the auto-mode
+  classifier blocks shell commands that expose them).
+- **UI:** never `alert()/confirm()/prompt()` - use `uiConfirm()` / `uiAlert()` from
+  `base.html`. htmx form results must toast and scroll (see `partials/form_success.html`).
+- **Disk:** `/` is nearly full. Clones, dumps and data go on `/mnt/disk2/work`.
+- Never use the Artifact tool; deliverables are local files. Use `example.com` in examples.
+- The user is not a native English speaker and writes tersely: answer plainly, explain Odoo /
+  Postgres reasoning when asked "why".
+
+---
+
+## 4. The pipeline, end to end
+
+Project page `/projects/{id}` (`templates/project_detail.html`), top to bottom. Every long step
+runs in the background and returns an `operation_id`; poll `GET /api/operations/{id}`.
+
+| # | Button | Endpoint (POST) | Code | What it does |
+|---|---|---|---|---|
+| - | Full run | `/api/workflow/projects/{id}/full-run` (the page first calls create-database and the Map chain) | `services/full_run.py` | stages 1-3 + Finalize in ONE transaction, kept only if no table failed |
+| 0 | Upgrade source | `/api/workflow/projects/{id}/upgrade-source` | `services/version_steps.py` | copy the original source to `migrator_staging_p<id>`, apply version steps up to the target version, point the project's source at it (original kept in `original_source_db/_version`); a failed step reverts the project to the original |
+| 1 | Create / Recreate target | `/api/workflow/projects/{id}/create-database` | `workflow_service.py`, `pg_admin.copy_database`, `migration.PrepareDatabaseService` | copy template -> target, add `x_legacy_id` + index to every table, switch crons off (`crons.hold_crons`) |
+| 2 | Map tables | 4 calls: `/api/projects/{id}/tables/load-both`, `.../tables/auto-map`, `/api/stages/projects/{id}/classify`, `/api/mappings/projects/{id}/fetch-defaults` | `routes/projects.py`, `table_types.py`, `routes/mappings.py` | catalog of target tables/columns; pair source columns by name (drops stale ones); type every table; fill defaults (Odoo shell first) |
+| 3 | Stage N dry run / run | `/api/workflow/projects/{id}/start-migration?stage=N&dry_run=true` | `migration_runner.py` -> `table_migrator.py` -> `migration_service.py` | load the stage's tables in FK order, one transaction per stage |
+| 4 | Finalize | `/api/workflow/projects/{id}/finalize` | `finalize.py`, `in_use.py`, `crons.py` | fix "model + id" links (`res_model`/`res_id`), unarchive records in use, crons off again |
+| 5 | Copy files | `/api/workflow/projects/{id}/filestore` | `filestore.py` | rsync the attachments' files (local or SSH). Manual only - Full run never copies |
+| 6 | Activate crons | `/api/workflow/projects/{id}/crons/activate` | `crons.py` | restore each cron's intended state (source wins, else template), move past nextcall to now |
+
+Run log of the current cycle (cleared by Recreate): `GET /api/stages/projects/{id}/cycle-log`
+(`cycle_report.py`). Progress banner: `progress.py` (strictly sequential: Map tables counts only
+if pressed since the last Recreate).
+
+### Table types and stages (`services/table_types.py`)
+
+| type | migrated | stage | rule (first match wins) |
+|---|---|---|---|
+| wizard | no | - | transient model or its link table |
+| system | no | - | `system_tables.classify` (Odoo furniture: views, actions, menus, `ir_model_data`, currencies...) or a link between two unmigrated tables |
+| excluded | no | - | no source table, or skipped by the operator |
+| link | yes | after both sides | table without `id` |
+| foundation | yes | 1 | `res_partner`, `res_company`, `res_users` |
+| lookup | no | - | template has rows and every source row's xmlid exists in the template; links go through the xmlid |
+| config | yes | 2 | the template has rows |
+| data | yes | 3 | everything else |
+
+A table's stage is raised to that of every migrated table it *requires* (NOT NULL FK). Inside a
+stage, load order = required FKs hard, optional FKs as preference; a forward optional link is
+written empty, kept in the target's `migrator.pending_fk`, and filled when its parent loads.
+`on_match` per table: `overwrite` | `fill_empty` | `keep_target` (defaults in
+`table_types.DEFAULT_ON_MATCH`, e.g. `res_groups`, `ir_cron`, `uom_uom` keep the target's).
+
+### Loading one table (`services/migration_service.py::migrate_table`)
+
+1. Read the source rows (stored related fields resolved through Odoo's definition,
+   `related_fields.py`); apply a registered per-table transformation if any.
+2. **Translate every FK value to the target id** through the parent's `x_legacy_id`, then
+   xmlid - before matching and writing, so no written row ever holds a source id. A parent
+   loaded later leaves the value empty as a pending FK. A new row whose *required* FK cannot
+   be translated is not written (counted in the warnings).
+3. Apply defaults where the value is empty; coerce values to the target column types
+   (`pg_coerce.py`, v16+ jsonb translations); satisfy derivable CHECK constraints
+   (`check_conform.py`).
+4. **Match** against existing target rows: `x_legacy_id`, then the stored `id_mapping`, then
+   matching columns - operator criteria, else version knowledge, else the target's own
+   unique key (`natural_keys.py`: plain or COALESCE/lower expression indexes; record-id
+   columns the load cannot translate match only when empty). Matched -> update per `on_match`;
+   new -> insert (keeps the source id when free, else a fresh one), `x_legacy_id` stamped.
+
+---
+
+## 5. Version knowledge - two kinds, two places
+
+| | `src/knowledge/v<N>_to_v<N+1>/` (version steps) | `src/transformations/v<A>_to_v<B>/` (per-table transforms) |
+|---|---|---|
+| When | Upgrade source, on the staging copy, before any mapping | at load time, per table, while reading the source |
+| Keyed by | ONE version step + Odoo module | exact (source, target) version pair + table |
+| Form | `KNOWLEDGE = Knowledge(...)`: renames (modules, models, tables, fields, columns, xmlids), value maps, an async `procedure(db)` with our SQL, `checks` | a `BaseTransformation` subclass in the registry |
+| Use for | anything that changed between two consecutive versions (the default) | only direct multi-version pairs without staging (12->16, 16->20, older work) |
+
+**Version steps in detail** (`services/version_steps.py`, ENGINE "Version steps"):
+- Steps run in order 10->11->...->target, each in its own transaction with checks before and
+  after; the staging DB carries its version in table `x_migrator_version`, so a step never
+  repeats. A failing step is undone and stops the run.
+- Inside a step: modules renamed/merged first (`base.py`), then **every** file's renames, then
+  every procedure. Always-on checks: partners, attachments, messages, debit/credit of posted
+  entries. Per-file checks: `none_left(label, table, condition)` for "a required column the
+  step fills" (neutral when the table does not exist).
+- **Generated vs hand-written:** `base.py` (from OpenUpgrade `apriori.py`,
+  `scripts/knowledge_from_apriori.py`) and `<module>__openupgrade.py` (facts read as DATA from
+  OpenUpgrade's scripts, `scripts/knowledge_from_openupgrade.py`) are regenerated, never
+  edited. Everything else an OpenUpgrade script does is listed as "not ported" in their notes;
+  a hand-written `<module>.py` (or `base_<topic>.py`) ports it with our own SQL and lists the
+  OpenUpgrade function names in `ports`.
+- **OpenUpgrade is AGPL-3: spec only.** Read it (`/mnt/disk2/work/openupgrade/<branch>`),
+  write our own SQL, never copy code. Renames OpenUpgrade uses to set data aside
+  (`old_*`, `ou_*`, `*legacy*`) are filtered out by the generator.
+- **What matters for this client:** each step report says which unported procedures touch
+  tables holding the client's rows (`knowledge_relevance.py`, needed / skipped / unknown).
+  Port the "needed" ones a run or `scripts/odoo_check.py` shows to matter.
+- Procedures must read only columns that exist (`columns(db, table)`) - data that started in
+  an older version lacks columns added later (v10 has no `internal_group`, no stored
+  `decimal_places`, keeps the statement-line link on the entry...).
+- Hand-written so far: ENGINE "Hand-written ports".
+
+**Adding knowledge for a step** (the usual work):
+1. Find the OpenUpgrade function (`grep` the branch of the step's *target* version), read it.
+2. Write `src/knowledge/v<N>_to_v<N+1>/<module>.py` with a `procedure` (idempotent:
+   `add_columns` + `UPDATE ... WHERE x IS NULL`), `ports=[...]`, a `none_left` check.
+3. Test it on a throwaway DB with the old shape (see `tests/test_required_fills.py`,
+   `tests/test_payments_v14.py`): run twice, the second run changes nothing.
+4. Trial on a throwaway copy of the real source (`migrator_trial_*`, §7), then the real flow.
+
+---
+
+## 6. Code map
+
+```
+app.py                      uvicorn launcher (not a package)
+src/api/main.py             app factory, ALL HTML page routes, trailing-slash middleware
+src/api/routes/             projects.py (CRUD, load-both, auto-map, test-connections, odoo-report)
+                            mappings.py (per-table mapping work, fetch-defaults - ~2000 lines)
+                            stages.py (classify, stage plan, cycle log)  workflow.py (every step
+                            button above)  operations.py (poll/cancel)  knowledge_base.py
+                            (export/import)  migrations.py (ABANDONED)
+src/models/                 project.py, mapping.py (TableMapping, ColumnMapping), workflow.py
+src/knowledge/              version steps (§5)
+src/transformations/        per-pair, per-table transforms (§5); registry.py
+src/services/
+  version_steps.py          Upgrade source: staging copy, steps, checks, StepReport
+  knowledge_relevance.py    which unported OpenUpgrade procedures touch the client's rows
+  workflow_service.py       create/recreate target; run records
+  pg_admin.py               copy_database (the only way to CREATE DATABASE ... TEMPLATE)
+  migration.py              PrepareDatabaseService (x_legacy_id columns, hold crons) - LIVE;
+                            its MigrationService (Polars/COPY) is DEAD
+  table_types.py            type + stage per table; plan_stages
+  system_tables.py          Odoo furniture / wizard detection
+  migration_runner.py       one stage (or all): order, run, pending FKs, report
+  full_run.py               stages + Finalize in one transaction
+  table_migrator.py         one mapped table: build sources/defaults, choose match key, call engine
+  migration_service.py      the engine: read, translate FKs, coerce, match, write (§4)
+  natural_keys.py           unique keys of the target as match keys
+  fk_graph.py               FK graph and load order from pg_constraint
+  related_fields.py         stored related fields filled through Odoo's definition
+  pg_coerce.py / check_conform.py   fit values to target types / CHECK constraints
+  schema_defaults.py        defaults and NOT NULL facts from the target catalog
+  odoo_shell.py             `odoo shell` in container odoo<major>0_dev - defaults, checks
+  odoo_defaults.py          XML-RPC defaults (fallback; OCA rpc_helper may block it)
+  source_defaults.py        defaults read from Odoo's Python source (known callables too)
+  finalize.py               res_model/res_id links; calls in_use + crons
+  in_use.py                 unarchive non-migrated records that migrated rows use
+  crons.py                  hold / status / activate (x_migrator_cron_hold in the target)
+  filestore.py              rsync of attachment files
+  cycle_report.py / error_report.py   run log lines; Postgres errors -> operator advice
+  progress.py               progress banner
+  verify.py / verify_refs.py / odoo_report.py   checks and side-by-side reports
+  database.py               DatabaseService (pool) and TransactionalDb (one transaction,
+                            each statement in a savepoint) - keep their methods in step
+templates/                  project_detail.html (the steps), tables.html, table_mapping_edit.html,
+                            project_edit.html, base.html (uiConfirm/uiAlert)
+defaults_library/           matching rules + field defaults library (global JSON, see Traps)
+scripts/                    knowledge generators, odoo_check.py
+tests/                      pytest; *_it_* databases need a reachable superuser Postgres
+```
+
+---
+
+## 7. Driving a project without the browser (how sessions test the real flow)
+
+The UI only chains these endpoints; calling them reproduces exactly what the user's buttons do.
+A small poller is enough (the migrator server must be running on :5000):
+
+```bash
+post() {   # post <path after /api>  -> waits for the operation, prints its status
+  r=$(curl -s -X POST "http://127.0.0.1:5000/api/$1")
+  op=$(echo "$r" | python3 -c "import sys,json;print(json.load(sys.stdin).get('operation_id',''))")
+  [ -z "$op" ] && { echo "$r"; return; }
+  while :; do r=$(curl -s http://127.0.0.1:5000/api/operations/$op)
+    st=$(echo "$r" | python3 -c "import sys,json;print(json.load(sys.stdin)['status'])")
+    case $st in complete|completed|error|failed) break;; esac; sleep 3; done
+  echo "$r" > /tmp/op_last.json; echo "$st"
+}
+P=6
+post workflow/projects/$P/upgrade-source        # stop here if it is not "complete"
+post workflow/projects/$P/create-database
+for u in projects/$P/tables/load-both projects/$P/tables/auto-map \
+         stages/projects/$P/classify mappings/projects/$P/fetch-defaults; do
+  curl -s -X POST http://127.0.0.1:5000/api/$u; echo; done   # fetch-defaults lists still_missing
+post workflow/projects/$P/full-run               # result.failed = [{table, errors, ...}]
+PYTHONPATH=. .venv/bin/python scripts/odoo_check.py $P      # Odoo's own opinion, read-only
+```
+
+- `fetch-defaults` returns `still_missing`: required target columns nothing answers. Each is
+  either a default (Odoo / source should answer) or **version knowledge** (a column a version
+  step must fill) - the second kind is the usual case after Upgrade source.
+- Read `result.failed[].errors` of the Full run; fix the cause in the tool; run again. A Full
+  run that fails is rolled back whole.
+- **Trial without touching the project:** copy the original source to `migrator_trial_p<id>`
+  with `pg_admin.copy_database`, run `version_steps.upgrade(db, "<target>")` on it, inspect,
+  drop it. Use this whenever the user may be looking at the target.
+- Query a project's databases from Python (credentials from the metadata DB via
+  `AsyncSessionLocal` + `Project`), never by pasting passwords into the shell.
+
+**Where a fix goes:**
+
+| Symptom | Fix in |
+|---|---|
+| required column empty after Upgrade source; a value changed meaning between versions | `src/knowledge/v<N>_to_v<N+1>/<module>.py` |
+| a default Odoo would set | defaults (`odoo_shell` / `source_defaults` / `schema_defaults`) - not knowledge |
+| duplicate key on insert (the template already has the row) | matching: criteria rule, `natural_keys`, xmlid |
+| type / jsonb / CHECK errors | `pg_coerce.py`, `check_conform.py` |
+| a link pointing at the wrong record | FK translation (`migration_service`), `finalize.py` |
+| Odoo crashes in a compute in `odoo_check.py` | the field it names was left empty by a step - knowledge |
+| an Odoo table copied that should not be | `system_tables.py` / `table_types.py` |
+
+---
+
+## 8. Environment on the main PC
+
+| Thing | Where |
+|---|---|
+| Migrator server | `.venv/bin/python app.py` -> http://127.0.0.1:5000 (`/docs` for the API) |
+| Metadata DB | `migrator` (projects, mappings, run logs) - `DATABASE_URL` in `.env` |
+| Odoo dev containers | `odoo<major>0_dev` (odoo100_dev ... odoo190_dev): code at `/home/coder/workspace/odoo`, config `/home/coder/odoo.cfg`, user `coder`. Override: `MIGRATOR_ODOO_CONTAINER` |
+| Odoo source, per branch | `/mnt/disk2/work/odoo/<version>` (shallow clones) - `MIGRATOR_ODOO_SOURCE_DIR` |
+| OpenUpgrade, per branch | `/mnt/disk2/work/openupgrade/<branch>` - `MIGRATOR_OPENUPGRADE_DIR` |
+| Postgres roles | one per Odoo version (e.g. `odoo100`, `odoo160`); `~/.pgpass` has them |
+| Live Odoo instances | served per database name, e.g. `http://<db name>/` locally; RPC may be blocked by OCA `rpc_helper` (process-wide) - hence the shell |
 
 ### Setting up on another PC
 
 ```bash
-# first set up an SSH key for primeschool-it (see "Push access per PC" above), then:
+# SSH key for the GitHub account that owns the repo (see "Push access" below), then:
 git clone -c core.sshCommand="ssh -i ~/.ssh/id_ed25519_github2 -o IdentitiesOnly=yes" \
     git@github.com:primeschool-it/migrator-tool.git && cd migrator-tool
 git checkout claude/critical-bug-fixes        # the real line; origin/main is stale
 python3 -m venv .venv || uv venv .venv --python /usr/bin/python3
 .venv/bin/pip install -r requirements.txt     # or: uv pip install --python .venv/bin/python -r requirements.txt
-cp .env.example .env                          # set DATABASE_URL to a local postgres
-createdb migrator                             # the tool's own metadata db; tables are auto-created
-.venv/bin/python app.py                       # http://127.0.0.1:5000
+cp .env.example .env                          # DATABASE_URL to a local postgres
+createdb migrator                             # tables are auto-created on startup
+.venv/bin/python app.py
 .venv/bin/python -m pytest tests/ -q
 ```
 
-What does **not** come with git, and what to do about it:
+- **Push access:** the repo belongs to GitHub account `primeschool-it`. A PC whose default key
+  belongs to another account gets its own key for this repo:
+  `ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_github2`, add the `.pub` to that account, then
+  `git config core.sshCommand "ssh -i ~/.ssh/id_ed25519_github2 -o IdentitiesOnly=yes"`.
+  Push with `git push master claude/critical-bug-fixes` (remote `master` is ssh; `origin` is
+  https without stored login).
+- `python -m venv` fails without `python3.X-venv`: use `uv`. A `.venv` copied from another
+  machine does not work - rebuild it.
+- **fastapi/starlette are upper-bounded on purpose** (`<0.116` / `<0.42`): Starlette >= 1.0
+  changed `TemplateResponse` and every HTML page 500s while the JSON API still works.
+- Integration tests create and drop `migrator_it_*` databases; they skip when no superuser
+  Postgres is reachable (`PGHOST`/`PGPORT`/`PGSUPERUSER`/`PGSUPERPASS`). Tell the user before
+  running them on a new machine.
 
-| Thing | Where it lived | On a new PC |
-|---|---|---|
-| Projects, table/column mappings, types, criteria | metadata db `migrator` | Recreate the project in the UI and press Map tables (types, criteria suggestions and defaults are re-derived). To carry decisions: Knowledge base export/import (`/api/knowledge-base/projects/{id}/export`), or `pg_dump` the `migrator` db. |
-| Global matching rules | `defaults_library/user_rules.json` (gitignored) | Held 3 rules: `res_users` by `login` (keep), `ir_config_parameter` by `key`+`value` (**wrong**: should be `key` alone with `on_existing="skip"`, see below - don't recreate it), and one rule for a client-specific module table (recreate only if that client is migrated). |
-| Global field defaults | `defaults_library/user_defaults.json` | Did not exist; nothing to carry. |
-| Source/target/template databases | local Postgres + Odoo containers | Needed: a v16 source db, a v20 **template** db (fresh Odoo 20 with the same modules), a superuser login, and a running Odoo 20 for live defaults (XML-RPC `default_get`). |
-| Odoo 20 source code | first PC: inside the Odoo 20 docker container (host volume unreadable) | Only needed to read field definitions/defaults; set `Project.odoo_source_path` ("Target Odoo code path") to an addons path if available. |
-| Claude memories | `~/.claude/...` | Summarised in the section above. |
+Not in git: the metadata DB (recreate projects and press Map tables, or move it with the
+knowledge base export `/api/knowledge-base/projects/{id}/export` or `pg_dump migrator`);
+`defaults_library/user_rules.json` (global matching rules; do not recreate an
+`ir_config_parameter` rule on key+value - key alone with `on_existing="skip"`); the client,
+template and staging databases; the Odoo containers and clones above.
 
-## What this is
+---
 
-A web tool for **migrating an Odoo database from one version to another**. It is a FastAPI + Jinja app driven by a human operator, interactively, one table at a time — not a batch job.
+## 9. Traps
 
-It is a **general** tool: it is not tied to one database or one version pair. Version-specific knowledge belongs in `src/transformations/` (registry keyed by `(source_ver, target_ver, table)`), and everything else — FK discovery, ordering, remapping — is derived from the catalog at runtime. Implemented pairs: `v12_to_v16` and `v16_to_v20` (started 2026-12-02: `account_reconcile_model`, whose `rule_type` values and new required `trigger` changed meaning). Nothing outside `transformations/` may assume a pair. The registry matches the exact pair, so a 16→18 project does not get v16_to_v20's rules - see ISSUES.md for keying knowledge by the version that changed it instead.
+- **`x_legacy_id` stays NULL until a source row is written into that record.** It is the only
+  thing that tells a migrated row from a template row. Never `SET x_legacy_id = id`.
+- **Copying the template needs it free of connections** (a running Odoo keeps a pool on it).
+  Always go through `pg_admin.copy_database` (blocks connections, terminates, retries, always
+  restores `ALLOW_CONNECTIONS`). If that process is killed mid-copy, run
+  `ALTER DATABASE <template> ALLOW_CONNECTIONS true`.
+- **Tables made by the superuser** (Create target runs as `pg_superuser`) must belong to the
+  owner of Odoo's tables, or later runs as the project user get "permission denied"
+  (`crons.hold_crons` does this for its table).
+- **`id_mapping` direction:** `TableMapping.id_mapping` is stored `{str(target_id): source_id}`
+  and inverted on read; `migration.py::build_id_mapping` returns `{target_id: source_id}`.
+- **`DatabaseService` and `TransactionalDb` must expose the same calls** - a missing
+  `fetchval` once made the classifier swallow errors and type nothing as config
+  (`tests/test_table_types.py` checks). `execute` returns nothing - count first if needed.
+- **Map tables keeps earlier choices** (`?overwrite=true` re-decides). Since a project's source
+  changes with Upgrade source, auto-map drops source columns the source no longer has.
+- **Defaults:** Odoo's `default=False` means "no value" except on a Boolean; a default is used
+  only where the source value is empty.
+- **A step's procedure runs after ALL renames of the step** - use the new names.
+- Still open in the engine: matching keys compared as text; duplicate match keys collapse onto
+  one target row; identifiers are f-string-interpolated (values are parameterised);
+  `defaults_library` is global (an id-valued default would leak across projects);
+  `BaseTransformation.transform` sets a field to None on exception and only prints.
 
-Assumes **superuser on the destination** — it runs `CREATE DATABASE ... TEMPLATE`,
-`DROP DATABASE ... WITH (FORCE)` and `ALTER TABLE` on every table. The source is only ever read.
+---
 
-The central idea: you do **not** build an empty target schema. You take a **fresh, correctly-versioned Odoo database** (the *template*), copy it, and then *merge* the old data into it. So every table migration is an **upsert against records that already exist**, not a fresh load. That premise explains nearly every design decision below.
+## 10. Dead and duplicated code
 
-Each project stores three Postgres connections: **source** (old Odoo), **target** (being built), **template** (clean new-version Odoo).
+- `src/services/migration.py::MigrationService` (Polars/COPY) is dead in the web app; the same
+  file's `PrepareDatabaseService` is live. Don't delete the file.
+- `/api/migrations/*` is abandoned (the UI uses `/api/mappings/*`, `/api/workflow/*`,
+  `/api/stages/*`, `/api/projects/*`). `fk_remapper.py` / `/remap-fks` are no longer used by
+  the run (FKs are translated while writing).
+- `odoo-migration/` is a dead vendored predecessor wired in as a broken gitlink - never import
+  it (opens DB connections at import, holds hardcoded passwords). `git status` always shows it.
+- `templates/setup.html` is dead. `pyproject.toml`'s `[project.scripts]` points at a package
+  that does not exist; use `python -m src.cli.main`. There are no alembic migrations: new
+  model columns are added at startup (`init_db`).
+- `origin/main` is a stale parallel line (no engine) - never merge it.
 
-- Repo: `github.com/primeschool-it/migrator-tool` (remotes `origin` https + `master` ssh — same repo, confusingly named).
-  **`origin/main` is a stale parallel line** forked 2026-03-06: it has no migration engine (no matching, no remapping, no transformations) and still carries dead Flask code. Do not merge it. The real work is the local line.
-- Stack: FastAPI, SQLAlchemy 2.0 async, asyncpg, Jinja2, Typer CLI. Postgres throughout.
+---
 
-## Run it on any PC
+## 11. Reference
 
-Nothing here is machine-specific. You need **Python 3.10+** and a **PostgreSQL you are superuser on**.
-
-```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env          # then edit DATABASE_URL
-createdb migrator             # the tool's OWN metadata db - not a db being migrated
-python app.py                 # -> http://127.0.0.1:5000  (/docs, /redoc)
-```
-
-If `python -m venv` fails with `ensurepip is not available` (Debian/Ubuntu without the
-`python3.X-venv` package) and you have no sudo, use uv:
-`uv venv .venv --python /usr/bin/python3 && uv pip install --python .venv/bin/python -r requirements.txt`.
-A `.venv` copied from another machine does not work: its `pyvenv.cfg` points at the
-other machine's interpreter, so `.venv/bin/python` is missing. Rebuild it, don't copy it.
-Note `pyproject.toml` declares `requires-python >=3.11` while this file says 3.10+; the app
-and all tests run on 3.10.12 (verified 2026-12-02), so the pyproject bound is the stale one.
-
-Tables are auto-created on startup by `init_db()`; there is no migration step to run
-(see Dead code for what `alembic` in the dependencies is worth). CLI: `python -m src.cli.main`
-(`init`, `list-projects`, `create`, `prepare <id>`, `migrate <id> -t <table>`).
-Do **not** use the `migrator` script in `pyproject.toml` — it points at a package that
-does not exist.
-
-`.env` holds only `DATABASE_URL` and `DEBUG`. Everything per-migration — the source,
-target and template connections, and the destination superuser — is entered in the UI and
-stored **per project**. That is why moving machines only costs you the metadata db, and why
-the knowledge base below is worth exporting.
-
-### Verify the machine can actually run a migration
-
-```bash
-pytest tests/                                    # 186 tests (2026-12-04); the 2 integration ones need superuser postgres
-pytest tests/test_integration_new_project.py -v  # needs a real postgres superuser
-```
-
-The integration test is the preflight: it builds a throwaway template db, creates a target
-from it, re-runs that over a live connection, prepares it, and derives the migration order
-from the real catalog. **If it passes, this machine can start a new project.** It *skips*
-rather than fails when no superuser Postgres is reachable, so the unit tests still run
-anywhere. Point it elsewhere with `PGHOST` / `PGPORT` / `PGSUPERUSER` / `PGSUPERPASS`.
-
-**fastapi/starlette are upper-bounded on purpose** (`<0.116` / `<0.42`). Starlette >=1.0 removed
-the `TemplateResponse(name, {"request": ...})` signature this app uses everywhere, so an
-unpinned install resolves to a stack where **every HTML page 500s** with
-`TypeError: unhashable type: 'dict'` while the JSON API still works. Verified good:
-fastapi 0.115.6 / starlette 0.41.3. Also note fastapi >=0.13x registers included routers
-lazily, so `app.routes` stops listing them — introspect via `app.openapi()["paths"]`.
-
-## Architecture — read the code, not the docs
-
-Code lives in **`src/`**. `app.py` is only a uvicorn launcher, not a package.
-
-```
-src/api/main.py          app factory + ALL the HTML page routes, defined inline
-src/api/routes/          projects.py, mappings.py (~2000 lines, per-table work), stages.py (types +
-                         stage plan), workflow.py (create target, run stage), migrations.py (abandoned)
-src/models/              project.py, mapping.py, workflow.py (SQLAlchemy 2.0)
-src/services/            the migration engine: migration_service.py (one table), migration_runner.py
-                         (a stage), table_types.py, fk_graph.py, table_migrator.py (mapping -> engine)
-src/transformations/     registry keyed by (source_ver, target_ver, table); v12_to_v16, v16_to_v20
-defaults_library/        field defaults + matching rules (static list + user JSON overlay)
-templates/               Jinja pages (project_detail = the 3 steps, tables, table_mapping_edit)
-docs/ENGINE.md           detailed engine reference, by area
-tests/                   pytest; integration tests need a superuser postgres
-```
-
-> The old `FASTAPI_MIGRATION.md` / `NEW_ARCHITECTURE.md` (an `app/` package and Flask setup that
-> never existed in this form) were deleted 2026-12-04 and `readme.md` was rewritten as a pointer
-> here. If an old doc or comment disagrees with `src/`, trust `src/` and fix the doc.
-
-### The migration algorithm
-
-Primary keys are **project-specific** and the target already holds the template's
-rows, so source ids can never be reserved or preserved. Migrated rows therefore
-get **fresh target ids**, and `x_legacy_id` is what ties a target row back to the
-source row it came from. That column is the identity spine of the whole system.
-
-1. **Create target from template** — `CREATE DATABASE ... TEMPLATE`. Unconditionally
-   destructive. The **live** path is `workflow_service.recreate_target_database` (what the UI
-   button calls); `PrepareDatabaseService.recreate_from_template` does the same job but is only
-   reachable through the abandoned `/api/migrations/*` router. Never issue that statement
-   directly from either: go through `pg_admin.copy_database`, which owns the quiescing
-   described in Traps.
-2. **Prepare** (now part of step 1) — `create_legacy_id_columns` adds `x_legacy_id INTEGER`
-   (nullable) plus an index to every table with an `id`. **It is deliberately left NULL**; see Traps.
-3. **Migrate a table** (`MigrationService.migrate_table`, `src/services/migration_service.py`)
-   — read source, apply any registered transformation, build a `{source_id → target_id}`
-   lookup from three layers in order (`x_legacy_id`, the UI-stored `id_mapping`, then
-   `matching_columns`), then split rows into inserts vs updates. `id` is never written;
-   `x_legacy_id = source_id` is stamped on every migrated row.
-4. **Translate FKs while writing** (2026-12-04, in `migrate_table`) — each FK column's source
-   value becomes the target id through the parent's `_id_translation` (`x_legacy_id`, then
-   xmlid) *before* matching and writing, so criteria on an FK compare target ids and no
-   written row ever holds a source id. A parent loaded later (later in the run, a later
-   stage, or the table itself) leaves the value empty and returns it as `pending_fks`;
-   `resolve_pending` fills it once the parent is in. A parent row that does not exist:
-   empty on insert, the target's value kept on update, and a new row whose **required** FK
-   cannot be translated is not written (counted in the warnings). Defaults apply *after*
-   translation, so a default `company_id = 1` is a target id and is never translated.
-   The old after-the-fact repair (`FKRemapper`, phase 2/2b) is no longer used by the run:
-   it could not tell a source id from a target id and translated some values twice - the
-   integration test caught exactly that (a line moved from Acme to Globex).
-
-`src/services/fk_graph.py` derives the FK-safe **migration order** (parents first) from
-`pg_constraint`, ordering by **required** FKs only - with those, Odoo 20 has no cycle.
-Optional back-links (`res_partner.company_id`) wait as pending FKs and are filled at the end.
-
-**There is no ID shuffle.** It was deleted (2026-07). It renumbered target PKs so source
-ids could be inserted verbatim, which cannot work when ids are project-specific — and it
-dropped the very FK constraints whose `ON UPDATE CASCADE` it depended on. If you find a
-reference to it, it is stale.
-
-### The operator sequence — three steps, the last one in stages (2026-12-04)
-
-`/projects/{id}`: **1 Target database → 2 Map tables → 3 Migrate, stage by stage.**
-
-1. **Create / Recreate target** copies the template *and* adds `x_legacy_id` everywhere
-   (`create_legacy_id_columns(finish=False)` inside `create_database_from_template`). There is
-   no separate Prepare step any more: it needed nothing but the fresh copy, and a copy without
-   it is useless. A run against an unprepared target stops up front with that instruction.
-2. **Map tables** = `load-both` + `auto-map` + `POST /api/stages/projects/{id}/classify`, one
-   button (project page and Tables page). Earlier choices are kept; `?overwrite=true` re-decides.
-3. **Stages** (`GET /api/stages/projects/{id}`, `start-migration?stage=N`): each stage is one
-   transaction with its own report; Dry run then Run. See *Table types and stages* below.
-
-Removed from the UI: Prepare (both pages), Skip System Tables, Auto-Map as its own button,
-Complete/Reset. The old endpoints still exist.
-
-### Table types and stages (2026-12-04)
-
-`src/services/table_types.py`. `TableMapping.table_type` (+ `type_reason`, `on_match`) replaces the
-bare skip flag as the decision; `skip` is kept in step with it so older code paths agree.
-
-| type | migrated | stage | rule (first match wins) |
-|---|---|---|---|
-| wizard | no | - | transient model or its link table (`wizard_tables`) |
-| system | no | - | `system_tables.classify`, or a link table between two unmigrated tables |
-| excluded | no | - | no source table, or skipped by the operator |
-| link | yes | after both sides | table without `id` |
-| foundation | yes | 1 | `res_partner`, `res_company`, `res_users` |
-| lookup | no | - | template has rows and **every** source row's xmlid exists in the template (ids checked against the source table: `ir_model_data` keeps xmlids of deleted rows) - links to it go through the xmlid |
-| config | yes | 2 | the **template** has rows (classified from the template, not the target) |
-| data | yes | 3 | everything else |
-
-Tables on the system list (`system_tables.SKIP_EXACT` / `SKIP_PATTERNS`) are never migrated
-whatever type the project stored (`effective_type`): Map tables keeps existing types, so adding a
-table to the list must still take effect on old projects. `ir_model_data` is on it (2026-12-11).
-
-`plan_stages` raises a table's stage to that of every migrated table it **requires** (NOT NULL
-FK), so a stage never needs a later one; link tables land after both sides. The load order is
-then computed **per stage**: required FKs are hard, optional FKs are preferences (parent first
-unless that is impossible inside a cycle) so a parent is translated in time for matching on that
-column. Ordered across all stages, `account_tax` waited on a chain through `res_company` and
-`account_move` and loaded after its own repartition lines (`tax_id` empty during matching). Optional links that
-point *forward* (`res_company` -> its journals) are written empty and stored in the target's
-`migrator.pending_fk` table; the run that loads the parent fills them. A stage refuses to run
-(non-dry) when a required parent of an earlier stage has no migrated rows yet.
-Run log = log of ONE cycle (cleared by Recreate target): one line per step, `problems` only
-when there is something (`services/cycle_report.py`, shared `ROUTINE_NOTES`); page "Log of this
-cycle" + text download.
-Inside a table the page shows the phase and rows written (`PhaseClock` in migration_service);
-slow tables (>5 s) say where their time went on the log line.
-A migrated table with no column mapped is skipped (`table_migrator.NO_COLUMNS`) and listed under
-"check" in the cycle log - not failed. Built-in library defaults apply only to columns the target has.
-Files step (`services/filestore.py`): rsync of the attachments' files the target uses, source
-folder (local/SSH) -> target folder; manual only (Copy files button), Full run never copies. Edit project -> Filestore.
-Crons (`services/crons.py`): all off from Create target / every stage / Finalize, intended state in
-the target's `x_migrator_cron_hold`; step 6 "Activate crons" restores it (source wins, else template).
-Version steps (`src/knowledge/v<N>_to_v<N+1>/`, `services/version_steps.py`, ENGINE "Version steps"):
-step 0 "Upgrade source" = staging copy `migrator_staging_p<id>` brought up one version at a time,
-then the project reads it. Knowledge per step+module, OpenUpgrade as spec only (AGPL) - our SQL.
-Ported by hand so far: ENGINE "Hand-written ports". A real 10 -> 16 db now runs end to end
-(2026-12-18): Upgrade source -> Map tables -> Full run kept, Odoo 16 agrees with v10. Open: TODO.md.
-Defaults: Map tables fills them; Odoo itself answers first via `odoo shell` in container
-odoo<major>0_dev (services/odoo_shell.py) - XML-RPC is blocked per model by OCA rpc_helper here.
-Odoo source clones per branch: /mnt/disk2/work/odoo/<version>; OpenUpgrade: /mnt/disk2/work/openupgrade.
-Full run (`services/full_run.py`, button on the project page): Recreate -> Map tables -> stages
-1-3 + Finalize in ONE transaction, kept only if no table failed; the one-by-one buttons stay.
-Progress banner (`services/progress.py`): Map tables is done only when pressed since the last
-Recreate target (a `map` entry in the run log, which recreate clears) and no table drifted
-(`mapping_drift`: a module installed since). The user wants this strictly sequential.
-`on_match` (per table, else rule-library `on_existing="skip"` -> keep_target, else
-`table_types.DEFAULT_ON_MATCH` (uom_uom, res_groups, ir_cron -> keep_target), else overwrite):
-`overwrite` | `fill_empty` (only columns empty in the target) | `keep_target` (only the
-`x_legacy_id` stamp). On project data (16->20 demo): 3 foundation, 39 config, 54 data, 45 link,
-7 lookup, 53 system, 89 wizard, 99 excluded.
-
-**Trap found building it:** `DatabaseService` had no `fetchval` (only `TransactionalDb` did); the
-classifier's `except Exception` swallowed the AttributeError and *no* table looked like config.
-`tests/test_table_types.py` now checks both classes expose the same calls.
-
-## Reference — read the part you are changing
-
-[docs/ENGINE.md](docs/ENGINE.md), one section per area: the knowledge base (export/import);
-skipping Odoo's own tables; reading the two databases; type coercion (v16 jsonb); stored related
-fields; unique-key matching; xmlid / company-dependent JSON / transformation hooks; `on_existing`;
-field defaults (schema, live Odoo, source code); one process / one loop; schema changes without
-alembic; ordering constraints. Bug history: [WORKLOG.md](WORKLOG.md). Open gaps:
-[ISSUES.md](ISSUES.md). Staged plan: [MIGRATION_PLAN.md](MIGRATION_PLAN.md).
-
-## Traps
-
-**`x_legacy_id` must stay NULL until a source row is written into that record.** It is the
-only thing distinguishing a migrated row from a template row. Prepare used to run
-`UPDATE <table> SET x_legacy_id = id`, which made every template row claim to be the source
-row with the same id — `migrate_table` then matched unrelated source records onto template
-rows and overwrote them. Same reason `FKRemapper` guards every UPDATE with
-`x_legacy_id IS NOT NULL`: a template row's FK already holds a valid target id that may
-coincide with some source row's legacy id, and rewriting it would re-point it at the wrong
-parent. M2M tables have no `id`, so they never get stamped — the remapper **refuses** them
-rather than guessing.
-
-**The copy needs the *template* free of connections, not just the target.** `CREATE DATABASE ...
-TEMPLATE t` fails with `source database "t" is being accessed by other users` if anything at all is
-connected to `t`, and a running Odoo holds an idle pool open on it — so in practice the template is
-never idle. Terminating its backends is not enough either: the pool reconnects within milliseconds
-and the copy loses the race. `src/services/pg_admin.py` is the answer — `copy_database` sets
-`ALLOW_CONNECTIONS false`, terminates, copies with retries, and **always** restores the flag in a
-`finally`. Both live callers (`workflow_service.recreate_target_database` and
-`PrepareDatabaseService.recreate_from_template`) go through it. Two consequences: if that process is
-killed mid-copy the template stays unreachable until someone runs
-`ALTER DATABASE ... ALLOW_CONNECTIONS true`; and blocking requires database-owner or superuser
-rights, so without them it degrades to terminate-and-retry rather than failing.
-
-**The `id_mapping` direction is inverted between subsystems:**
-- `TableMapping.id_mapping` is persisted as `{str(target_id): source_id}` and inverted on
-  read in `migration_service.py`.
-- `migration.py::build_id_mapping` returns `{target_id: source_id}`.
-
-Check the direction every single time.
-
-**Still live (open):**
-- Duplicate match keys collapse many source rows onto one target row, last-write-wins.
-- Matching keys are compared **as strings** in `migration_service.py`.
-- `BaseTransformation.transform` sets a field to `None` on exception and only `print`s.
-- Identifiers are f-string-interpolated into SQL (values are parameterised; identifiers are not).
-- `defaults_library` / matching-rule `library` are **global** JSON files with no `project_id`,
-  applied to every project. Shipped values are all scalars so this is latent — but `add_default`
-  takes free text, so the first ID-valued default (`company_id = 1`) silently leaks across
-  projects. IDs are project-specific; this violates that.
-- `OdooDefaultsService` is synchronous XML-RPC. The live callers (`projects.test-odoo`,
-  `mappings.fetch-defaults`) push it onto `asyncio.to_thread`; the older
-  `mappings.fetch-odoo-defaults` still blocks the event loop.
-
-**Staged runs: built 2026-12-04** (see *Table types and stages*; plan and what is still open in
-[MIGRATION_PLAN.md](MIGRATION_PLAN.md)).
-
-**Not handled yet — see [ISSUES.md](ISSUES.md)** (recorded 2026-12-02): polymorphic
-`res_model`/`res_id` references are never remapped; most 12→16 data-model changes have no transformation (`account_invoice` →
-`account_move` above all); non-English `ir_translation` values are dropped; `ir_sequence_<id>` PG
-sequences do not follow the new ids; the filestore is not copied; no post-migration `-u all` or
-accounting checks. Read it before starting new work, and update it as items are fixed.
-
-## Dead and duplicated code
-
-- **`src/services/migration.py::MigrationService` (Polars/`COPY`) is dead in the web app** — superseded by `migration_service.py` and semantically incompatible with it (writes `id`, no upsert, no `x_legacy_id`, no transformations, no M2M). Reachable only via the CLI and the unused `/api/migrations/*` router. **But `PrepareDatabaseService` in that same file is live and essential** — `create_legacy_id_columns` (step 2) is called from `workflow_service` and `mappings.py`. Its `recreate_from_template` (step 1) is *not* on the live path; the UI creates the target through `workflow_service.recreate_target_database`. Don't delete the file.
-- **`/api/migrations/*` is abandoned.** The UI only calls `/api/mappings/*` and `/api/workflow/*`. Prepare-database and auto-map/migrate each exist in *three* routers.
-- **`odoo-migration/` is a dead vendored predecessor** — the old script-based tool from a different org (`gitlab.com/tkopen/odoo-migration`), imported by nothing. It's wired in as a **broken gitlink with no `.gitmodules`**, so a fresh clone gets an empty directory and `git status` shows it permanently dirty. **Never import it**: its `config.py` opens Postgres connections at import time and contains hardcoded superuser passwords. Do not confuse it with the live top-level `defaults_library/`.
-- `pyproject.toml` is broken: `[project.scripts] migrator = "app.cli.main:app"` points at a non-existent package (should be `src.cli.main:app`), hatchling has no packages config, and `alembic` is declared but **there are no alembic migrations**. Schema changes have no migration path.
-- **`templates/setup.html` is dead** — nothing in `src/` renders it. It carries its own Source /
-  Target / Template connection blocks, so it looks like a live page when you grep for form fields.
-  The two live pages with those blocks are `project_edit.html` (`/projects/{id}/edit`, editable) and
-  `project_detail.html` (`/projects/{id}`, read-only cards).
-
-## Working here
-
-- **Never fix the destination database. Fix the process that fills it.** When a migration fails or
-  produces something wrong, the repair belongs in the pipeline — a transformation, a coercion, a
-  matching rule, a skip rule, a default — never a hand-written `UPDATE`, `INSERT` or `ALTER` against
-  the target. The target is disposable by design: step 1 drops it and recreates it from the
-  template, so any manual repair is erased on the next run and, worse, hides the defect until the
-  same migration is run against a real client database where nobody knows to repeat the patch. The
-  test of a fix is: **drop the target, run create → map → prepare → migrate on a fresh copy of the
-  template, and get a correct database with no manual step.** If that is not true, the fix is not
-  finished. The same applies to the source and template: the source is read-only, and editing the
-  template to dodge a migration bug moves the problem rather than solving it.
-- **This is a tool for migrating databases, not the migration of one database.** Whatever project
-  is loaded while you work — FaturAqui, a v12→v16 pair, one client's data — is the case being
-  driven, never the specification. Fixing a failure by naming the table, database, company or id in
-  front of you looks like progress and is a regression: the next database hits the same failure
-  under a different name, with a special case now in the way. Solve at the level of the mechanism.
-  A jsonb column takes a wrapped value because *v16 stores translated fields as jsonb* — read the
-  target's column types and coerce; do not enumerate the five tables that failed today. Rules are
-  keyed on **table and column names only**: no ids, no database names, no credentials — that is
-  what makes the knowledge base portable between machines. Version-specific behaviour lives in
-  `src/transformations/` and nowhere else. Prefer defaults that degrade safely on an unfamiliar
-  database: unrecognised tables are migrated rather than skipped, unknown types pass through
-  untouched.
-- Declarative over imperative: mappings describe *what* to migrate; Python does the migrating. Keep logic in Python, not in DB fields.
-- Validation belongs in the UI; execution in Python.
-- **Never use `alert()` / `confirm()` / `prompt()`.** `base.html` defines `uiConfirm()` and
-  `uiAlert()` - one styled modal for the whole app, promise-returning so callers stay `await`-shaped,
-  with tones (danger / warning / info / success), Esc to cancel and Enter to confirm. Pass `items:
-  [{label, note}]` for a list of records: the identifier renders in mono and its explanation in
-  quieter prose underneath, which stays readable past a handful of entries where `detail` free text
-  does not.
-- Matching criteria are remembered. `TableMapping.matching_columns` is per project, so
-  `PATCH .../matching-criteria` also writes the choice to the global rule library
-  (`defaults_library/matching_rules.py` + `user_rules.json`) unless `remember=false`, and auto-map
-  fills any empty criteria from that library. Choosing "res_users matches on login" once makes it
-  the default in every project after it.
-- HTML forms post via htmx (`hx-post` + `hx-target="#form-result"`), so a successful save swaps a
-  partial in and **nothing else on the page changes** — no reload, no field reset. On the long
-  connection forms that reads as "the button does nothing". `partials/form_success.html` therefore
-  fires `showToast()` and scrolls itself into view; keep that when adding new form results.
-- Explicit SQL over dynamic cleverness.
-- `tests/` holds 186 tests (`pytest tests/`, 2026-12-04; integration ones run when a superuser postgres is reachable, and they did on this machine). They cover the engine's pure logic — fk graph, remapper,
-  transformations, knowledge base, operations, progress, type coercion, schema defaults — plus two
-  integration tests that skip unless a superuser Postgres is reachable. Nothing covers the HTML routes
-  or the UI, so changes there still have to be verified by driving the actual flow against a real
-  source/target/template trio.
-- Secrets: project DB passwords are stored **in plaintext** in the tool's own database, and in `odoo-migration/config.py`. Don't propagate them into logs, commits, or new files.
+| File | What |
+|---|---|
+| [TODO.md](TODO.md) | what must be finished before a client's final migration - keep current |
+| [docs/ENGINE.md](docs/ENGINE.md) | engine reference by area: knowledge base, system tables, type coercion, related fields, unique keys, xmlid, defaults, version steps, hand-written ports, finalize, records in use, crons, files |
+| [WORKLOG.md](WORKLOG.md) | every bug and change: symptom / cause / fix / test, newest first |
+| [ISSUES.md](ISSUES.md) | design gaps recorded 2026-12-02 (several since fixed - check WORKLOG) |
+| [MIGRATION_PLAN.md](MIGRATION_PLAN.md) | the staged-run plan (2026-12-04) |
+| `scripts/odoo_check.py` | ask the target's Odoo whether the migrated data is sound |
+| `scripts/knowledge_from_openupgrade.py`, `scripts/knowledge_from_apriori.py` | regenerate the generated knowledge files |

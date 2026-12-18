@@ -35,9 +35,9 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
   agrees with v10 on every invoice/payment state and amount.
 - [ ] **Bank statement lines without an entry** (13 -> 14, OpenUpgrade
   fill_statement_lines_with_no_move): not ported - the 10 -> 16 db had no statement lines.
-- [ ] **Odoo check as a tool step**: what was run by hand on 2026-12-18 (odoo shell in the
-  target: recompute invoice totals / payment flags vs stored, balanced entries, read every
-  model) belongs after Finalize as a report.
+- [ ] **Odoo check as a tool step**: `scripts/odoo_check.py <project>` (2026-12-18: odoo
+  shell in the target - invoice totals / payment flags recomputed vs stored, balanced
+  entries, models readable) should run after Finalize and show on the project page.
 - [ ] **base_automation 10 -> 11:** each rule needs its delegated ir.actions.server.
 
 - [ ] **b) Payment term lines, 16 -> 20 conversion** (`account_payment_term_line`). v16 `value =
