@@ -118,6 +118,22 @@ class ProjectUpdate(BaseModel):
     filestore_source_path: Optional[str] = Field(default=None)
     filestore_target_path: Optional[str] = Field(default=None)
 
+    @field_validator("target_odoo_url", "odoo_source_path", "filestore_source_path",
+                     "filestore_target_path")
+    @classmethod
+    def drop_trailing_slash(cls, v: Optional[str]) -> Optional[str]:
+        """'http://x.localhost/' and '/srv/filestore/' are saved without the end slash."""
+        return trim_slash(v)
+
+
+def trim_slash(v: Optional[str]) -> Optional[str]:
+    if v is None:
+        return None
+    v = v.strip()
+    if len(v) > 1 and v.endswith("/") and not v.endswith("://"):
+        v = v.rstrip("/") or "/"
+    return v or None
+
 
 class ProjectResponse(ProjectBase):
     """Project response with all data."""

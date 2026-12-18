@@ -11,6 +11,16 @@ right database with no manual step.
 
 ---
 
+## 2026-12-18 — A trailing slash never loses a save
+
+- **symptom:** `POST /api/projects/` (end slash) got a 307 redirect; a client that does not
+  repeat the POST lost the project. User: "while saving you should always fix it if someone
+  writes trailing slash".
+- **fix:** middleware in `api/main.py` drops a trailing slash before routing (no route ends in
+  one). Saved Odoo URL / Odoo source folder / filestore folders are stored without the end
+  slash (`schemas/project.py::trim_slash`, also used by the edit form).
+- **test:** `tests/test_trailing_slash.py`.
+
 ## 2026-12-15 — Crons: off during the migration, "Activate crons" turns them on
 
 - **ask (user):** crons must come over inactive - they could do things they should not on a

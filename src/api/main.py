@@ -40,6 +40,17 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     
+    # "/api/projects/" and "/api/projects" are the same address. No route ends in "/", so
+    # a trailing slash is dropped before routing - otherwise FastAPI answers a POST with
+    # a 307 redirect and a client that does not repeat the POST loses the save.
+    @app.middleware("http")
+    async def drop_trailing_slash(request: Request, call_next):
+        path = request.scope["path"]
+        if len(path) > 1 and path.endswith("/"):
+            request.scope["path"] = path.rstrip("/") or "/"
+            request.scope["raw_path"] = request.scope["path"].encode()
+        return await call_next(request)
+
     # Templates
     templates = Jinja2Templates(directory=str(settings.template_dir))
     app.state.templates = templates
@@ -273,15 +284,16 @@ def create_app() -> FastAPI:
         # Live-Odoo settings. Blank URL/db/login clear the setting (they are optional and
         # the operator must be able to unset them); a blank password keeps the stored one,
         # like every other password on this form.
-        update_data["target_odoo_url"] = target_odoo_url or None
+        from src.schemas.project import trim_slash
+        update_data["target_odoo_url"] = trim_slash(target_odoo_url)
         update_data["target_odoo_db"] = target_odoo_db or None
         update_data["target_odoo_user"] = target_odoo_user or None
-        update_data["odoo_source_path"] = odoo_source_path or None
+        update_data["odoo_source_path"] = trim_slash(odoo_source_path)
         update_data["filestore_source_kind"] = "ssh" if filestore_source_kind == "ssh" else "local"
         update_data["filestore_source_host"] = (filestore_source_host.strip() or None
                                                 if filestore_source_kind == "ssh" else None)
-        update_data["filestore_source_path"] = filestore_source_path.strip() or None
-        update_data["filestore_target_path"] = filestore_target_path.strip() or None
+        update_data["filestore_source_path"] = trim_slash(filestore_source_path)
+        update_data["filestore_target_path"] = trim_slash(filestore_target_path)
         if target_odoo_password:
             update_data["target_odoo_password"] = target_odoo_password
         
