@@ -502,6 +502,47 @@ async def filestore_step(
     )
 
 
+@router.post("/projects/{project_id}/upgrade-source")
+async def upgrade_source_step(project_id: int, background_tasks: BackgroundTasks,
+                              db: AsyncSession = Depends(get_db)):
+    """Staging copy of the source, brought up to the target version step by step
+    (services/version_steps.py). The client's source is only read."""
+    result = await db.execute(select(Project).where(Project.id == project_id))
+    if not result.scalar_one_or_none():
+        return {"success": False, "error": "Project not found"}
+
+    async def work(progress, bg_db):
+        from src.services.version_steps import upgrade_source
+        service = WorkflowService(bg_db)
+        try:
+            proj = await service._get_project(project_id)
+            out = await upgrade_source(proj, say=lambda m: progress.set_status("running", m))
+            await bg_db.commit()
+            failed = [s for s in out["steps"] if s.get("error")]
+            problems = None
+            if failed or out.get("gaps"):
+                problems = {k: v for k, v in (
+                    ("failed", [{"table": s["step"], "error": s["error"]} for s in failed]),
+                    ("unexpected", [f"{g}: no knowledge yet - tables changed in this step "
+                                    "arrive in their old shape" for g in out.get("gaps", [])]),
+                ) if v}
+            await _record(service, project_id, "upgrade", None, False,
+                          not failed and out["switched"], out["summary"], None, problems)
+            progress.set_result(out)
+            progress.percent = 100
+            if failed:
+                progress.set_error(out["summary"])
+            else:
+                progress.set_status("complete", out["summary"])
+        except Exception as e:  # noqa: BLE001
+            progress.set_error(f"{type(e).__name__}: {e}")
+            await _record(service, project_id, "upgrade", None, False, False,
+                          f"Upgrade source: {e}")
+
+    return start_operation(background_tasks, f"upgrade-{project_id}", work,
+                           start_message="Upgrading a copy of the source...")
+
+
 async def _target_db(db, project_id):
     result = await db.execute(select(Project).where(Project.id == project_id))
     project = result.scalar_one_or_none()

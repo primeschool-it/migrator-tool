@@ -245,6 +245,38 @@ and lacks - never the whole folder, never replacing a file (the template's wins)
 or SSH (key login, rsync on the remote); target: local. Runs as the tool's user, no Docker.
 Recreate target copies the database, not its folder: files from an earlier cycle stay (harmless).
 
+## Version steps - the source brought up one version at a time (2026-12-18)
+
+Knowledge per version **pair** (`transformations/v12_to_v16`, `v16_to_v20`) does not scale:
+10->16, 11->17, 12->16... would each repeat the same facts. Version knowledge is now kept per
+**single step** and applied to the data **in order**:
+
+    source --copy--> migrator_staging_p<id> --10->11--> --11->12--> ... --15->16-->
+                                     then Map tables / stages / Finalize copy it (16 -> 16)
+
+- **Where:** `src/knowledge/v<N>_to_v<N+1>/<module>.py`, each defining `KNOWLEDGE = Knowledge(...)`:
+  facts (module/model/table/field/column/xmlid renames, value maps), an optional SQL
+  `procedure` for restructurings (merges, splits), `checks`, `status` draft|verified, `source`,
+  `notes` (known gaps). `base.py` of each step (module renames/merges) is generated from
+  OpenUpgrade's apriori.py by `scripts/knowledge_from_apriori.py`; module files are written by
+  hand from OpenUpgrade's migration scripts.
+- **OpenUpgrade is the specification, not the code** (it is AGPL-3): facts are read from it,
+  SQL is ours, with tests.
+- **Runner:** `services/version_steps.py`. A step = one transaction: base's module renames and
+  merges, then the facts + procedure of every *installed* module (base always), then the
+  checks: `ALWAYS` (partners, attachments, messages, journal debit/credit) plus the module's
+  own, measured before and after; any difference or error undoes the whole step and stops.
+  `x_migrator_version` in the staging db records the version reached: a rerun continues,
+  never repeats. A step with no knowledge still advances (reported as "no knowledge yet" -
+  tables changed in it arrive in their old shape).
+- **Project step 0, Upgrade source** (`POST /api/workflow/projects/{id}/upgrade-source`): drops
+  and re-copies the staging db from the ORIGINAL source every time, runs the steps, and when
+  all went through switches `source_db`/`source_version` to the staging copy, keeping
+  `original_source_db`/`original_source_version`. A failed rerun switches back to the
+  original. The client's source is only read. Then Create target, Map tables, stages as usual.
+- **Model rename** rewrites every text column named model/res_model/relation/src_model/
+  model_name/res_model_name, translations (`model,field`), and the model's/fields' xmlids.
+
 ## Crons - off until the operator says so (2026-12-15)
 
 `services/crons.py`. Every `ir_cron` row of the target is inactive from Create / Recreate target

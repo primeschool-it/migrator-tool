@@ -11,6 +11,19 @@ right database with no manual step.
 
 ---
 
+## 2026-12-18 — Version steps: the source upgraded one version at a time (framework)
+
+- **ask (user):** migrate a real Odoo 10 database to 16; knowledge applied step by step
+  (10->11->...->16), not per version pair.
+- **design:** see ENGINE "Version steps". Staging copy of the source, steps applied in order
+  inside one transaction each, checks before/after, version marker, project step 0.
+- **knowledge so far (draft, from OpenUpgrade as spec):** base module renames/merges for
+  10->11, 11->12, 12->13 (generated); base_automation 10->11; product (uom, attributes),
+  stock (procurement rule, incoterms), auth_signup 11->12.
+- **test:** `tests/test_version_steps.py` (real Postgres: v10 -> v12 with the real files; a step
+  that deletes a partner is undone and stops; rerun repeats nothing).
+- **next:** facts extractor for the module scripts; 12->13 invoice merge; 13->14 payments.
+
 ## 2026-12-18 — A trailing slash never loses a save
 
 - **symptom:** `POST /api/projects/` (end slash) got a 307 redirect; a client that does not

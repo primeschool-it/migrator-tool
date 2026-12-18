@@ -80,6 +80,11 @@ class Project(Base):
     filestore_source_path: Mapped[Optional[str]] = mapped_column(String(1000), default=None)
     filestore_target_path: Mapped[Optional[str]] = mapped_column(String(1000), default=None)
 
+    # Upgrade source (services/version_steps.py): the client's real source, kept while
+    # source_db / source_version point at the staging copy brought up to the target version.
+    original_source_db: Mapped[Optional[str]] = mapped_column(String(255), default=None)
+    original_source_version: Mapped[Optional[str]] = mapped_column(String(10), default=None)
+
     # Database preparation status
     is_prepared: Mapped[bool] = mapped_column(Boolean, default=False)
     prepared_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), default=None)

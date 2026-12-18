@@ -7,6 +7,20 @@ stages run. Details and history: WORKLOG.md, ISSUES.md, docs/ENGINE.md.
 
 ## Open
 
+- [ ] **Version steps - knowledge, layer 2 (facts extractor).** Read the rename lists
+  (model/table/field/column/xmlid renames) of OpenUpgrade's per-module pre-migration scripts
+  as data, per step, into draft `src/knowledge/v<N>_to_v<N+1>/<module>.py` files. Branches
+  14.0+ keep scripts under `openupgrade_scripts/scripts/<module>/<version>/`.
+- [ ] **12 -> 13: invoices merged into account_move** (OpenUpgrade 13.0 account
+  post-migration `migration_invoice_moves` as spec): invoice fields onto their move, invoice
+  lines matched to move lines (strict, then relaxed), draft/cancelled invoices get a move, taxes,
+  analytic tags, invoice<->payment links. Checks: invoice count by type/state, totals.
+- [ ] **13 -> 14: payments become journal entries**, `type` -> `move_type`,
+  `invoice_payment_state` -> `payment_state` (OpenUpgrade 14.0 account).
+- [ ] **15 -> 16: move line `display_type`** product/tax/payment_term (no
+  `exclude_from_invoice_tab`).
+- [ ] **base_automation 10 -> 11:** each rule needs its delegated ir.actions.server.
+
 - [ ] **b) Payment term lines, 16 -> 20 conversion** (`account_payment_term_line`). v16 `value =
   'balance'` no longer exists in v20 (explicit percentages), day settings changed. Lines of
   *matched* terms are already handled (template's kept); still needed for terms that exist only

@@ -68,6 +68,38 @@
             <div id="full-run-result" class="hidden mt-3 text-xs text-slate-600"></div>
         </div>
 
+        {% set _src_v = (project.original_source_version or project.source_version) %}
+        {% if project.original_source_db or (_src_v.split('.')[0]|int) < (project.target_version.split('.')[0]|int) %}
+        <!-- 0: Upgrade source - a staging copy brought to the target version, step by step -->
+        <div id="stage-upgrade" class="mb-6 pb-6 border-b border-slate-200">
+            <div class="flex items-start gap-4">
+                <div class="stage-number w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 font-bold flex-shrink-0">0</div>
+                <div class="flex-1">
+                    <h3 class="font-semibold text-slate-900">Upgrade source ({{ _src_v }} &rarr; {{ project.target_version }})</h3>
+                    <p class="text-slate-600 text-sm">
+                        Copies the source to a staging database and applies the version knowledge one
+                        step at a time ({{ _src_v }} &rarr; &hellip; &rarr; {{ project.target_version }}), checking after
+                        each step that nothing was lost. The client's source is only read. When every
+                        step goes through, the project reads the staging copy. Run it again to start
+                        over from the original.
+                    </p>
+                    <div class="text-xs text-slate-500 mt-1 font-mono">
+                        {% if project.original_source_db %}
+                        source: {{ project.original_source_db }} ({{ project.original_source_version }})
+                        &rarr; reading {{ project.source_db }} ({{ project.source_version }})
+                        {% else %}
+                        source: {{ project.source_db }} ({{ project.source_version }}) - not upgraded yet
+                        {% endif %}
+                    </div>
+                    <div class="flex gap-2 mt-3">
+                        <button onclick="upgradeSource(this)" class="px-3 py-1.5 bg-indigo-600 text-white text-sm rounded hover:bg-indigo-700 disabled:opacity-50">Upgrade source</button>
+                    </div>
+                    <div id="upgrade-status" class="hidden mt-3 text-sm"></div>
+                </div>
+            </div>
+        </div>
+        {% endif %}
+
         <!-- 1: Target database -->
         <div id="stage-setup" class="mb-6 pb-6 border-b border-slate-200">
             <div class="flex items-start gap-4">
@@ -372,7 +404,7 @@ async function loadProjectStatus() {
 }
 
 const STEP_LABEL = e => ({stage: `Stage ${e.stage}`, finalize: 'Finalize', map: 'Map tables',
-                          full: 'Full run', filestore: 'Files', crons: 'Crons'}[e.kind] || e.kind) + (e.dry_run ? ' (dry run)' : '');
+                          full: 'Full run', filestore: 'Files', crons: 'Crons', upgrade: 'Upgrade source'}[e.kind] || e.kind) + (e.dry_run ? ' (dry run)' : '');
 
 // Since the last Recreate target. A step that went well is one line; a step with
 // problems opens to them (services/cycle_report.py decides what is a problem).
@@ -893,6 +925,30 @@ async function runFilestore(dryRun, btn, operationId = null) {
             <span class="font-mono">${(d.not_in_source_sample || []).slice(0, 5).map(escapeHtml).join(', ')}</span></div>`;
     }
     setTimeout(() => { loadStages(); loadCycleLog(); }, 300);
+}
+
+async function upgradeSource(btn) {
+    const ok = await uiConfirm({
+        title: 'Upgrade source?',
+        message: 'Builds the staging copy again from the client\'s source.',
+        detail: 'The source itself is only read. Afterwards Create / Recreate target and Map '
+              + 'tables, so the target is filled from the upgraded copy.',
+        confirmLabel: 'Upgrade',
+    });
+    if (!ok) return;
+    btn.disabled = true;
+    const status = document.getElementById('upgrade-status');
+    status.className = 'mt-3 text-sm text-slate-600';
+    status.textContent = 'Starting...';
+    const r = await trackOperation(`/api/workflow/projects/{{ project.id }}/upgrade-source`,
+        {onProgress: (pct, msg) => { status.textContent = msg || ''; }});
+    btn.disabled = false;
+    const d = r.result || {};
+    status.className = 'mt-3 text-sm ' + (!r.ok ? 'text-red-700' : (d.gaps || []).length ? 'text-amber-700' : 'text-green-700');
+    status.innerHTML = escapeHtml(d.summary || r.message || '')
+        + (d.steps || []).map(s => `<div class="text-xs ${s.error ? 'text-red-700' : 'text-slate-600'}">${escapeHtml(s.summary)}</div>`).join('');
+    loadCycleLog();
+    if (d.switched) setTimeout(() => location.reload(), 1500);
 }
 
 async function loadCrons() {
