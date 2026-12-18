@@ -37,8 +37,9 @@ def test_reads_a_literal_default_from_a_multiline_field(tmp_path):
     assert found == {"chaining_type": "suggest", "sequence": 10, "active": True}
 
 
-def test_callable_defaults_are_left_out(tmp_path):
-    # These need a live ORM; the text of a lambda is worse than nothing.
+def test_common_callables_are_read_others_left_out(tmp_path):
+    # Odoo's everyday callables have a known meaning (source_defaults.known_callable);
+    # any other one needs a live ORM - the text of a lambda is worse than nothing.
     write(tmp_path, "m.py", """
         from odoo import fields, models
 
@@ -48,8 +49,10 @@ def test_callable_defaults_are_left_out(tmp_path):
             company_id = fields.Many2one(default=lambda self: self.env.company)
             date = fields.Date(default=fields.Date.today)
             state = fields.Selection(default='draft')
+            code = fields.Char(default=lambda self: self._next_code())
     """)
-    assert find_model_defaults([str(tmp_path)], "a.thing") == {"state": "draft"}
+    assert find_model_defaults([str(tmp_path)], "a.thing") == {
+        "company_id": "ref:base.main_company", "date": "=today", "state": "draft"}
 
 
 def test_fields_of_other_models_in_the_same_file_are_not_mixed_in(tmp_path):

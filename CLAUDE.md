@@ -322,6 +322,9 @@ the target's `x_migrator_cron_hold`; step 6 "Activate crons" restores it (source
 Version steps (`src/knowledge/v<N>_to_v<N+1>/`, `services/version_steps.py`, ENGINE "Version steps"):
 step 0 "Upgrade source" = staging copy `migrator_staging_p<id>` brought up one version at a time,
 then the project reads it. Knowledge per step+module, OpenUpgrade as spec only (AGPL) - our SQL.
+Defaults: Map tables fills them; Odoo itself answers first via `odoo shell` in container
+odoo<major>0_dev (services/odoo_shell.py) - XML-RPC is blocked per model by OCA rpc_helper here.
+Odoo source clones per branch: /mnt/disk2/work/odoo/<version>; OpenUpgrade: /mnt/disk2/work/openupgrade.
 Full run (`services/full_run.py`, button on the project page): Recreate -> Map tables -> stages
 1-3 + Finalize in ONE transaction, kept only if no table failed; the one-by-one buttons stay.
 Progress banner (`services/progress.py`): Map tables is done only when pressed since the last

@@ -585,6 +585,12 @@ async function mapTables() {
         parts.push(`${auto.tables_matched || 0} paired, ${auto.columns_mapped || 0} columns`);
         const cls = await call('Deciding table types...', '/api/stages/projects/{{ project.id }}/classify');
         parts.push('types: ' + Object.entries(cls.counts || {}).map(([k, v]) => `${k} ${v}`).join(', '));
+        // Defaults for required target columns the source has nothing for: the target
+        // version's Odoo source (and a live Odoo when the project has one)
+        const dft = await call('Filling defaults...', '/api/mappings/projects/{{ project.id }}/fetch-defaults');
+        const missing = (dft.still_missing || []).reduce((n, t) => n + t.columns.length, 0);
+        parts.push(`${dft.defaults_applied || 0} default(s) filled`
+                   + (missing ? `, ${missing} required column(s) still without a value` : ''));
         showMapResult(parts.join(' · '), false);
         return true;
     } catch (e) {

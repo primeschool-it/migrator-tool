@@ -11,6 +11,20 @@ right database with no manual step.
 
 ---
 
+## 2026-12-18 — Defaults filled at Map tables, answered by Odoo itself
+
+- **symptom (user, project 6 stage 1):** res_company: null value in column
+  "layout_background" violates not-null - and "always check with live odoo".
+- **cause:** defaults were only filled by a per-table button; the source reader needed a path
+  the tool could read (the v16 source is in a root-only docker volume); XML-RPC as admin is
+  refused per model by OCA rpc_helper, loaded process-wide by the operator's Odoo.
+- **fix:** Map tables calls project-wide fetch-defaults; Odoo answers first through `odoo shell`
+  in the target version's container (`services/odoo_shell.py`, superuser, read-only);
+  many2one defaults stored as ref:xmlid; source reader knows the common callables and reads
+  the shallow clone /mnt/disk2/work/odoo/16.0.
+- **result:** 46 -> 9 required columns without a value (the 9 are version knowledge).
+- **test:** `tests/test_source_defaults_callables.py`, `tests/test_source_defaults.py` updated.
+
 ## 2026-12-18 — Which unported procedures matter for this client's data
 
 - **ask (user):** are we stuck with the knowledge? -> build a filter.

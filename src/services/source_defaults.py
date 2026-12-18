@@ -12,9 +12,11 @@ Parsed with `ast`, not regex: a field definition spans lines, nests brackets, an
 contains strings that look like other field definitions. The parser reads the class
 body, which is the only way to know which model a field belongs to.
 
-**Only literal defaults are returned.** `default=lambda self: ...` and
-`default=_get_default_x` need a live ORM to evaluate - they are what the XML-RPC
-source is for. Returning the text of a callable would be worse than returning nothing.
+**Literal defaults, and the few callables every Odoo writes the same way** (`known_callable`):
+the current company -> `ref:base.main_company`, the current user -> `ref:base.user_admin`,
+today / now -> `=today` / `=now` (resolved at load time, like `ref:`), and `x or 'UTC'` ->
+its literal fallback. Any other callable (`_get_default_x`, a lambda doing real work) needs
+a live ORM - the XML-RPC source; returning its text would be worse than nothing.
 
 Point it at the checkout matching the **target** version. A v12 checkout answers v12's
 questions, which is exactly wrong when filling a v16 column.
@@ -22,6 +24,7 @@ questions, which is exactly wrong when filling a v16 column.
 
 import ast
 import os
+import re
 from typing import Dict, Iterable, List, Optional
 
 #: Files bigger than this are not Odoo model definitions worth parsing.
@@ -45,6 +48,36 @@ def _literal(node: ast.AST) -> Optional[object]:
     except (ValueError, SyntaxError, TypeError):
         return None
     return value if isinstance(value, (str, int, float, bool)) else None
+
+
+COMPANY = "ref:base.main_company"
+ADMIN = "ref:base.user_admin"
+TODAY, NOW = "=today", "=now"
+_KNOWN = [  # (pattern on the unparsed default, value) - first match wins
+    (re.compile(r"(self\.env\.company|self\.env\.user\.company_id|_company_default_get|"
+                r"env\['res\.company'\]\._company_default_get)(\.id)?(\(.*\))?$"), COMPANY),
+    (re.compile(r"self\.env\.(user|uid)(\.id)?$|self\._uid$|self\.env\.user\.id$"), ADMIN),
+    (re.compile(r"fields\.Date\.(context_today|today)(\(.*\))?$"), TODAY),
+    (re.compile(r"fields\.Datetime\.now(\(\))?$"), NOW),
+]
+
+
+def known_callable(node: ast.AST) -> Optional[object]:
+    """The value Odoo's own common callables give, without running Odoo."""
+    body = node.body if isinstance(node, ast.Lambda) else node
+    # `self._context.get('tz') or self.env.user.tz or 'UTC'`: the literal fallback
+    if isinstance(body, ast.BoolOp) and isinstance(body.op, ast.Or):
+        last = _literal(body.values[-1])
+        if last is not None:
+            return last
+    try:
+        text = ast.unparse(body).replace('"', "'").replace(" ", "")
+    except Exception:  # noqa: BLE001
+        return None
+    for pattern, value in _KNOWN:
+        if pattern.search(text):
+            return value
+    return None
 
 
 def _class_models(node: ast.ClassDef) -> List[str]:
@@ -84,7 +117,9 @@ def _field_defaults(node: ast.ClassDef) -> Dict[str, object]:
                 continue
             value = _literal(keyword.value)
             if value is None:
-                continue  # lambda or function reference - needs a live ORM
+                value = known_callable(keyword.value)
+            if value is None:
+                continue  # any other callable - needs a live ORM
             for target in statement.targets:
                 if isinstance(target, ast.Name):
                     defaults[target.id] = value
@@ -193,3 +228,20 @@ def split_paths(raw: Optional[str]) -> List[str]:
     for chunk in raw.split(","):
         parts.extend(p.strip() for p in chunk.split(":") if p.strip())
     return [p for p in parts if p]
+
+
+#: Shallow clones of github.com/odoo/odoo, one folder per branch (16.0, 17.0...).
+ODOO_SOURCE_DIR = os.environ.get("MIGRATOR_ODOO_SOURCE_DIR", "/mnt/disk2/work/odoo")
+
+
+def source_paths(project) -> List[str]:
+    """The addons paths to read the TARGET version's defaults from: the project's setting
+    where those folders exist here, else the local clone for the target version
+    (ODOO_SOURCE_DIR/<version>/addons and odoo/addons). A path that only exists inside a
+    container is no use to this process and is skipped."""
+    own = [p for p in split_paths(getattr(project, "odoo_source_path", None)) if os.path.isdir(p)]
+    if own:
+        return own
+    root = os.path.join(ODOO_SOURCE_DIR, str(project.target_version))
+    return [p for p in (os.path.join(root, "addons"), os.path.join(root, "odoo", "addons"))
+            if os.path.isdir(p)]

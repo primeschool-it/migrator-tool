@@ -33,6 +33,16 @@ class OdooDefaultsService:
             raise Exception("Authentication failed - check credentials")
         self.models = xmlrpc.client.ServerProxy(f'{self.url}/xmlrpc/2/object')
     
+    def _xmlid_ref(self, model: str, res_id: int):
+        """'ref:module.name' of a record, or None when it has no xmlid."""
+        if not model:
+            return None
+        rows = self.models.execute_kw(
+            self.db, self.uid, self.password, 'ir.model.data', 'search_read',
+            [[('model', '=', model), ('res_id', '=', res_id)]],
+            {'fields': ['module', 'name'], 'limit': 1})
+        return f"ref:{rows[0]['module']}.{rows[0]['name']}" if rows else None
+
     def get_field_defaults(self, model: str) -> Dict[str, Any]:
         """
         Get default values for a model's fields.
@@ -50,7 +60,7 @@ class OdooDefaultsService:
             all_fields = self.models.execute_kw(
                 self.db, self.uid, self.password,
                 model, 'fields_get',
-                [], {'attributes': ['type', 'required', 'readonly', 'store']}
+                [], {'attributes': ['type', 'required', 'readonly', 'store', 'relation']}
             )
             
             # Get all field names (excluding readonly/computed)
@@ -66,10 +76,18 @@ class OdooDefaultsService:
                 [field_names]
             )
             
-            # Only include fields that have defaults
+            # Only include fields that have defaults. A record default (many2one) is kept
+            # as ref:module.xmlid - resolved per target at load time, like the library's -
+            # when the record has one; x2many defaults do not fit one column.
             for field_name, value in default_vals.items():
-                if value is not False and value is not None and value != []:
-                    defaults[field_name] = value
+                if value is False or value is None or value == []:
+                    continue
+                attrs = all_fields.get(field_name, {})
+                if attrs.get('type') in ('one2many', 'many2many'):
+                    continue
+                if attrs.get('type') == 'many2one' and isinstance(value, int):
+                    value = self._xmlid_ref(attrs.get('relation'), value) or value
+                defaults[field_name] = value
 
         except Exception as e:
             # Do not swallow this. Returning {} makes a refused RPC call

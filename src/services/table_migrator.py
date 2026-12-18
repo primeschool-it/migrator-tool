@@ -124,11 +124,18 @@ async def resolve_ref_defaults(target_db, defaults: Dict[str, str]) -> Dict[str,
     """
     from src.services.pg_coerce import REF_PREFIX
 
+    from datetime import date, datetime
+
+    out = dict(defaults)
+    for c, v in defaults.items():  # =today / =now (source_defaults.known_callable)
+        if v == "=today":
+            out[c] = date.today().isoformat()
+        elif v == "=now":
+            out[c] = datetime.utcnow().replace(microsecond=0).isoformat(sep=" ")
     refs = {c: v[len(REF_PREFIX):] for c, v in defaults.items()
             if isinstance(v, str) and v.startswith(REF_PREFIX) and "." in v}
     if not refs:
-        return defaults
-    out = dict(defaults)
+        return out
     for col, xmlid in refs.items():
         module, name = xmlid.split(".", 1)
         try:

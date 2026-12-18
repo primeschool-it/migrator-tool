@@ -314,6 +314,22 @@ the rule exists to prevent.
 
 ## Field defaults — three sources, cheapest first
 
+**Since 2026-12-18 Map tables fills them** (4th call of the button: project-wide
+fetch-defaults), and **Odoo itself answers first**: `services/odoo_shell.py` runs a read-only
+`odoo shell` in the target version's dev container (`odoo<major>0_dev`, or
+MIGRATOR_ODOO_CONTAINER) on the target db and calls `default_get` for every mapped model -
+superuser, no login, nothing committed. Needed because the operator's Odoo loads OCA
+`rpc_helper` process-wide: it refuses RPC for every user outside `rpc_helper.group_xmlrpc_access`,
+even on databases that do not have the module, so XML-RPC as admin fails per model.
+Record defaults are stored as `ref:module.xmlid`, dates as text. XML-RPC (project's live Odoo
+URL) is the fallback when no container runs; schema and source fill what Odoo did not.
+Source reading (`source_defaults.py`) now also knows Odoo's everyday callables (current
+company -> `ref:base.main_company`, user -> `ref:base.user_admin`, today/now -> `=today`/`=now`
+resolved at load, `x or 'UTC'` -> the literal) and reads the target version's clone in
+/mnt/disk2/work/odoo/<version> when the project's own path is not readable here.
+Brindsoft (project 6): 46 required columns without a value -> 9, all version knowledge.
+
+
 A default may name a record by xmlid - `ref:base.user_admin` - resolved per target from its
 `ir_model_data` (`resolve_ref_defaults`); never put a record id in a library default.
 

@@ -1389,18 +1389,20 @@ async def fetch_defaults_for_project(
     # One walk of the source tree for every model at once.
     source_defaults = {}
     source_warning = None
-    if project.odoo_source_path:
+    from src.services.source_defaults import source_paths
+    paths = source_paths(project)
+    if paths:
         import asyncio
 
         models = [model_from_table(m.target_table) for m in mappings]
         try:
-            source_defaults = await asyncio.to_thread(
-                find_defaults_for_models, split_paths(project.odoo_source_path), models
-            )
+            source_defaults = await asyncio.to_thread(find_defaults_for_models, paths, models)
         except Exception as e:  # noqa: BLE001
             source_warning = str(e)
     else:
-        source_warning = "No target Odoo code path configured (project settings)"
+        source_warning = (f"No Odoo {project.target_version} source to read defaults from - "
+                          "clone it (scripts: see docs/ENGINE.md, Field defaults) or set the "
+                          "project's Odoo source path")
 
     target = DatabaseService(
         f"postgresql://{project.target_user}:{project.target_password}"
@@ -1428,10 +1430,28 @@ async def fetch_defaults_for_project(
             )
         }
 
-        # A live Odoo answers what neither the schema nor the source code can: every
-        # default Odoo would put on a new record, computed ones included. Asked once
-        # per model, all in one worker thread (xmlrpc blocks).
-        if use_odoo and project.target_odoo_url:
+        # The target version's Odoo itself answers first: every default it would put on a
+        # new record, computed ones and custom modules' included. Through `odoo shell` in
+        # its dev container (services/odoo_shell.py): superuser, read-only, no login -
+        # RPC restrictions (OCA rpc_helper) do not apply. XML-RPC is the fallback.
+        from src.services import odoo_shell
+        container = await odoo_shell.available(project.target_version) if use_odoo else None
+        if container:
+            wanted = {
+                m.target_table: table_model.get(m.target_table) or model_from_table(m.target_table)
+                for m in mappings
+            }
+            try:
+                answer = await odoo_shell.field_defaults(
+                    container, project.target_db, list(set(wanted.values())))
+                by_model = answer.get("defaults", {})
+                odoo_defaults_by_table = {t: by_model.get(mdl, {}) for t, mdl in wanted.items()
+                                          if by_model.get(mdl)}
+                odoo_errors = {t: answer["errors"][mdl] for t, mdl in wanted.items()
+                               if mdl in answer.get("errors", {})}
+            except Exception as e:  # noqa: BLE001 - say so, carry on with the others
+                odoo_warning = f"Odoo in {container} did not answer: {e}"
+        elif use_odoo and project.target_odoo_url:
             import asyncio
             from src.services.odoo_defaults import OdooDefaultsService
 
@@ -1460,7 +1480,8 @@ async def fetch_defaults_for_project(
             except Exception as e:  # noqa: BLE001 - login/URL failure: say so, carry on
                 odoo_warning = f"Live Odoo did not answer: {e}"
         elif use_odoo:
-            odoo_warning = "No live Odoo configured - set it on the project's edit page"
+            odoo_warning = (f"No Odoo to ask: container {odoo_shell.container_for(project.target_version)} "
+                            "is not running and no live Odoo URL is set on the project")
 
         for mapping in mappings:
             defaults = await fetch_schema_defaults(target, mapping.target_table)
@@ -1615,14 +1636,13 @@ async def fetch_defaults(
     # for business models, since Odoo keeps their defaults in Python.
     from_source = set()
     source_warning = None
-    if project.odoo_source_path:
+    from src.services.source_defaults import source_paths
+    paths = source_paths(project)
+    if paths:
         import asyncio
 
-        from src.services.source_defaults import (
-            find_model_defaults, model_from_table, split_paths,
-        )
+        from src.services.source_defaults import find_model_defaults, model_from_table
 
-        paths = split_paths(project.odoo_source_path)
         model_name = model_from_table(table_name)
         try:
             # Walking an addons tree is blocking file I/O, not a coroutine.
